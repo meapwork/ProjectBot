@@ -1,0 +1,38 @@
+.backups-daily {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+}
+.backups-place,
+.backups-use,
+.backups-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.backups-place > span,
+.backups-list li > span:first-child {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.backups-place code,
+.backups-use code,
+.backups-list small {
+  overflow-wrap: anywhere;
+}
+.backups-place small,
+.backups-list small {
+  display: block;
+  color: var(--text-2);
+}
+.backups-choice {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 16px;
+}
+.backups-list {
+  margin: 16px 0;
+}

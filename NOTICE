@@ -1,0 +1,34 @@
+ProjectBot
+Copyright (c) 2026 ProjectBot
+Licensed under the PolyForm Noncommercial License 1.0.0. See LICENSE.
+
+Third-party notices and acknowledgements:
+
+- Rare UI (https://rareui.com)
+  MIT + Commons Clause (attribution required).
+
+- ProjectManager (https://github.com/meap158/ProjectManager)
+  Shared base repository and git history.
+
+- Simple Icons (https://simpleicons.org)
+  CC0 1.0 Universal.
+
+- LobeHub Icons (https://github.com/lobehub/lobe-icons)
+  MIT, Copyright (c) 2023 LobeHub.
+
+- Benson (https://github.com/kenveroworks/benson)
+  MIT. Desktop app blocklist ideas and patterns only; no binaries or copied code.
+
+- sherpa-onnx (https://github.com/k2-fsa/sherpa-onnx)
+  Apache 2.0. Fetched when voice is turned on; not included here.
+
+- Parakeet TDT-CTC 110M, the English model, by NVIDIA (https://huggingface.co/nvidia/parakeet-tdt_ctc-110m)
+  CC BY 4.0. Used as converted by sherpa-onnx. Fetched when voice is turned on; not included here.
+
+- Silero VAD (https://github.com/snakers4/silero-vad)
+  MIT. Fetched when voice is turned on; not included here.
+
+- OpenBot (https://github.com/openbot-hub/openbot)
+  Behaviour reference only. No OpenBot code, text or artwork is included.
+
+Product names, logos and trademarks belong to their respective owners.

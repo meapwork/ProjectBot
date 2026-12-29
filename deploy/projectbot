@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Controls ProjectBot on a server (docs/SERVER.md). deploy/install.sh puts it in /usr/local/bin.
+set -euo pipefail
+APP=/opt/projectbot
+HOME_DIR=/var/lib/projectbot
+UNIT=/etc/systemd/system/projectbot.service
+port() { sed -n 's/^Environment=PORT=//p' "$UNIT"; }
+root() { [ "$(id -u)" = 0 ] || { echo "Run it with sudo: sudo projectbot $1" >&2; exit 1; }; }
+
+case "${1:-help}" in
+  status)
+    echo "Service:  $(systemctl is-active projectbot || true), starts with the server: $(systemctl is-enabled projectbot || true)"
+    if curl -fs -m 5 -o /dev/null "http://127.0.0.1:$(port)/api/health"; then answer='answers'; else answer='does not answer'; fi
+    echo "Address:  http://localhost:$(port) on this server only, $answer"
+    echo "Version:  $(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$APP/package.json")"
+    echo "Data:     $HOME_DIR/data"
+    echo "Projects: $HOME_DIR/projects"
+    ;;
+  connect)
+    cat <<TEXT
+
+To open it from your own computer, run this there and leave it open:
+
+  ssh -N -L $(port):127.0.0.1:$(port) <you>@<this server>
+
+Then open http://localhost:$(port). If ProjectBot runs on your computer too, the port is taken:
+write another number before the first colon, and in the address.
+TEXT
+    ;;
+  logs) shift; journalctl -u projectbot -n 100 "$@" ;;
+  start | stop | restart) root "$1"; systemctl "$1" projectbot ;;
+  shell)
+    root shell
+    cd "$HOME_DIR/projects"
+    # With Node.js and the AI tools, as the app has them. A login shell would set the path anew.
+    exec sudo -u projectbot -H env "PATH=$(sed -n 's/^Environment=PATH=//p' "$UNIT")" bash
+    ;;
+  update)
+    root update
+    from="$(cat "$APP/.installed-from")"
+    [ -f "$from/deploy/install.sh" ] || { echo "The folder it was installed from is gone: $from. Get ProjectBot again and run deploy/install.sh there." >&2; exit 1; }
+    if [ -d "$from/.git" ] && [ -n "$(git -c safe.directory="$from" -C "$from" remote)" ]; then
+      # As the one who owns the folder: it is their login that may read the repository.
+      sudo -u "$(stat -c %U "$from")" -H git -C "$from" pull --ff-only
+    else
+      echo "Taking what is in $from now."
+    fi
+    exec bash "$from/deploy/install.sh"
+    ;;
+  uninstall)
+    root uninstall
+    systemctl disable --now projectbot || true
+    rm -rf "$UNIT" "$APP" "$APP.old" /opt/projectbot-node /usr/local/bin/projectbot
+    systemctl daemon-reload
+    echo "ProjectBot is removed. Your bots, chats and projects are still in $HOME_DIR."
+    ;;
+  *)
+    cat <<'TEXT'
+projectbot status             how it is
+projectbot connect            how to open it from your own computer
+projectbot logs [-f]          its log
+sudo projectbot restart       also start and stop
+sudo projectbot shell         a shell as its user, in the projects folder
+sudo projectbot update        the newest version from where it was installed
+sudo projectbot uninstall     removes it; the data stays
+TEXT
+    ;;
+esac

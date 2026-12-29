@@ -1,0 +1,23 @@
+name: projectbot
+services:
+  projectbot:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    network_mode: host
+    # Chromium shuts every website in a sandbox of its own, which Docker's own filter does not let it build.
+    # This one refuses mounting, kernel modules and the like, and lets Chromium build it.
+    security_opt:
+      - seccomp=./seccomp.json
+      - no-new-privileges
+    cap_drop: [ALL]
+    shm_size: 1gb
+    environment:
+      PORT: '${PROJECTBOT_PORT:-5480}'
+      PB_STARTS_AGAIN: '1'
+    volumes:
+      - home:/home/node
+    restart: unless-stopped
+    stop_grace_period: 60s
+volumes:
+  home:

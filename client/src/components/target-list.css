@@ -1,0 +1,43 @@
+.target-list {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.target-list legend {
+  padding: 0;
+  margin-bottom: 8px;
+  font-weight: var(--weight-medium);
+}
+.target-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  background: var(--fill);
+  border-radius: var(--radius-lg);
+  padding: 12px;
+}
+.target-rank {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.target-fields {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+}
+.target-fields .input {
+  background: var(--surface-raised);
+}
+.target-actions {
+  display: flex;
+  gap: 4px;
+}

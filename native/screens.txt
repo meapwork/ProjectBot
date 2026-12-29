@@ -1,0 +1,35 @@
+# Every screen of the app in the browser, and where the native app stands with it.
+#
+# native   the native app draws all of it
+# part     it draws some of it; the rest of that screen opens in the browser
+# browser  it opens in the browser for now
+#
+# The goal is native on every line (docs/NATIVE-APP.md). server/nativeApp.test.ts fails when
+# the browser gains a page or a tab that has no line here, so the list cannot fall behind.
+
+## pages
+/ part
+/board browser
+/projects/:id part
+/bots part
+/workspace browser
+/preview browser
+/marketplace browser
+/settings part
+
+## project tabs
+overview browser
+board part
+team browser
+agents browser
+files browser
+github browser
+
+## settings tabs
+agents part
+usage browser
+access browser
+backups browser
+boards browser
+sops browser
+shortcuts browser

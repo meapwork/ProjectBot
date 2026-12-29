@@ -1,0 +1,451 @@
+/* The colours and type of the app (DESIGN.md), for the pages of projectbot.me. */
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --well: #f2f2f2;
+  --border: #e5e5e5;
+  --text: #0f0f0f;
+  --text-2: #606060;
+  --accent: #065fd4;
+  --danger: #c5221f;
+  --ok: #0b6b2c;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f0f0f;
+    --well: #272727;
+    --border: #303030;
+    --text: #f1f1f1;
+    --text-2: #aaaaaa;
+    --accent: #3ea6ff;
+    --danger: #ff8a80;
+    --ok: #7bd88f;
+  }
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font:
+    16px/26px Roboto,
+    'Segoe UI',
+    system-ui,
+    -apple-system,
+    sans-serif;
+}
+:root {
+  /* How wide a page's text column is. The first page sets its own. */
+  --page: 720px;
+}
+html {
+  /* A link to a part of a page stops below the top line, which stays in view. */
+  scroll-padding-top: 88px;
+}
+main,
+footer {
+  max-width: var(--page);
+  margin: 0 auto;
+  padding: 0 24px;
+}
+/* The top line stays in view. It spans the window, and its content keeps to the page's column. */
+header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 64px;
+  padding: 10px max(24px, calc(50% - var(--page) / 2 + 24px));
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  -webkit-backdrop-filter: saturate(1.6) blur(16px);
+  backdrop-filter: saturate(1.6) blur(16px);
+}
+/* Its lower edge shows only once the page has moved under it, where the browser can tell. */
+@supports (animation-timeline: scroll()) {
+  header {
+    border-bottom-color: transparent;
+    animation: edge linear both;
+    animation-timeline: scroll();
+    animation-range: 0 72px;
+  }
+  @keyframes edge {
+    to {
+      border-bottom-color: var(--border);
+    }
+  }
+}
+header img {
+  width: 32px;
+  height: 32px;
+}
+header a {
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 500;
+  text-decoration: none;
+}
+/* Headings as on the first page (home.css), a size down: these pages are read, not looked at. */
+h1 {
+  margin: 40px 0 16px;
+  font-size: clamp(32px, 5vw, 44px);
+  line-height: 1.12;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+h2 {
+  margin: 40px 0 8px;
+  font-size: 22px;
+  line-height: 30px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+p,
+ul {
+  margin: 0 0 16px;
+}
+ul {
+  padding-left: 24px;
+}
+li {
+  margin-bottom: 8px;
+}
+a {
+  color: var(--accent);
+}
+a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.lead {
+  color: var(--text-2);
+  font-size: 18px;
+  line-height: 28px;
+}
+.well {
+  margin: 24px 0;
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--well);
+}
+.well p:last-child {
+  margin-bottom: 0;
+}
+footer a {
+  color: var(--text-2);
+}
+footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin-top: 64px;
+  padding-top: 24px;
+  padding-bottom: 48px;
+  border-top: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 14px;
+}
+
+/* Signing in (app.js marks the page): one card in the middle of the window, with the first page's light behind it. */
+.door::before {
+  content: '';
+  position: fixed;
+  z-index: -1;
+  inset: 0;
+  background:
+    radial-gradient(46% 52% at 24% 30%, #5a4fe0 0, transparent 70%),
+    radial-gradient(40% 48% at 80% 22%, #1fb6d6 0, transparent 70%),
+    radial-gradient(44% 46% at 56% 84%, #9a5cf0 0, transparent 70%);
+  opacity: 0.2;
+  pointer-events: none;
+}
+@media (prefers-color-scheme: dark) {
+  .door::before {
+    opacity: 0.3;
+  }
+}
+/* The top line lets the light through here: little moves under it. */
+.door header {
+  background: color-mix(in srgb, var(--bg) 35%, transparent);
+}
+.door main {
+  width: calc(100% - 32px);
+  max-width: 472px;
+  margin-top: clamp(24px, 9vh, 96px);
+  padding: 36px 32px 28px;
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  background: var(--bg);
+  box-shadow: 0 32px 80px -40px rgb(15 15 15 / 45%);
+}
+.door h1 {
+  margin-top: 0;
+  font-size: 34px;
+}
+.door .lead {
+  margin-bottom: 28px;
+  font-size: 17px;
+  line-height: 26px;
+}
+.door .row {
+  flex-direction: column;
+  align-items: stretch;
+}
+.door input,
+.door input.code {
+  flex: none;
+  width: 100%;
+}
+.door input.code {
+  text-align: center;
+}
+.door .button {
+  display: flex;
+  width: 100%;
+}
+/* Google's way in stands beside the email's: outlined, so that the page has one filled button. */
+.door a.button[href^='/auth/'] {
+  gap: 10px;
+  border-color: var(--border);
+  background: var(--bg);
+  color: var(--text);
+}
+.door a.button[href^='/auth/']:hover {
+  background: var(--well);
+}
+.door .or {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.door .or::before,
+.door .or::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+.door .note {
+  margin: 20px 0 0;
+}
+.door footer {
+  justify-content: center;
+  margin-top: 32px;
+  border-top: 0;
+}
+@media (max-width: 480px) {
+  .door main {
+    padding: 28px 20px 24px;
+  }
+}
+
+/* The page of the account (app.html). */
+label {
+  font-weight: 500;
+}
+input {
+  min-height: 44px;
+  min-width: 0;
+  flex: 1 1 220px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+input.code {
+  flex: 0 1 200px;
+  font-size: 20px;
+  letter-spacing: 3px;
+}
+input:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.button,
+.plain {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 8px 20px;
+  border: 1px solid transparent;
+  border-radius: 22px;
+  font: inherit;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+}
+.button {
+  background: var(--text);
+  color: var(--bg);
+}
+.button.danger {
+  background: var(--danger);
+  color: var(--bg);
+}
+.plain {
+  padding: 8px 12px;
+  background: none;
+  color: var(--accent);
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.stack {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.or,
+.note,
+.meta {
+  color: var(--text-2);
+  font-size: 14px;
+}
+.problem {
+  color: var(--danger);
+}
+.problem:empty {
+  display: none;
+}
+p.well {
+  padding: 16px;
+}
+.list {
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--border);
+}
+.list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  margin: 0;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+.what {
+  display: grid;
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.state {
+  color: var(--text-2);
+  font-size: 14px;
+}
+.state.on {
+  color: var(--ok);
+  font-weight: 500;
+}
+.tools,
+.sure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.tools {
+  flex: 1 1 100%;
+}
+
+/* After signing in (app.js marks the page): each list is one panel, as the first page draws it, and a
+   computer shows by a dot whether it is on. */
+.mine h2 {
+  margin-top: 56px;
+}
+.mine .list {
+  padding: 4px 20px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+}
+.mine .list li {
+  gap: 8px 14px;
+  padding: 16px 0;
+  border-bottom: 0;
+}
+.mine .list li + li {
+  border-top: 1px solid var(--border);
+}
+.mine .list li.on::before,
+.mine .list li.off::before {
+  content: '';
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--border);
+}
+.mine .list li.on::before {
+  background: var(--ok);
+}
+.mine .list li > .button {
+  min-height: 40px;
+  padding: 6px 22px;
+}
+.mine .list li.on .tools,
+.mine .list li.off .tools {
+  margin-left: 12px;
+}
+.mine .tools .plain {
+  min-height: 40px;
+  color: var(--text-2);
+  font-size: 14px;
+  font-weight: 400;
+}
+.mine .tools .plain:hover {
+  color: var(--text);
+}
+
+/* A computer's own page (open.html): words until the connection stands, then the computer's app in a frame. */
+.whole {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--bg);
+}
+body:not(.opened) .whole,
+body:not(.opened) .bar,
+body.opened > header,
+body.opened > main {
+  display: none;
+}
+.bar {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: var(--text);
+  color: var(--bg);
+  font-size: 14px;
+}
+.bar:empty {
+  display: none;
+}
+.letters {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 20px;
+  letter-spacing: 0.06em;
+}

@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ProjectBot</title>
+    <meta
+      name="description"
+      content="A team of AI bots for your project folders, running on your own computer."
+    />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0f0f0f" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="stylesheet" href="/site.css" />
+    <link rel="stylesheet" href="/home.css" />
+  </head>
+  <body class="home">
+    <!-- The signs of this page, drawn once and used by name. -->
+    <svg class="signs-of" aria-hidden="true">
+      <defs>
+        <symbol id="i-lock" viewBox="0 0 24 24">
+          <rect x="3" y="11" width="18" height="11" rx="2" />
+          <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+        </symbol>
+        <symbol id="i-tools" viewBox="0 0 24 24">
+          <path d="m4 17 6-6-6-6" />
+          <path d="M12 19h8" />
+        </symbol>
+        <symbol id="i-phone" viewBox="0 0 24 24">
+          <rect x="5" y="2" width="14" height="20" rx="2" />
+          <path d="M12 18h.01" />
+        </symbol>
+        <symbol id="i-pointer" viewBox="0 0 24 24">
+          <path d="m4 4 6.5 16 2.4-7.1L20 10.5z" />
+        </symbol>
+        <symbol id="i-chat" viewBox="0 0 24 24">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+        </symbol>
+        <symbol id="i-board" viewBox="0 0 24 24">
+          <path d="M6 5v11" />
+          <path d="M12 5v6" />
+          <path d="M18 5v14" />
+        </symbol>
+        <symbol id="i-clock" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v5l3 2" />
+        </symbol>
+        <symbol id="i-plug" viewBox="0 0 24 24">
+          <path d="M9 2v6" />
+          <path d="M15 2v6" />
+          <path d="M6 8h12v3a6 6 0 0 1-12 0z" />
+          <path d="M12 17v5" />
+        </symbol>
+        <symbol id="i-mic" viewBox="0 0 24 24">
+          <rect x="9" y="2" width="6" height="12" rx="3" />
+          <path d="M5 10v1a7 7 0 0 0 14 0v-1" />
+          <path d="M12 18v4" />
+        </symbol>
+        <symbol id="i-eye" viewBox="0 0 24 24">
+          <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z" />
+          <circle cx="12" cy="12" r="3" />
+        </symbol>
+        <symbol id="i-stop" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9" />
+          <rect x="9" y="9" width="6" height="6" rx="1" />
+        </symbol>
+        <symbol id="i-switch" viewBox="0 0 24 24">
+          <rect x="1" y="6" width="22" height="12" rx="6" />
+          <circle cx="7" cy="12" r="2" />
+        </symbol>
+        <symbol id="i-mail" viewBox="0 0 24 24">
+          <rect x="2" y="4" width="20" height="16" rx="2" />
+          <path d="m22 7-10 6L2 7" />
+        </symbol>
+        <symbol id="i-calendar" viewBox="0 0 24 24">
+          <rect x="3" y="4" width="18" height="18" rx="2" />
+          <path d="M16 2v4" />
+          <path d="M8 2v4" />
+          <path d="M3 10h18" />
+        </symbol>
+        <symbol id="i-folder" viewBox="0 0 24 24">
+          <path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+        </symbol>
+        <symbol id="i-file" viewBox="0 0 24 24">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <path d="M14 2v6h6" />
+        </symbol>
+        <symbol id="i-check" viewBox="0 0 24 24">
+          <path d="M20 6 9 17l-5-5" />
+        </symbol>
+        <symbol id="i-person" viewBox="0 0 24 24">
+          <circle cx="12" cy="8" r="4" />
+          <path d="M4 21a8 8 0 0 1 16 0" />
+        </symbol>
+        <symbol id="i-chart" viewBox="0 0 24 24">
+          <path d="M3 3v18h18" />
+          <path d="M8 16v-5" />
+          <path d="M13 16V7" />
+          <path d="M18 16v-3" />
+        </symbol>
+      </defs>
+    </svg>
+    <header>
+      <img src="/favicon.svg" alt="" />
+      <a href="/">ProjectBot</a>
+      <nav aria-label="This site">
+        <a href="#does">What it does</a>
+        <a href="#screen">Screen Use</a>
+        <a href="#reach">From your phone</a>
+        <a href="#google">Google apps</a>
+        <a href="/privacy">Privacy</a>
+        <a class="go" href="/app">Sign in</a>
+      </nav>
+    </header>
+    <main>
+      <section class="first">
+        <div class="in hero">
+          <div>
+            <h1>Give your computer a team</h1>
+            <p class="lead">
+              ProjectBot is an app you run yourself. It turns the AI tools you already have, such as
+              Claude Code or Codex, into a team of named bots that write code, keep a board, browse
+              the web and work the apps on your screen.
+            </p>
+            <p class="ways">
+              <a class="go" href="/app">Open your computers</a>
+              <a href="/privacy">How your data is handled</a>
+            </p>
+            <ul class="signs">
+              <li>
+                <svg class="ic"><use href="#i-lock" /></svg>
+                Kept on your computer
+              </li>
+              <li>
+                <svg class="ic"><use href="#i-tools" /></svg>
+                Runs on the AI tools you have
+              </li>
+              <li>
+                <svg class="ic"><use href="#i-pointer" /></svg>
+                Works the apps on your screen
+              </li>
+              <li>
+                <svg class="ic"><use href="#i-phone" /></svg>
+                Opens from your phone
+              </li>
+            </ul>
+          </div>
+
+          <!-- The app, small, to try. No script: the parts are choices of a form that is never sent. -->
+          <div class="demo" id="try">
+            <input class="pick" type="radio" name="part" id="part-bots" checked />
+            <input class="pick" type="radio" name="part" id="part-board" />
+            <input class="pick" type="radio" name="part" id="part-routine" />
+            <div class="win" role="group" aria-label="ProjectBot to try">
+              <div class="top">
+                <img src="/favicon.svg" alt="" />
+                <b>ProjectBot</b>
+                <span class="where">Shop, on Desk</span>
+              </div>
+              <div class="parts">
+                <label for="part-bots">
+                  <svg class="ic"><use href="#i-chat" /></svg>
+                  Bots
+                </label>
+                <label for="part-board">
+                  <svg class="ic"><use href="#i-board" /></svg>
+                  Board
+                </label>
+                <label for="part-routine">
+                  <svg class="ic"><use href="#i-clock" /></svg>
+                  Routines
+                </label>
+              </div>
+
+              <div class="pane bots">
+                <input class="pick" type="radio" name="ask" id="ask-fix" checked />
+                <input class="pick" type="radio" name="ask" id="ask-day" />
+                <input class="pick" type="radio" name="ask" id="ask-web" />
+                <p class="who">
+                  <span class="face">A</span>
+                  <b>Atlas</b>
+                  <small>on Claude Code</small>
+                </p>
+                <div class="talk fix">
+                  <p class="me">The cart total is wrong when somebody buys two mugs. Fix it.</p>
+                  <p class="step">Read cart.js</p>
+                  <p class="step">Changed cart.js</p>
+                  <p class="step">Ran cart.test.js: 2 checks pass</p>
+                  <p class="bot">
+                    The total now multiplies the price by the quantity, so two mugs at 19 USD come
+                    to 38. I added two checks beside it.
+                  </p>
+                  <p class="diff">2 files changed <b class="add">+18</b> <b class="del">-1</b></p>
+                </div>
+                <div class="talk day">
+                  <p class="me">What did the team do today?</p>
+                  <p class="step">Read the board</p>
+                  <p class="step">Read today's commits</p>
+                  <p class="bot">
+                    Three cards moved to Done: the cart total, the sign-up mail and the faster
+                    search. Nova is still on the invoice export and has one question for you about
+                    tax.
+                  </p>
+                </div>
+                <div class="talk web">
+                  <p class="me">How long have mugs been around? Keep the page open.</p>
+                  <p class="step">Opened my browser</p>
+                  <p class="step">Read en.wikipedia.org/wiki/Mug</p>
+                  <p class="bot">
+                    For at least 4,000 years. The page is still open in my browser: you can watch it
+                    there, or take over.
+                  </p>
+                </div>
+                <p class="asks">
+                  <span>Ask Atlas</span>
+                  <label for="ask-fix">Fix the cart</label>
+                  <label for="ask-day">Today's work</label>
+                  <label for="ask-web">Look it up</label>
+                </p>
+              </div>
+
+              <div class="pane board">
+                <input class="pick" type="checkbox" id="card-done" />
+                <div class="cols">
+                  <div>
+                    <b>To do</b>
+                    <p class="card">Invoice export<small>Nova</small></p>
+                    <p class="card">Dark mails<small>Nobody yet</small></p>
+                  </div>
+                  <div>
+                    <b>Doing</b>
+                    <p class="card moves before">Faster search<small>Atlas, on a branch</small></p>
+                  </div>
+                  <div>
+                    <b>Done</b>
+                    <p class="card moves after">Faster search<small>Atlas, merged</small></p>
+                    <p class="card">Cart total<small>Atlas</small></p>
+                    <p class="card">Sign-up mail<small>Nova</small></p>
+                  </div>
+                </div>
+                <p class="asks">
+                  <span>A card moves when its branch does</span>
+                  <label for="card-done" class="before">Merge Atlas's branch</label>
+                  <label for="card-done" class="after">Take it back</label>
+                </p>
+              </div>
+
+              <div class="pane routine">
+                <input class="pick" type="checkbox" id="run-now" />
+                <p class="who">
+                  <span class="face">A</span>
+                  <b>Release review</b>
+                  <small>every 24 hours</small>
+                </p>
+                <ol class="line">
+                  <li>Atlas checks the release notes</li>
+                  <li>Only if they are ready: Atlas drafts the announcement</li>
+                  <li>Nova reads it once more and posts it to the channel</li>
+                </ol>
+                <p class="result">Done. The announcement is in the channel.</p>
+                <p class="asks">
+                  <span>Or do not wait for the clock</span>
+                  <label for="run-now" class="before">Run now</label>
+                  <label for="run-now" class="after">Start over</label>
+                </p>
+              </div>
+            </div>
+            <p class="about">To try: press the parts and the questions.</p>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <div class="in split">
+          <h2 id="does">A team that gets on with it</h2>
+          <div>
+            <dl class="does">
+              <div>
+                <dt>
+                  <svg class="ic"><use href="#i-chat" /></svg>
+                  You write, it works
+                </dt>
+                <dd>
+                  You write to a bot as you would to a colleague. It works in the project's folder
+                  and answers in a chat.
+                </dd>
+              </div>
+              <div>
+                <dt>
+                  <svg class="ic"><use href="#i-clock" /></svg>
+                  Work that carries on
+                </dt>
+                <dd>
+                  Bots can keep a board of cards, work by the clock, hand work to each other and use
+                  a web browser.
+                </dd>
+              </div>
+              <div>
+                <dt>
+                  <svg class="ic"><use href="#i-plug" /></svg>
+                  The apps you work with
+                </dt>
+                <dd>
+                  You can connect the apps you work with, so a bot can look something up there or
+                  prepare something for you. You choose which bots may use each app.
+                </dd>
+              </div>
+              <div>
+                <dt>
+                  <svg class="ic"><use href="#i-lock" /></svg>
+                  Kept with you
+                </dt>
+                <dd>
+                  Everything is kept on your computer. An account here is optional:
+                  <a href="/app">it lists your computers</a> and holds nothing they work on.
+                </dd>
+              </div>
+            </dl>
+            <figure class="shot">
+              <img
+                src="/shot-bots.png"
+                width="1280"
+                height="800"
+                loading="lazy"
+                alt="ProjectBot in a browser. On the left a chat with a bot called Atlas, which says what it changed in two files. On the right the web page that Atlas has open in its own browser."
+              />
+              <figcaption>
+                The app itself. Atlas, a bot, fixed the total of a shopping cart in the project's
+                folder. Then it looked something up in a browser of its own, which you can watch or
+                take over.
+              </figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <section class="screen">
+        <div class="in duo">
+          <div>
+            <h2 id="screen">Say it. Watch it happen.</h2>
+            <p class="more">
+              With Screen Use, a bot works the programs on your computer. You speak or type to a
+              small robot from any app, and it clicks and types where you can see it.
+            </p>
+            <ul class="facts">
+              <li>
+                <svg class="ic"><use href="#i-mic" /></svg>
+                <span><b>Speak or type.</b> A short pause sends what you said.</span>
+              </li>
+              <li>
+                <svg class="ic"><use href="#i-eye" /></svg>
+                <span><b>Quiet.</b> It never talks. It says Done, or asks, on the screen.</span>
+              </li>
+              <li>
+                <svg class="ic"><use href="#i-stop" /></svg>
+                <span><b>Esc twice stops it</b>, in any program.</span>
+              </li>
+              <li>
+                <svg class="ic"><use href="#i-switch" /></svg>
+                <span><b>Off until you turn it on</b>, for one bot or a whole project.</span>
+              </li>
+            </ul>
+            <p class="today">Screen Use runs on Windows for now.</p>
+          </div>
+          <div class="desk">
+            <input class="pick" type="checkbox" id="fill" />
+            <div class="sheet" role="group" aria-label="A drawing of a spreadsheet on a desktop">
+              <p class="title">Sales.xlsx</p>
+              <p><b>Month</b><b>Orders</b><b>Total</b></p>
+              <p><span>October</span><span>412</span><span>7,828</span></p>
+              <p><span>November</span><span>455</span><span>8,645</span></p>
+              <p>
+                <span class="new">December</span><span class="new">498</span
+                ><span class="new">9,462</span>
+              </p>
+              <p class="sum">
+                <span class="new">Sum</span><span class="new">1,365</span
+                ><span class="new">25,935</span>
+              </p>
+            </div>
+            <p class="robot">
+              <span class="said">Done</span>
+              <img src="/favicon.svg" alt="" />
+            </p>
+            <p class="asks">
+              <label for="fill" class="before">
+                <svg class="ic"><use href="#i-mic" /></svg>
+                Say "Add December and the sum"
+              </label>
+              <label for="fill" class="after">Clear it again</label>
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="band">
+        <div class="in reach">
+          <div>
+            <h2 id="reach">Your computers, in your pocket</h2>
+            <p>
+              Sign in here and you see every computer that runs your ProjectBot, at home or on a
+              server. Open one, and you work in it from the browser you have in your hand.
+            </p>
+            <ol class="steps">
+              <li>
+                <b>Sign in from the app.</b> In ProjectBot, under Settings, Access, press Sign in. A
+                tab opens here, and you sign in with Google or a code sent to your address.
+              </li>
+              <li>
+                <b>Say yes.</b> Here, that the computer is yours. On the computer, that the account
+                is yours.
+              </li>
+              <li>
+                <b>Open it.</b> From any browser you are signed in with. A new one shows on the
+                computer, where you can sign it out. What the two say to each other passes this site
+                sealed, with a key the site does not have.
+              </li>
+            </ol>
+            <p class="ways">
+              <a class="go" href="/app">Sign in</a>
+              <span>
+                With Google, or a code sent to your address. The account lists your computers and
+                nothing else.
+              </span>
+            </p>
+          </div>
+          <figure class="yours" aria-label="How the list of your computers looks after you sign in">
+            <ul>
+              <li>
+                <span class="dot on"></span>
+                <span class="name">Desk<small>Windows, on now</small></span>
+                <span class="open">Open</span>
+              </li>
+              <li>
+                <span class="dot on"></span>
+                <span class="name">Build server<small>Linux, on now</small></span>
+                <span class="open">Open</span>
+              </li>
+              <li>
+                <span class="dot"></span>
+                <span class="name">Laptop<small>macOS, last on yesterday</small></span>
+              </li>
+            </ul>
+            <figcaption>A drawing of the list you get after signing in.</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section>
+        <div class="in split">
+          <h2 id="google">Connecting Google apps</h2>
+          <div>
+            <p class="wide">
+              You can connect Gmail, Google Calendar, Drive, Docs, Sheets, Slides, Tasks, Contacts
+              and Analytics. ProjectBot uses Google's own servers for this, and asks Google only for
+              what each app needs:
+            </p>
+            <ul class="apps">
+              <li>
+                <svg class="ic"><use href="#i-mail" /></svg>
+                <span>
+                  Gmail: find and read mail, and prepare drafts. The tools it connects have none for
+                  sending.
+                </span>
+              </li>
+              <li>
+                <svg class="ic"><use href="#i-calendar" /></svg>
+                <span>
+                  Calendar: see your calendars and free time, and make or change appointments.
+                </span>
+              </li>
+              <li>
+                <svg class="ic"><use href="#i-folder" /></svg>
+                <span>
+                  Drive: find and read your files, and work with files it made or you opened with
+                  it.
+                </span>
+              </li>
+              <li>
+                <svg class="ic"><use href="#i-file" /></svg>
+                <span>
+                  Docs, Sheets and Slides: read and write documents, tables and presentations.
+                </span>
+              </li>
+              <li>
+                <svg class="ic"><use href="#i-check" /></svg>
+                <span>Tasks: read and change your to-do lists.</span>
+              </li>
+              <li>
+                <svg class="ic"><use href="#i-person" /></svg>
+                <span>Contacts: look up people.</span>
+              </li>
+              <li>
+                <svg class="ic"><use href="#i-chart" /></svg>
+                <span>
+                  Analytics: read the reports of your websites and apps. It changes nothing there.
+                </span>
+              </li>
+            </ul>
+            <div class="well">
+              <p>
+                You sign in on Google's page and see there exactly what you allow. The sign-in is
+                kept encrypted on your computer, and no bot ever gets it. What a bot reads from
+                Google goes from Google to your computer.
+                <a href="/privacy">How your data is handled</a>.
+              </p>
+            </div>
+
+            <h3>Taking access away</h3>
+            <p class="wide">
+              Remove the app under Tools in ProjectBot, or take away ProjectBot's access in your
+              <a href="https://myaccount.google.com/connections">Google Account</a>. Either ends it
+              at once.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="last">
+        <div class="in">
+          <h2>Your bots are where you left them</h2>
+          <p>Sign in, and open the computer they work on.</p>
+          <p class="ways"><a class="go" href="/app">Open your computers</a></p>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <a href="/">ProjectBot</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/terms">Terms</a>
+      <a href="/contact">Contact</a>
+    </footer>
+  </body>
+</html>

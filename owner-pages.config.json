@@ -1,0 +1,15 @@
+{
+  "project": "ProjectBot",
+  "purpose": "What ProjectBot needs from you, and where it stands.",
+  "outDir": "References/owner-pages",
+  "dataDir": "owner-pages.data",
+  "storagePrefix": "projectbot.owner",
+  "staleDays": 30,
+  "qaSections": [
+    { "id": "messaging", "title": "Agent messaging", "weight": 25 },
+    { "id": "base", "title": "Board, files and sessions", "weight": 20 },
+    { "id": "accounts", "title": "Accounts and models", "weight": 20 },
+    { "id": "security", "title": "Security and access", "weight": 20 },
+    { "id": "delivery", "title": "Launch, docs and release", "weight": 15 }
+  ]
+}

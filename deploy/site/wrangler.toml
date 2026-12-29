@@ -1,0 +1,66 @@
+# ProjectBot's place on the web (docs/OWN-APP.md). From this folder: npx wrangler deploy
+name = "projectbot-site"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = false
+routes = [
+  { pattern = "projectbot.me", custom_domain = true },
+  { pattern = "www.projectbot.me", custom_domain = true },
+  # Each linked computer that may be opened has a name of its own under the site's (docs/WEB-APP.md). The zone
+  # has a proxied DNS record for * to go with it.
+  { pattern = "*.projectbot.me/*", zone_name = "projectbot.me" },
+]
+
+# The account: who is signed in, and which computers are theirs (docs/WEB-APP.md). Its tables: migrations/.
+[[d1_databases]]
+binding = "DB"
+database_name = "projectbot-account"
+database_id = "8fe047ba-8f1e-40d9-bad7-9933b5dd8192"
+migrations_dir = "migrations"
+
+# The mail with a sign-in code. Sending is switched on for the zone (npx wrangler email sending enable projectbot.me).
+[[send_email]]
+name = "EMAIL"
+
+# One room per computer that is open in a browser (relay.mjs). It passes sealed bytes on and keeps nothing.
+[[durable_objects.bindings]]
+name = "RELAY"
+class_name = "Relay"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Relay"]
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+html_handling = "auto-trailing-slash"
+not_found_handling = "404-page"
+# Or a page that exists would be answered before the Worker sends www to the one name.
+run_worker_first = true
+
+# One computer may turn in 30 codes or renewals a minute. A sign-in is renewed about once an hour.
+[[ratelimits]]
+name = "LIMIT"
+namespace_id = "1754"
+simple = { limit = 30, period = 60 }
+
+# Public: it only names the app on Google's sign-in page. The same as in shared/ownApp.ts.
+[vars]
+GOOGLE_CLIENT_ID = "648566538128-ab0a8ofdlk9c2t2g914sssjjesm9ia8j.apps.googleusercontent.com"
+# Signing in at the site with Google: a client of its own (Web application), which asks for the
+# address only. Its secret is GOOGLE_WEB_CLIENT_SECRET, set with `wrangler secret put`.
+GOOGLE_WEB_CLIENT_ID = "648566538128-1jt3s3ucptjt9f3npoqlnblqphdpv38g.apps.googleusercontent.com"
+# The one name of the site. Any other name under it that is not a computer's answers 404.
+SITE_HOST = "projectbot.me"
+# Who a sign-in code comes from. Nobody reads what is written back to it.
+MAIL_FROM = "sign-in@projectbot.me"
+
+# The same for Asana's app (an "MCP app" in its developer console, for any workspace) and HubSpot's (an MCP
+# connector in its developer area).
+ASANA_CLIENT_ID = "1221850168005312"
+HUBSPOT_CLIENT_ID = "3285b76a-3565-4286-b3c6-026b5a7b7165"
+
+# Never here: GOOGLE_CLIENT_SECRET (npx wrangler secret put GOOGLE_CLIENT_SECRET), and the same for
+# ASANA_CLIENT_SECRET and HUBSPOT_CLIENT_SECRET.
+# CONTACT (a mailto: or https: address) is set the same way, so that no address is in a tracked file.

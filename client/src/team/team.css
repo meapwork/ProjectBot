@@ -1,0 +1,3139 @@
+/* The Agents tab (DESIGN.md, chat and agent list). */
+
+.team {
+  display: grid;
+  grid-template-columns: 340px minmax(0, 1fr);
+  /* Whatever the page head leaves of the window. */
+  flex: 1;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+/* The chat takes the whole page: only its list and its messages scroll. */
+.app-main .page.is-chat {
+  flex: 1 1 0;
+  min-height: 0;
+  max-width: none;
+  padding-bottom: var(--gutter);
+}
+.app-main:has(> .page.is-chat) {
+  overflow: hidden;
+}
+.is-chat > .tab-panel:not([hidden]) {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* List */
+.team-list {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+}
+.team-list-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 56px;
+  padding: 8px 8px 8px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.team-list-head h2,
+.team-chat-who h2 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 22px;
+}
+.team-list-head h2 {
+  flex: 1;
+  min-width: 0;
+}
+.team-list-head > .icon-round {
+  width: 32px;
+  height: 32px;
+}
+.team-list-head > .btn {
+  margin-left: 4px;
+}
+.team-list-search {
+  padding: 8px 12px 0;
+}
+.team-list-search .input {
+  height: 32px;
+  font-size: 13px;
+}
+.team-list-filters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.team-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--fill);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--motion-fast);
+}
+.team-filter-chip:hover {
+  background: var(--fill-hover);
+}
+.team-filter-chip[aria-pressed='true'] {
+  background: var(--inverse);
+  color: var(--on-inverse);
+}
+@media (pointer: coarse) {
+  .team-list-head > .icon-round {
+    width: 40px;
+    height: 40px;
+  }
+  .team-filter-chip,
+  .team-jump-bottom {
+    height: 40px;
+  }
+}
+.team-filter-count {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+.team-filter-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 24px 16px;
+  text-align: center;
+  color: var(--text-2);
+}
+.team-filter-empty p {
+  margin: 0;
+}
+.team-pinned-list {
+  margin-bottom: 6px !important;
+  padding-bottom: 6px !important;
+  border-bottom: 1px solid var(--border);
+}
+.team-groups {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 8px;
+}
+/* With one project there is no heading above the first row. */
+.team-groups > :first-child:not(section) {
+  margin-top: 8px;
+}
+.team-group-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  padding: 10px 12px 4px 16px;
+  background: var(--surface);
+}
+.team-group-head h3 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: var(--weight-medium);
+}
+.team-group-head a {
+  display: inline-block;
+  padding: 8px 0;
+  color: var(--text-2);
+}
+.team-groups section + section {
+  margin-top: 8px;
+}
+.team-list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0 8px;
+}
+.team-hidden summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  color: var(--text-2);
+  font-size: 13px;
+  cursor: pointer;
+  list-style: none;
+}
+.team-hidden summary::-webkit-details-marker {
+  display: none;
+}
+.team-hidden summary > svg {
+  flex: none;
+}
+.team-hidden[open] > summary .changes-chevron {
+  transform: rotate(90deg);
+}
+.team-folder-count {
+  margin-left: auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.team-folder summary {
+  overflow-wrap: anywhere;
+  min-height: 40px;
+}
+.team-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: var(--agent-row-h);
+  margin-bottom: 2px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--motion-fast);
+}
+.team-row:hover {
+  background: var(--fill);
+}
+.team-row[aria-current] {
+  background: var(--accent-soft);
+}
+.team-row-words {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.team-row-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  height: 20px;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 20px;
+}
+.team-row-name > .truncate {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.team-row-name svg {
+  flex: none;
+  color: var(--text-2);
+}
+.is-unread .team-row-name {
+  font-weight: var(--weight-medium);
+}
+.team-needs {
+  flex: none;
+  font-size: 12px;
+  color: var(--delivery-needs);
+  font-weight: var(--weight-medium);
+}
+.team-needs-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--delivery-needs);
+}
+.team-live {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.team-live.is-pulsing {
+  animation: team-dot 1.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .team-live.is-pulsing {
+    animation: none;
+  }
+}
+.team-role {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  background: var(--fill);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.team-row[aria-current] .team-role,
+.team-row:hover .team-role {
+  color: var(--text);
+}
+.team-row-last {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-2);
+}
+.team-row-last > .truncate {
+  min-width: 0;
+}
+.team-row-last.is-working {
+  color: var(--delivery-working);
+}
+.team-row-last.is-needs-you {
+  color: var(--delivery-needs);
+  font-weight: var(--weight-medium);
+}
+.team-row-side {
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-2);
+}
+.team-unread {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--red-strong);
+  color: var(--on-red);
+  font-size: 12px;
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+/* Threads as tabs, in the header beside the bot's name. */
+.thread-bar {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.thread-tabs {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.thread-tab {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 72px;
+  max-width: 220px;
+  height: 32px;
+  border-radius: var(--radius);
+  color: var(--text-2);
+}
+/* Little room: a long name ends in dots before the strip does. */
+@media (max-width: 900px) {
+  .thread-tab {
+    max-width: min(220px, 100%);
+  }
+}
+.thread-tab:hover {
+  background: var(--fill);
+}
+.thread-tab.is-current {
+  background: var(--fill-hover);
+  color: var(--text);
+}
+.thread-bar button {
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.thread-tab.is-bot {
+  flex-shrink: 0;
+}
+.is-bot .thread-tab-name {
+  padding-left: 6px;
+  font-size: 14px;
+}
+.thread-tab-name {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 12px;
+  border-radius: inherit;
+  font-size: 13px;
+  font-weight: var(--weight-medium);
+}
+.thread-tab-name:not(:last-child) {
+  padding-right: 4px;
+}
+.thread-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--red);
+}
+.thread-count {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 10px 0 6px;
+  border-radius: var(--radius);
+  font-size: 13px;
+}
+.thread-bar .thread-count {
+  color: var(--text-2);
+}
+.thread-bar .thread-count:is(:hover, [aria-expanded='true']) {
+  background: var(--fill-hover);
+  color: var(--text);
+}
+.ctx-menu-item time {
+  color: var(--text-2);
+  font-size: 12px;
+}
+.ctx-menu-item[aria-current] {
+  background: var(--fill);
+}
+.thread-tab-close,
+.thread-tab-new {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-right: 4px;
+  padding: 0;
+  border-radius: 50%;
+}
+.thread-bar .thread-tab-new {
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  color: var(--text-2);
+}
+.thread-bar .thread-tab-close:disabled {
+  visibility: hidden;
+}
+.thread-bar .thread-tab-close:hover,
+.thread-bar .thread-tab-new:hover {
+  background: var(--fill-hover);
+}
+/* With a mouse the cross of a tab in the background waits for the pointer. */
+@media (hover: hover) {
+  .thread-tab:not(.is-current, :hover, :focus-within) .thread-tab-close {
+    opacity: 0;
+  }
+}
+@media (pointer: coarse) {
+  .thread-tab,
+  .thread-bar .thread-count {
+    height: 40px;
+  }
+  .thread-tab-close,
+  .thread-bar .thread-tab-new {
+    width: 40px;
+    height: 40px;
+    margin-right: 0;
+  }
+}
+
+/* Conversation */
+.team-chat {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.team-chat-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 8px 12px 8px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.team-chat-who {
+  flex: none;
+  max-width: 40%;
+}
+.team-chat-who h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* A view takes the keyboard when it opens; it is no control, so no ring. */
+.team-chat:focus {
+  outline: none;
+}
+.team-back {
+  display: none;
+}
+.team-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--fill);
+  color: var(--text);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.team-chip:hover {
+  background: var(--fill-hover);
+}
+.team-chip[aria-pressed='true'] {
+  background: var(--inverse);
+  color: var(--on-inverse);
+}
+@media (max-width: 768px), (pointer: coarse) {
+  .team-chip {
+    min-height: 40px;
+    height: auto;
+    padding: 8px 14px;
+  }
+}
+.team-notice {
+  margin: 0;
+  padding: 8px 16px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 12px;
+  line-height: 18px;
+}
+.team-scroll-wrap {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.team-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.team-jump-bottom {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  background: var(--surface-raised);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  font: inherit;
+  font-size: 13px;
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  transform: translateX(-50%);
+  cursor: pointer;
+  transition: background var(--motion-fast);
+}
+.team-jump-bottom:hover {
+  background: var(--surface-2);
+}
+.team-column {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: var(--chat-w);
+  min-height: 100%;
+  margin: 0 auto;
+  padding: 24px 16px;
+}
+.team-said {
+  border-radius: var(--radius);
+  transition: background-color 0.6s;
+}
+.team-said:empty {
+  display: none;
+}
+.team-said.is-found {
+  background: var(--fill);
+  box-shadow: 0 0 0 8px var(--fill);
+}
+.team-earlier {
+  align-self: center;
+}
+.team-day {
+  margin: 0;
+  text-align: center;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-2);
+}
+.team-notice.is-inline {
+  border-radius: var(--radius-lg);
+}
+.team-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.team-owner {
+  display: flex;
+  justify-content: flex-end;
+}
+.team-bubble-row {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+}
+.team-bubble {
+  max-width: 80%;
+  padding: 10px 16px;
+  border-radius: 20px;
+  background: var(--surface-2);
+}
+.team-bubble,
+.team-text {
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.team-text :not(pre) > code {
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--fill);
+  font-size: 0.9em;
+}
+.team-text a code {
+  color: inherit;
+}
+.team-answer {
+  display: flex;
+  gap: 12px;
+}
+.team-answer > div {
+  flex: 1;
+  min-width: 0;
+}
+.team-answer-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.team-answer-head > strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.team-chat time {
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.team-relay {
+  border-radius: var(--radius-lg);
+  background: var(--fill);
+}
+.team-relay summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 12px 0 8px;
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+  list-style: none;
+}
+.team-relay summary::-webkit-details-marker {
+  display: none;
+}
+.team-relay summary:hover {
+  background: var(--fill);
+}
+.team-relay strong {
+  white-space: nowrap;
+  font-weight: var(--weight-medium);
+}
+.team-relay-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-2);
+}
+details[open] .team-relay-text {
+  visibility: hidden;
+}
+.team-relay .team-text {
+  padding: 4px 12px 12px 40px;
+}
+.team-relay .team-text > p.muted,
+.team-relay .team-text > h4 {
+  margin: 12px 0 4px;
+}
+.team-relay .team-status {
+  padding: 0 12px 8px 40px;
+}
+.team-status {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--delivery-waiting);
+}
+.team-relay .team-status {
+  justify-content: flex-start;
+}
+.team-status.is-bad {
+  color: var(--delivery-failed);
+}
+.team-now {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 44px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-2);
+}
+.team-now.is-working {
+  color: var(--delivery-working);
+}
+.team-now.is-needs-you {
+  color: var(--delivery-needs);
+}
+.team-dots {
+  display: inline-flex;
+  gap: 4px;
+}
+.team-dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: team-dot 1.2s infinite;
+}
+.team-dots i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.team-dots i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+@keyframes team-dot {
+  0%,
+  60%,
+  100% {
+    opacity: 0.3;
+  }
+  30% {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .team-dots i {
+    animation: none;
+  }
+}
+.team-hello {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  margin: auto;
+  max-width: 420px;
+  text-align: center;
+}
+.team-hello h3 {
+  margin: 8px 0 0;
+  font-size: 20px;
+  line-height: 28px;
+}
+.team-hello p {
+  margin: 0;
+  color: var(--text-2);
+}
+/* Long instructions are for the bot. The form has all of them. */
+.team-about {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+/* Composer */
+.team-composer {
+  width: 100%;
+  max-width: calc(var(--chat-w) + 32px);
+  margin: 0 auto;
+  padding: 0 16px 16px;
+}
+.team-composer-box {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  padding: 3px;
+  border: 1px solid var(--border-control);
+  border-radius: 24px;
+  background: var(--surface);
+}
+.team-composer-box:focus-within {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 1px var(--focus);
+}
+.team-composer.is-over .team-composer-box {
+  border-color: var(--focus);
+  background: var(--fill);
+}
+.team-add {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--text-2);
+}
+.team-add:hover {
+  background: var(--fill);
+  color: var(--text);
+}
+.file-drafts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+.file-drafts li {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 72px;
+  min-width: 72px;
+  border-radius: var(--radius);
+  background: var(--fill);
+  color: var(--text-2);
+}
+.file-drafts img {
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  border-radius: var(--radius);
+}
+.file-draft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 200px;
+  padding: 0 24px 0 12px;
+  color: var(--text);
+  font-size: 13px;
+}
+.file-draft > span:last-child,
+.team-file > span:nth-child(2) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 80%;
+  min-height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--border-control);
+  border-radius: 20px;
+  color: var(--text);
+}
+.team-file:hover {
+  background: var(--fill);
+}
+.file-drafts button {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--text);
+  color: var(--surface);
+}
+.file-drafts button::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+}
+.team-owner .gallery {
+  justify-content: flex-end;
+  max-width: 80%;
+}
+.team-owner:has(.gallery, .team-file) {
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.team-composer textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 152px;
+  padding: 8px 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 16px;
+  line-height: 24px;
+}
+.skill-draft {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% - 32px);
+  max-width: var(--chat-w);
+  margin: 0 auto 8px;
+  padding: 8px 8px 8px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--fill);
+}
+.skill-draft > span {
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.craft-offer-who {
+  white-space: nowrap;
+}
+@media (max-width: 768px) {
+  .skill-draft {
+    justify-content: flex-end;
+    padding: 10px 12px;
+  }
+  .skill-draft > span {
+    flex-basis: 100%;
+  }
+}
+.skill-projects {
+  display: grid;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.skill-projects label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  overflow-wrap: anywhere;
+}
+/* In a form it opens below: above is the field before it. */
+.skill-field {
+  position: relative;
+}
+.skill-field .skill-picker {
+  top: calc(100% + 6px);
+  bottom: auto;
+}
+.skill-picker {
+  position: absolute;
+  z-index: 5;
+  right: 0;
+  bottom: calc(100% + 6px);
+  left: 0;
+  max-height: min(320px, 45vh);
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-lg);
+}
+.skill-picker p {
+  margin: 8px 10px;
+}
+.skill-picker ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.skill-picker li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.skill-picker-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  color: var(--text-2);
+}
+.skill-picker-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.skill-picker-text > span {
+  color: var(--text-2);
+  font-size: 13px;
+}
+.skill-picker li[aria-selected='true'] {
+  background: var(--fill);
+}
+.team-send {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--inverse);
+  color: var(--on-inverse);
+  cursor: pointer;
+}
+.team-send:disabled {
+  background: var(--fill);
+  color: var(--text-2);
+  cursor: default;
+}
+.team-stop {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--danger-soft);
+  color: var(--danger);
+  cursor: pointer;
+  transition: background var(--motion-fast);
+}
+.team-stop:hover {
+  background: var(--fill-hover);
+}
+
+/* The bot's model, in the chat's header */
+.model-menu {
+  position: relative;
+  flex: none;
+  min-width: 0;
+}
+.model-button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 320px;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 16px;
+  background: none;
+  color: var(--text-2);
+  font-size: 13px;
+  cursor: pointer;
+}
+.model-button > svg {
+  flex: none;
+}
+.model-button:hover,
+.model-button[aria-expanded='true'] {
+  background: var(--fill);
+  color: var(--text);
+}
+.model-effort,
+.model-login {
+  color: var(--text-2);
+}
+.model-effort::before,
+.model-login::before {
+  content: '· ';
+}
+.model-logins {
+  padding: 4px 4px 0;
+}
+.model-logins .dropdown {
+  width: 100%;
+}
+.model-panel {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 4px);
+  right: 0;
+  display: grid;
+  gap: 8px;
+  width: min(360px, calc(100vw - 32px));
+  padding: 8px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-lg);
+}
+.model-tools {
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  gap: 4px;
+}
+.model-panel button:not(.filter-chip, .dropdown-trigger) {
+  border: 0;
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+}
+.model-tools button {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 2px;
+  border-radius: var(--radius);
+  font-size: 11px;
+}
+.model-panel .model-tools button:hover,
+.model-panel .model-row:hover {
+  background: var(--fill);
+}
+.model-panel .model-tools button[aria-pressed='true'],
+.model-panel .model-row[aria-pressed='true'] {
+  background: var(--fill-hover);
+}
+.model-tools button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.model-list {
+  display: grid;
+  grid-auto-rows: max-content;
+  gap: 2px;
+  max-height: min(400px, 45vh);
+  overflow-y: auto;
+}
+.model-list p {
+  margin: 0;
+  padding: 12px;
+  color: var(--text-2);
+}
+.model-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 40px;
+  padding: 6px 12px;
+  border-radius: var(--radius);
+  font-size: 14px;
+  line-height: 18px;
+  text-align: left;
+}
+.model-row > span:first-child {
+  display: grid;
+  min-width: 0;
+}
+.model-row small {
+  overflow: hidden;
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-2);
+}
+.model-row:is(:hover, [aria-pressed='true']) small {
+  color: var(--text);
+}
+.model-efforts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px 4px 0;
+  border-top: 1px solid var(--border);
+}
+.model-efforts .filter-chip {
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--fill);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+.model-efforts .filter-chip[aria-pressed='true'] {
+  background: var(--inverse);
+  color: var(--on-inverse);
+}
+.model-only {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 12px;
+  cursor: pointer;
+}
+.model-more {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: var(--radius);
+  text-align: left;
+}
+.model-more > svg {
+  flex: none;
+  color: var(--text-2);
+}
+.model-panel .model-more:hover {
+  background: var(--fill);
+}
+
+/* Which AI tool a bot runs on, on its face in the list */
+.avatar-tool {
+  position: relative;
+  display: grid;
+  flex: none;
+}
+.avatar-tool > span:not(.agent-avatar) {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--text);
+}
+
+/* Between agents */
+.team-feed {
+  list-style: none;
+  gap: 4px;
+}
+.team-feed button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 56px;
+  padding: 8px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.team-feed button:hover {
+  background: var(--fill);
+}
+.team-feed-words {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+}
+.team-feed-words strong {
+  font-weight: var(--weight-medium);
+}
+.team-feed-words > * {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.team-feed-words > span,
+.team-feed-side {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-2);
+}
+.team-feed-side {
+  display: grid;
+  justify-items: end;
+}
+.team-specialists {
+  overflow-y: auto;
+  /* None above: a head sticks below that, and rows would show over it. */
+  padding: 0 16px 16px;
+  /* What the keyboard reaches does not end up under the head. */
+  scroll-padding-top: 64px;
+}
+/* The head of a list stays while the list scrolls: its name, its button and, on a phone, the way back. */
+.team-specialists .panel-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  margin: 0 -16px 2px;
+  padding: 8px 16px;
+  background: var(--surface);
+}
+.team-head-icon {
+  flex: none;
+  color: var(--text-2);
+}
+.team-specialists .panel-header > :is(h1, h2) {
+  flex: 1;
+  min-width: 0;
+  font-size: 16px;
+  line-height: 24px;
+}
+.view-head {
+  display: none;
+}
+.view-head > svg {
+  flex: none;
+  color: var(--text-2);
+}
+.team-specialists > .panel,
+.team-specialists > .is-single > .panel {
+  border: 0;
+  padding: 0;
+}
+.team-specialists > .vault:not(.is-single) {
+  padding-top: 16px;
+}
+
+/* First visit */
+.team-welcome {
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+  overflow-y: auto;
+}
+.team-welcome-art {
+  width: 100%;
+  max-width: 560px;
+  height: auto;
+  border-radius: 12px;
+}
+.team-welcome h2 {
+  margin: 8px 0 0;
+  font-size: 20px;
+  line-height: 28px;
+}
+.team-welcome p {
+  max-width: 460px;
+  margin: 0;
+  color: var(--text-2);
+}
+.team-welcome ul {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  color: var(--text-2);
+  line-height: 24px;
+}
+.team-welcome li strong {
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+.team-own {
+  min-height: 32px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  cursor: pointer;
+}
+.team-own:hover {
+  text-decoration: underline;
+}
+.team-ideas {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+dialog.team-dialog {
+  width: min(640px, calc(100vw - 32px));
+}
+.team-dialog h2:has(> svg) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.team-more > summary {
+  min-height: 32px;
+  color: var(--accent);
+  cursor: pointer;
+}
+.team-more[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+@media (min-width: 769px) {
+  .team.is-list-hidden {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .team.is-list-hidden > .team-list {
+    display: none;
+  }
+  .team.is-list-hidden:has(> .bot-browser) {
+    grid-template-columns: minmax(320px, 2fr) minmax(0, 3fr);
+  }
+  .team.is-list-hidden .view-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 0;
+  }
+}
+@media (max-width: 1000px) {
+  .team {
+    grid-template-columns: 280px minmax(0, 1fr);
+  }
+}
+@media (max-width: 900px) {
+  .team {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+}
+/* A phone shows the list or one conversation. */
+@media (max-width: 768px) {
+  .team-list-toggle {
+    display: none;
+  }
+  .team-list-head > .icon-round {
+    width: 40px;
+    height: 40px;
+  }
+  .team-list-search .input {
+    height: 40px;
+    font-size: 16px;
+  }
+  .team-filter-chip,
+  .team-jump-bottom {
+    height: 40px;
+  }
+  .team {
+    grid-template-columns: minmax(0, 1fr);
+    margin: 0 calc(-1 * var(--gutter));
+    border: 0;
+    border-radius: 0;
+  }
+  .app-main .page.is-chat {
+    padding-bottom: 0;
+  }
+  /* In a conversation the title gives its room to it; the tabs stay. */
+  .page:has(.team.has-open) .project-head > :not(.tabs) {
+    display: none;
+  }
+  .team-list {
+    border-right: 0;
+  }
+  /* Nothing is open beside the list here, so nothing in it is selected. */
+  .team-row[aria-current] {
+    background: none;
+  }
+  .team > .team-chat {
+    display: none;
+  }
+  .team:is(.has-open, .is-empty) > .team-chat {
+    display: flex;
+  }
+  .team.has-open > .team-list {
+    display: none;
+  }
+  /* Without bots: the menu of the project, above the welcome. */
+  .team.is-empty {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .team.is-empty > .team-list > .team-groups {
+    display: none;
+  }
+  .team-back {
+    display: grid;
+  }
+  .team-specialists {
+    padding: 0 12px 16px;
+  }
+  .team-specialists .panel-header {
+    margin-inline: -12px;
+    padding: 6px 12px;
+  }
+  .team-specialists .panel-header > .team-back,
+  .view-head > .team-back {
+    margin-left: -8px;
+  }
+  /* With several lists in a view its own head stays, and the list's comes under it. */
+  .view-head {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 52px;
+    margin-inline: -12px;
+    padding-inline: 12px;
+    background: var(--surface);
+  }
+  .team-specialists > .view-head ~ .vault {
+    padding-top: 0;
+  }
+  .view-head ~ .vault .panel-header {
+    top: 52px;
+  }
+  .view-head ~ .vault > h1 {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+  .team-specialists:has(> .view-head) {
+    scroll-padding-top: 112px;
+  }
+  .team-wide {
+    display: none;
+  }
+  .team-composer {
+    padding: 0 12px 12px;
+  }
+  .team-chat-head {
+    position: relative;
+    gap: 4px;
+    padding: 8px;
+  }
+  /* Its mark alone here: the list it opens is as wide as the window. */
+  .model-menu {
+    position: static;
+  }
+  .model-button {
+    height: 40px;
+  }
+  .model-name,
+  .model-effort,
+  .model-login {
+    display: none;
+  }
+  .model-panel {
+    top: calc(100% + 4px);
+    right: 8px;
+    left: 8px;
+    width: auto;
+  }
+}
+
+/* A job given to a subagent */
+.team-call-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex: none;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.team-call-state.is-running {
+  color: var(--delivery-working);
+}
+.team-call-state.is-failed,
+.team-call-error {
+  color: var(--danger);
+}
+
+/* How bots talk */
+.bot-rules {
+  display: grid;
+  gap: 16px;
+}
+.team-more .bot-rules {
+  margin-top: 16px;
+}
+.team-more .bot-rules-words {
+  margin: 8px 0 0;
+}
+.bot-rules-who {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 8px;
+}
+.bot-rules-who p {
+  margin: 0;
+}
+.bot-rules-who label,
+.bot-rules-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 32px;
+  cursor: pointer;
+}
+.bot-rules-who label {
+  align-items: center;
+}
+.bot-rules-check small {
+  display: block;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+.bot-rules-limits {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 16px;
+}
+.team-status.is-held {
+  color: var(--delivery-needs);
+}
+@media (pointer: coarse) {
+  .bot-rules-who label,
+  .bot-rules-check {
+    min-height: 44px;
+  }
+}
+
+/* Routines */
+.routines {
+  display: grid;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.routines > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 0;
+}
+.vault {
+  display: grid;
+  gap: 32px;
+}
+.tool-suggested {
+  display: grid;
+  gap: 8px;
+}
+.tool-suggested code {
+  overflow-wrap: anywhere;
+}
+.hook-copy {
+  display: flex;
+  gap: 8px;
+}
+.hook-copy .input {
+  min-width: 0;
+  flex: 1;
+}
+.hook-copy textarea.input,
+.input.lent-paste {
+  height: auto;
+  padding-block: 8px;
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  resize: vertical;
+}
+.lent-check {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.hook-copy:has(textarea) {
+  flex-direction: column;
+}
+.hook-copy:has(textarea) .btn {
+  align-self: flex-start;
+}
+.hook-events {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-2);
+}
+.vault-codes summary {
+  cursor: pointer;
+  padding: 6px 0;
+}
+.vault-codes[open] .field {
+  margin-top: 8px;
+}
+.vault h1 {
+  font-size: 1.25rem;
+  margin: 0;
+}
+.ai-training {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+.ai-training h2 {
+  font-size: 1rem;
+  margin: 0 0 4px;
+}
+.ai-training ul {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+.ai-training label {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  overflow-wrap: anywhere;
+}
+.ai-training li > .muted {
+  display: block;
+  margin-left: 24px;
+}
+.sign-ins > li {
+  flex-wrap: nowrap;
+}
+.sign-ins .routine-words {
+  flex-basis: 0;
+  overflow-wrap: anywhere;
+}
+.routines > li + li {
+  border-top: 1px solid var(--border);
+}
+.routine-words {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+  gap: 2px;
+}
+.routine-words strong {
+  font-weight: var(--weight-medium);
+}
+.routine-words > span {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.routine-words > .is-asking {
+  color: var(--delivery-needs);
+  font-weight: var(--weight-medium);
+}
+.routine-words > .is-running {
+  color: var(--delivery-working);
+}
+.routine-words > .is-failed {
+  color: var(--delivery-failed);
+}
+.routines .is-paused .agent-avatar {
+  opacity: 0.5;
+}
+.routine-review {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+}
+.routine-next {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 6px 0;
+  max-height: 12rem;
+  overflow: auto;
+}
+.routine-sequence {
+  display: grid;
+  gap: 12px;
+  padding-left: 12px;
+  border-left: 2px solid var(--border-control);
+}
+.routine-step-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.routine-step-actions + .routine-step-actions {
+  margin-top: 8px;
+}
+.routine-step-actions button {
+  min-height: 40px;
+}
+.routine-when {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 16px;
+}
+.routine-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.routine-days label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  cursor: pointer;
+}
+.flow ol {
+  display: grid;
+  gap: 16px;
+}
+/* One line from the start to the end, behind the faces. */
+.flow li {
+  position: relative;
+  padding-left: 44px;
+}
+.flow li:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  top: 8px;
+  bottom: -24px;
+  left: 15px;
+  width: 2px;
+  background: var(--border-control);
+}
+.flow .flow-end {
+  color: var(--text-2);
+}
+.flow .flow-end::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 10px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--border-control);
+}
+.flow-step {
+  position: relative;
+}
+.flow li > .flow-step > .agent-avatar {
+  position: absolute;
+  left: -44px;
+}
+.changes.flow p {
+  margin: 0;
+}
+/* The buttons stay at the top of a routine that is opened. */
+.routines > li:has(.flow[open]) {
+  align-items: flex-start;
+}
+/* The line would show through. */
+.routines .is-paused .flow .agent-avatar {
+  opacity: 1;
+}
+.flow-step .flow-edit {
+  margin-top: 6px;
+  min-height: 34px;
+}
+.flow-step p {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow-wrap: anywhere;
+}
+.changes.flow p.flow-asks {
+  width: fit-content;
+  margin-bottom: 8px;
+  padding: 2px 12px;
+  border-radius: 12px;
+  background: var(--fill);
+  font-size: 12px;
+}
+.flow-mark {
+  margin-left: 8px;
+  color: var(--text-2);
+}
+.is-now > div > .flow-mark {
+  color: var(--delivery-working);
+}
+.is-waiting > div > .flow-mark {
+  color: var(--delivery-needs);
+}
+.is-failed > div > .flow-mark {
+  color: var(--delivery-failed);
+}
+.flow summary .flow-mark {
+  margin: 0;
+}
+.flow-choice {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+.flow-else {
+  padding: 8px 12px;
+  border: 1px dashed var(--border-control);
+  border-radius: var(--radius-lg);
+}
+.flow-else .flow-step {
+  display: flex;
+  gap: 12px;
+}
+.flow-else > p:last-child {
+  color: var(--text-2);
+}
+@media (pointer: coarse) {
+  .routine-days label {
+    min-height: 44px;
+  }
+}
+
+.skills-add {
+  display: flex;
+  gap: 8px;
+}
+
+/* A bot's browser, beside its chat */
+.team:has(> .bot-browser) {
+  grid-template-columns: 340px minmax(340px, 2fr) minmax(0, 3fr);
+}
+.bot-browser {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--border);
+}
+.bot-browser-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 56px;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.bot-browser-bar form {
+  flex: 1;
+  min-width: 0;
+}
+.bot-browser-bar .input {
+  width: 100%;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 18px;
+  text-overflow: ellipsis;
+}
+.bot-browser-bar .icon-round:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.bot-browser-tabs {
+  flex: none;
+  padding: 8px 8px 0;
+}
+.bot-browser-tabs button {
+  flex: 0 1 200px;
+  min-width: 72px;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text-2);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.bot-browser-tabs button[aria-current] {
+  background: var(--fill-hover);
+  color: var(--text);
+}
+.bot-browser-tabs button:disabled {
+  cursor: default;
+}
+.bot-browser-loading {
+  height: 2px;
+  background: var(--text);
+  animation: bot-browser-loading 1.2s ease-in-out infinite;
+  transform-origin: left;
+}
+@keyframes bot-browser-loading {
+  0% {
+    transform: scaleX(0);
+  }
+  100% {
+    opacity: 0;
+    transform: scaleX(1);
+  }
+}
+.bot-browser-stage {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  min-height: 0;
+  padding: 8px;
+  overflow: auto;
+}
+/* As large as fits, in the page's own shape. */
+.bot-browser-screen {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border-radius: var(--radius);
+  background: var(--fill);
+}
+.bot-browser-screen.is-mine {
+  outline: 2px solid var(--focus);
+  touch-action: none;
+}
+.bot-browser-screen.is-open {
+  cursor: pointer;
+  touch-action: none;
+}
+.bot-browser-picture,
+.bot-browser-picture img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+}
+.bot-browser-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  padding: 24px;
+  color: var(--text-2);
+  text-align: center;
+}
+.bot-browser-empty p {
+  max-width: 340px;
+  margin: 0;
+}
+/* Moves in the time the bot waits for it (POINTER_MS in server/browser/window.ts). */
+.bot-browser-pointer {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  color: var(--pointer-edge);
+  fill: var(--pointer);
+  pointer-events: none;
+  transition:
+    left 0.25s ease-out,
+    top 0.25s ease-out;
+}
+.bot-browser-pointer.is-busy {
+  fill: var(--pointer-busy);
+}
+.bot-browser-mark {
+  position: absolute;
+  border: 3px solid var(--accent);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 0 0 2px var(--pointer-edge);
+  pointer-events: none;
+  animation: bot-browser-mark-in 0.2s ease-out;
+}
+.bot-browser-mark-note {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  width: max-content;
+  max-width: min(240px, 70vw);
+  padding: 6px 10px;
+  border: 1px solid var(--pointer-edge);
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: var(--accent-text);
+  box-shadow: var(--shadow-lg);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: var(--weight-medium);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.bot-browser-mark-note.is-above {
+  top: auto;
+  bottom: calc(100% + 8px);
+}
+.bot-browser-mark-note.is-inside {
+  top: 8px;
+  left: 8px;
+}
+.bot-browser-mark-note.is-right {
+  left: auto;
+  right: 0;
+}
+.bot-browser-mark-note.is-inside.is-right {
+  right: 8px;
+}
+@keyframes bot-browser-mark-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bot-browser-mark {
+    animation: none;
+  }
+}
+/* Beside the chat it is not needed. */
+.bot-browser-say {
+  display: none;
+}
+.bot-browser-say-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.bot-browser-say-row .input {
+  flex: 1;
+  min-width: 0;
+}
+.bot-browser-say-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.team-voice {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.team-voice:hover:not(:disabled) {
+  background: var(--fill);
+  color: var(--text);
+}
+.team-voice:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.team-voice.is-listening,
+.team-voice.is-listening:hover:not(:disabled) {
+  color: var(--danger);
+  background: var(--danger-soft);
+  animation: voice-pulse 1.4s ease-in-out infinite;
+}
+@keyframes voice-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.65;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .team-voice.is-listening {
+    animation: none;
+  }
+}
+/* Takes the keyboard for the page. Seen as the outline around the picture. */
+.bot-browser-keys {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  resize: none;
+  font-size: 16px;
+}
+.bot-browser-type {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.bot-browser-turn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+}
+.bot-browser-turn p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.bot-browser-turn .btn {
+  flex: none;
+}
+.team-page {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.team-page:hover {
+  background: var(--fill);
+}
+.team-page > svg {
+  flex: none;
+}
+.team-page > span:not(.btn) {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.team-page small {
+  color: var(--text-2);
+}
+.bot-rules-sites {
+  display: grid;
+  gap: 8px;
+}
+.bot-rules-sites ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.bot-rules-sites li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 12px;
+  border-radius: 16px;
+  background: var(--fill);
+}
+.bot-rules-add {
+  display: flex;
+  gap: 8px;
+}
+.bot-rules-add .input {
+  flex: 1;
+  min-width: 0;
+}
+/* The list makes room for the page until there is enough for three. */
+@media (max-width: 1500px) {
+  .team:has(> .bot-browser) {
+    grid-template-columns: minmax(320px, 2fr) minmax(0, 3fr);
+  }
+  .team:has(> .bot-browser) > .team-list {
+    display: none;
+  }
+  .team:has(> .bot-browser) .team-chat-head > .team-back {
+    display: grid;
+  }
+}
+@media (max-width: 900px) {
+  .team:has(> .bot-browser) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .team:has(> .bot-browser) > .team-chat {
+    display: none;
+  }
+  .bot-browser {
+    border-left: 0;
+  }
+  .bot-browser-say {
+    display: grid;
+    gap: 8px;
+    padding: 0 16px 12px;
+  }
+  .bot-browser-turn {
+    flex-wrap: wrap;
+  }
+  .bot-browser-turn p {
+    flex: 1 0 100%;
+  }
+  .bot-browser-turn .btn {
+    flex: 1;
+    min-height: 44px;
+  }
+}
+
+/* Channels */
+.team-chat-head > .team-chat-who {
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+}
+.team-chat-who p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-2);
+}
+.team-chat-who h2 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.team-chat-who h2 > span:first-child {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.team-chat-purpose {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--text-2);
+}
+.room-faces {
+  position: relative;
+  flex: none;
+  width: 48px;
+  height: 48px;
+}
+.room-faces.is-compact {
+  width: 32px;
+  height: 32px;
+}
+.room-faces > .agent-avatar {
+  position: absolute;
+  inset: 0 auto auto 0;
+}
+.room-faces > .agent-avatar + .agent-avatar {
+  inset: auto 0 0 auto;
+  box-shadow: 0 0 0 2px var(--surface);
+}
+.room-faces.is-large {
+  display: flex;
+  justify-content: center;
+  width: auto;
+  height: auto;
+}
+.room-faces.is-large > .agent-avatar {
+  position: static;
+}
+.room-faces.is-large > .agent-avatar + .agent-avatar {
+  margin-left: -16px;
+}
+.team-follow {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 0;
+  overflow-x: auto;
+  list-style: none;
+  scrollbar-width: none;
+}
+.team-follow li {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 240px;
+  max-width: 100%;
+  border-radius: var(--radius);
+  background: var(--fill);
+}
+.team-follow button {
+  height: 32px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.team-follow button:focus-visible {
+  outline-offset: -2px;
+}
+.team-follow button:first-child {
+  flex: 1;
+  min-width: 0;
+  padding: 0 4px 0 12px;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+}
+@media (max-width: 700px) {
+  /* What it is about counts more here than its title. */
+  .team-follow li {
+    flex: none;
+    min-width: 0;
+  }
+  .team-follow li:not(.is-note) .team-follow-title {
+    display: none;
+  }
+}
+.team-follow-title {
+  margin-left: 8px;
+  color: var(--text-2);
+}
+.team-follow .team-follow-hide {
+  display: grid;
+  flex: none;
+  width: 32px;
+  place-items: center;
+  color: var(--text-2);
+}
+.team-follow button:hover {
+  background: var(--fill-hover);
+}
+@media (pointer: coarse) {
+  .team-follow button {
+    height: 44px;
+  }
+  .team-follow .team-follow-hide {
+    width: 44px;
+  }
+}
+/* Its whole text is on the screen: a phone shows no tooltip. */
+@media (max-width: 700px) {
+  /* The next one shows at the edge. */
+  .team-follow .is-note:not(:only-child) {
+    max-width: 86%;
+  }
+  .team-follow .is-note button:first-child {
+    height: auto;
+    min-height: 44px;
+    padding-block: 8px;
+    white-space: normal;
+  }
+}
+.room-to {
+  display: flex;
+  margin-bottom: 8px;
+}
+.team-owner:has(small) {
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-end;
+}
+.room-members label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 40px;
+}
+.subagent-ticks > summary {
+  min-height: 32px;
+  line-height: 32px;
+  cursor: pointer;
+}
+.subagent-ticks fieldset {
+  min-width: 0;
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+}
+.subagent-ticks legend {
+  padding: 0;
+  font-weight: 600;
+}
+.subagent-ticks code {
+  overflow-wrap: anywhere;
+}
+.team-dialog .field[hidden] {
+  display: none;
+}
+/* As tall as its window lets it be; the button below it stays in view. */
+/* The header a key goes in: under the choice of the key, and quieter than it. */
+.tool-key-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+.tool-key-header small {
+  font-weight: 400;
+}
+.service-list {
+  height: min(360px, 45vh);
+  margin: 12px 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.service-list button {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 12px;
+  align-items: center;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.service-list svg {
+  grid-row: span 2;
+  color: var(--text-2);
+}
+.service-chosen svg {
+  flex: none;
+}
+.service-later {
+  display: grid;
+  padding: 8px 12px;
+}
+.service-list button:hover {
+  background: var(--fill);
+}
+.service-list button:focus-visible {
+  outline-offset: -2px;
+}
+.service-list span,
+.service-chosen span {
+  color: var(--text-2);
+  font-size: 13px;
+}
+.service-chosen {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.service-chosen .service-warning,
+.service-warning {
+  display: block;
+  color: var(--warn);
+  font-size: 13px;
+}
+.service-setup {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.service-setup p,
+.service-setup ol {
+  margin: 0;
+}
+.service-setup ol {
+  padding-left: 20px;
+  list-style: decimal;
+}
+.service-setup li + li {
+  margin-top: 8px;
+}
+.service-address .copy-button button {
+  opacity: 1;
+}
+.service-address {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+.service-address code {
+  overflow-wrap: anywhere;
+}
+.service-chosen > div {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+/* What a bot changed in files, under its answer */
+.team-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px 8px;
+  margin-top: 8px;
+}
+.team-meta-row > .changes {
+  margin-top: 0;
+}
+.team-meta-row > .changes[open] {
+  flex: 1 0 100%;
+  width: 100%;
+}
+.changes {
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 20px;
+}
+.changes summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px 12px;
+  border-radius: 16px;
+  cursor: pointer;
+  list-style: none;
+}
+.changes-chevron {
+  flex: none;
+  color: var(--text-2);
+  transition: transform var(--motion-fast);
+}
+details[open] > summary > .changes-chevron {
+  transform: rotate(90deg);
+}
+.changes summary::-webkit-details-marker {
+  display: none;
+}
+.changes > summary {
+  background: var(--fill);
+}
+.changes summary:hover {
+  background: var(--fill-hover);
+}
+.changes ul {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.changes p {
+  margin: 4px 12px;
+}
+.changes li a {
+  display: inline-block;
+  padding: 4px 12px;
+}
+.change-path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.did ol {
+  display: grid;
+  gap: 8px;
+  margin: 8px 12px 0;
+  padding: 0;
+  list-style: none;
+}
+.did pre {
+  margin: 4px 0 0;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  background: var(--fill);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.did-failed {
+  color: var(--danger);
+}
+.did li > .did-failed {
+  margin-left: 8px;
+}
+@media (pointer: coarse) {
+  .changes summary {
+    min-height: 44px;
+    border-radius: 22px;
+  }
+}
+
+.memories {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0;
+  padding: 0;
+  list-style: none;
+}
+.memories li,
+.memories li > form,
+.memory-add {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.memories li > form {
+  flex: 1;
+}
+.look-back {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.look-back > :last-child {
+  flex: none;
+  max-width: none;
+}
+.look-back p {
+  margin: 2px 0 0;
+}
+.memories-title {
+  margin: 14px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.memories-title + .memories {
+  margin: 4px 0 12px;
+}
+.memory-actions {
+  display: flex;
+  flex: none;
+}
+.memories li > span,
+.memories .input,
+.memory-add .input {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 480px) {
+  /* The words first, what you can do with them below. */
+  .memories li {
+    flex-wrap: wrap;
+  }
+  .memories li > span {
+    flex-basis: 100%;
+  }
+  .memory-actions {
+    margin-left: -10px;
+  }
+  .memory-add {
+    flex-wrap: wrap;
+  }
+  .memory-add .input {
+    flex-basis: 100%;
+  }
+}
+.remembered {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 0;
+  color: var(--text-2);
+  font-size: 13px;
+}
+.remembered > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Vault toolbar and empty cards */
+.vault-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: -16px;
+}
+.vault-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.vault-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 200px;
+  max-width: 320px;
+  min-width: 0;
+}
+.vault-search > svg {
+  position: absolute;
+  left: 10px;
+  color: var(--text-2);
+  pointer-events: none;
+}
+.vault-search .input {
+  width: 100%;
+  height: 32px;
+  padding-left: 30px;
+}
+@media (pointer: coarse) {
+  .vault-search .input {
+    height: 40px;
+  }
+}
+@media (max-width: 768px) {
+  .vault-toolbar {
+    margin-top: 12px;
+  }
+  .vault-search {
+    max-width: none;
+    flex-basis: 100%;
+  }
+}
+.team-empty-card {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 24px 16px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  text-align: center;
+  color: var(--text-2);
+}
+.team-empty-card > svg {
+  color: var(--text-2);
+}
+.team-empty-card p {
+  margin: 0;
+  max-width: 44ch;
+  color: var(--text);
+}
+.team-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+/* Files and links of a bot */
+.library {
+  height: min(720px, 90dvh);
+}
+.library[open] {
+  display: flex;
+  flex-direction: column;
+}
+.library-head {
+  display: grid;
+  flex: none;
+  gap: 12px;
+  padding: 20px 20px 12px;
+}
+.library-head h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.library-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.library-tools > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+.library .library-body {
+  flex: 1;
+  min-height: 0;
+  padding: 0 20px 16px;
+  overflow-y: auto;
+}
+.library-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.library-list li:first-child .memories-title {
+  margin-top: 0;
+}
+.library-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+}
+.library-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+.library-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.library-row .icon-btn {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-pill);
+}
+.library-words {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.library-words > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.library-name {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.library-name:hover {
+  text-decoration: underline;
+}
+
+/* Memory 2-step import */
+.memory-import {
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.memory-import summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  list-style: none;
+}
+.memory-import summary::-webkit-details-marker {
+  display: none;
+}
+.memory-import[open] > summary .changes-chevron {
+  transform: rotate(90deg);
+}
+.memory-import-body {
+  display: grid;
+  gap: 12px;
+  margin-top: 8px;
+  padding: 12px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+.memory-import-step {
+  display: grid;
+  gap: 6px;
+}
+.memory-import-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.memory-import-head .copy-button {
+  opacity: 1;
+  min-width: 36px;
+  min-height: 36px;
+}
+@media (pointer: coarse), (max-width: 768px) {
+  .memory-import-head .copy-button {
+    min-width: 40px;
+    min-height: 40px;
+  }
+}
+.memory-import-prompt {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text-2);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+.memory-import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.memory-import-status {
+  margin: 0;
+  font-size: 13px;
+  color: var(--good);
+}
+@media (pointer: coarse) {
+  .memory-import summary {
+    min-height: 40px;
+  }
+}
+
+/* Browser panel quick help guide */
+.bot-browser {
+  position: relative;
+}
+.bot-browser-help {
+  position: absolute;
+  top: 56px;
+  left: 8px;
+  right: 8px;
+  z-index: 6;
+  max-height: calc(100% - 72px);
+  overflow-y: auto;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-lg);
+}
+.bot-browser-help-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.bot-browser-help-head .icon-round {
+  width: 32px;
+  height: 32px;
+}
+@media (pointer: coarse) {
+  .bot-browser-help-head .icon-round {
+    width: 40px;
+    height: 40px;
+  }
+}
+.bot-browser-help ul {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.bot-browser-help li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+.bot-browser-help li > svg {
+  margin-top: 2px;
+  color: var(--text-2);
+}
+.bot-browser-help li > div {
+  display: grid;
+  gap: 2px;
+  font-size: 13px;
+}
+.bot-browser-help li span {
+  color: var(--text-2);
+}
+
+/* A very low window: no frame around the chat (the bars are in styles.css). */
+@media (max-height: 500px) and (min-width: 769px) {
+  .app-main .page.is-chat {
+    gap: 0;
+    padding-bottom: 0;
+  }
+  .is-chat .team {
+    border: 0;
+    border-radius: 0;
+  }
+  .is-chat .team-chat-head,
+  .is-chat .team-list-head {
+    min-height: 44px;
+    padding-block: 4px;
+  }
+  .is-chat .team-composer {
+    padding-bottom: 6px;
+  }
+}
+/* A smaller phone sideways: an open chat has the window, and its back arrow leads to the menus. */
+@media (max-height: 500px) and (max-width: 768px) and (orientation: landscape) {
+  :root:has(.team.has-open) .tabbar,
+  .page:has(.team.has-open) .project-head {
+    display: none;
+  }
+  .page.is-chat:has(.team.has-open) {
+    padding-top: 0;
+  }
+  .team.has-open .team-chat-head {
+    min-height: 48px;
+    padding-block: 4px;
+  }
+  .team.has-open .team-composer {
+    padding-bottom: 6px;
+  }
+}

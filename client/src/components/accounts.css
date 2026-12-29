@@ -1,0 +1,244 @@
+.accounts-method label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+
+.accounts-method {
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.accounts-paste {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.accounts-paste .field {
+  flex: 1 1 200px;
+}
+
+.accounts-code {
+  font-family: var(--font-mono);
+  font-size: 1.2em;
+  user-select: all;
+}
+
+@media (pointer: coarse) {
+  .accounts-method label {
+    min-height: 44px;
+  }
+}
+
+.accounts-found {
+  margin-bottom: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 12px 16px;
+  border-radius: var(--radius-lg);
+  background: var(--accent-soft);
+}
+
+.accounts-found p {
+  flex: 1 1 280px;
+  margin: 0;
+}
+
+/* AI tools: a row for each, and a page behind it. */
+.tool-list,
+.accounts-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tool-list-title {
+  margin: 16px 0 4px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+.tool-row,
+.tool-setting {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  padding: 8px 0;
+}
+.tool-row {
+  margin: 0 -8px;
+  padding: 8px;
+  border-radius: var(--radius);
+  color: var(--text);
+  text-decoration: none;
+}
+.tool-row:hover {
+  background: var(--surface-hover);
+}
+.tool-row > svg,
+.tool-row > .badge,
+.tool-setting > :not(.tool-words) {
+  flex: none;
+}
+.tool-chevron {
+  color: var(--text-2);
+}
+.tool-list > li + li,
+.tool-setting + .tool-setting,
+.accounts-list > li,
+.tool-setting + .accounts-list {
+  border-top: 1px solid var(--border);
+}
+.tool-setting + .accounts-list > li:first-child,
+.accounts-note + .accounts-list > li:first-child {
+  border-top: 0;
+}
+.tool-words {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tool-words > b {
+  font-weight: 600;
+}
+.tool-words > .muted {
+  font-size: 13px;
+  line-height: 19px;
+}
+.tool-words > :empty {
+  display: none;
+}
+.tool-words h2 {
+  margin: 0;
+}
+.tool-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.tool-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+}
+.tool-crumbs [aria-current] {
+  color: var(--text);
+  font-weight: 600;
+}
+.tool-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+/* It stands beside the version already. */
+.tool-actions .badge.is-usual {
+  display: none;
+}
+.tool-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+.accounts-out {
+  color: var(--warn);
+  font-size: 13px;
+}
+.accounts-note {
+  margin: 0 0 8px;
+}
+.accounts-more {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-pill);
+}
+@media (max-width: 600px) {
+  /* The version needs its line more than its buttons do. */
+  .tool-setting:has(> .tool-actions) {
+    flex-wrap: wrap;
+  }
+  .tool-setting:has(> .tool-actions) > .tool-words {
+    flex-basis: 100%;
+  }
+}
+
+/* A yes or no that counts at once. */
+input[role='switch'] {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 20px;
+  margin: 0;
+  border-radius: var(--radius-pill);
+  background: var(--border-strong);
+  appearance: none;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+input[role='switch']::before {
+  position: absolute;
+  inset: 2px auto auto 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  content: '';
+  transition: translate 0.15s;
+}
+input[role='switch']:checked {
+  background: var(--accent);
+}
+input[role='switch']:checked::before {
+  background: var(--bg);
+  translate: 16px 0;
+}
+input[role='switch']:disabled {
+  opacity: 0.5;
+}
+
+/* The model menu of a chat, as a field that always says its choice. */
+.new-bots-model {
+  padding-block: 4px;
+}
+.new-bots-model .tool-setting {
+  position: relative;
+}
+.new-bots-model .model-button {
+  max-width: 100%;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  color: var(--text);
+}
+.new-bots-model .model-name,
+.new-bots-model .model-effort {
+  display: inline;
+}
+@media (max-width: 600px) {
+  .new-bots-model .tool-setting {
+    flex-wrap: wrap;
+  }
+  .new-bots-model .tool-words {
+    flex-basis: 100%;
+  }
+  .new-bots-model .model-panel {
+    right: 0;
+    left: 0;
+  }
+  /* The effort below it stays above the tab bar. */
+  .new-bots-model .model-list {
+    max-height: 32dvh;
+  }
+}

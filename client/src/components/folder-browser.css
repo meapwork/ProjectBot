@@ -1,0 +1,70 @@
+.folder-browser {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.folder-browser > .link-button {
+  justify-self: start;
+}
+.folder-window {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.folder-steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.folder-steps > span {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  color: var(--text-2);
+}
+.folder-steps button {
+  max-width: 220px;
+  padding: 4px 8px;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.folder-steps button:hover {
+  background: var(--fill);
+}
+.folder-steps button[aria-current] {
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+.folder-places {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.folder-places > .input {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.folder-browser .folder-list {
+  height: min(320px, 38vh);
+}
+.folder-browser .folder-list > p {
+  margin: 0;
+  padding: 10px 12px;
+}
+.folder-browser .folder-name svg {
+  flex: none;
+  color: var(--text-2);
+}
+.folder-browser .folder-list[aria-busy='true'] {
+  opacity: 0.55;
+  transition: opacity 0.15s 0.2s;
+}

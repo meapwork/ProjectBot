@@ -1,0 +1,594 @@
+/* Project CLI sizing and identity are independent of the global workspace pane grid. */
+.project-cli-dock > .pane .project-terminal-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  height: auto;
+  min-height: 40px;
+  padding-block: 4px;
+  position: relative;
+}
+.project-terminal-head > .status-dot {
+  flex: 0 0 auto;
+  align-self: center;
+}
+.project-terminal-head > .pane-identity {
+  flex: 1 1 140px;
+  min-width: 0;
+  display: flex;
+  /* Name, project, path and status share one baseline: they differ in size and typeface, and
+     centring their boxes left each at its own height. */
+  align-items: baseline;
+  gap: 4px 8px;
+}
+.project-terminal-head .pane-meta {
+  align-items: baseline;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* The path gives way before the session name when the actions grow (PM-58's notice). */
+  flex-shrink: 20;
+}
+/* The folder is cut before the state behind it. */
+.project-terminal-head .pane-meta > .mono {
+  flex: 0 1 auto;
+}
+.project-terminal-head .pane-meta > .mono ~ span {
+  flex: none;
+}
+.project-terminal-head > .pane-identity > .inline-rename {
+  flex-shrink: 0;
+  max-width: 50%;
+}
+.project-terminal-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+/* Desktop (PM-105): the terminal is anchored to the window's bottom edge and resizing it only
+   changes how much of the page it covers, like the global Agents page: the Sessions and runs
+   panel above keeps its own size. The tab fills the space down to the window's bottom
+   (--project-fill, measured in AgentsPanel) so the dock sits on that edge even when the list is
+   short; with a long page the dock stays there (sticky) while the page scrolls under it. */
+@media (min-width: 769px) {
+  .project-agents.has-terminal {
+    min-height: var(--project-fill, auto);
+  }
+  .project-agents.has-terminal > .project-cli-dock {
+    margin-top: auto;
+  }
+}
+.project-dock-resizer {
+  touch-action: none;
+}
+/* Phones (PM-106): the page scrolls. The whole Sessions and runs list shows (no inner scroll box
+   squeezed by the terminal), and the terminal follows below at its own height; picking a
+   session scrolls it into view (AgentsPanel). */
+@media (max-width: 768px) {
+  .project-agents .project-work-panel .work-list-scroll {
+    max-height: none;
+    overflow: visible;
+  }
+  .project-agents.has-terminal > .project-cli-dock {
+    height: var(--project-dock-height, 360px) !important;
+    min-height: 140px;
+  }
+  .project-cli-dock > .pane .project-terminal-head {
+    display: grid;
+    grid-template-columns: 8px minmax(0, 1fr) 44px;
+    gap: 2px 6px;
+    padding: 2px 8px;
+    min-height: 48px;
+  }
+  .project-terminal-head > .status-dot {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .project-terminal-head > .pane-identity {
+    grid-column: 2;
+    grid-row: 1;
+    flex-wrap: nowrap;
+  }
+  .project-terminal-head > .project-terminal-close {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .project-terminal-head .pane-meta {
+    display: none;
+  }
+  .project-terminal-head > span[style]:not(.status-dot) {
+    display: none;
+  }
+  .project-terminal-actions {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-content: flex-end;
+    min-width: 0;
+    gap: 2px;
+  }
+  .project-terminal-actions .session-progress {
+    margin-right: auto;
+    font-size: 12px;
+  }
+  .project-terminal-head .icon-btn {
+    min-height: 44px;
+    min-width: 44px;
+    flex: 0 0 44px;
+    padding: 8px;
+  }
+  .project-terminal-head .session-restart-status {
+    position: absolute;
+    top: 100%;
+    right: 4px;
+    z-index: 2;
+    background: var(--surface);
+    font-size: 11px;
+    padding: 4px 6px;
+  }
+  /* The header is one centred row with no extra padding (the panel already has its own), and a
+     divider shows where the scrolling list starts (PM-106). */
+  .project-agents .project-work-panel {
+    padding: 8px 12px 10px;
+  }
+  .project-work-panel .panel-header {
+    flex: none;
+    align-items: center;
+    padding: 0 0 4px;
+    margin: 0 0 4px;
+    min-height: 44px;
+    border-bottom: 1px solid var(--border);
+  }
+  .project-work-panel .panel-header > .meta {
+    display: none;
+  }
+  .project-work-panel .panel-title-row h2 {
+    font-size: 14px;
+    margin: 0;
+  }
+  .project-work-panel .info-btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+@media (min-width: 360px) and (max-width: 768px) {
+  .project-cli-dock > .pane .project-terminal-head {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 2px;
+    /* The status dot and title get the same inset as the list rows above (PM-106). */
+    padding: 2px 4px 2px 12px;
+  }
+  .project-terminal-head > .status-dot {
+    margin-right: 6px;
+  }
+  .project-terminal-head > .pane-identity {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 13px;
+  }
+  .project-terminal-head .inline-rename {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .project-terminal-actions {
+    display: flex;
+    gap: 0;
+    flex: 0 0 auto;
+  }
+  .project-terminal-actions .session-progress {
+    margin: 0;
+  }
+  /* Phones: the checkbox with a short "Auto" label in the tight header row. */
+  .project-terminal-actions .session-auto-continue {
+    min-height: 44px;
+    padding: 0 6px;
+  }
+  .project-terminal-actions .session-auto-continue-label {
+    font-size: 0;
+  }
+  .project-terminal-actions .session-auto-continue-label::before {
+    content: 'Auto';
+    font-size: 11px;
+  }
+  .project-terminal-head > .project-terminal-close {
+    flex: 0 0 44px;
+  }
+  .project-terminal-actions .icon-btn,
+  .project-terminal-head > .project-terminal-close {
+    width: 44px;
+  }
+}
+
+/* Moved here from session-chat.css (PM-126): these override rules above in this file, so they
+   must load after them. In another stylesheet their order depended on which page loaded
+   first (visiting Agents first loaded the chat CSS earlier), and the phone actions row then
+   showed inline, squeezed, with the ⋯ button seemingly doing nothing. */
+/* The project tab's docked header on phones: the title comes first. Session actions (auto,
+   restart, stop, maximise) open from ⋯ in a row below; the switch and close stay. */
+.project-actions-toggle {
+  display: none;
+}
+@media (max-width: 600px) {
+  .project-cli-dock > .pane .project-terminal-head {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .project-terminal-head > .pane-identity {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  /* A compact Chat/CLI switch: the title matters more than a wide switch. */
+  .project-terminal-head .view-switch .btn {
+    min-height: 36px;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+  .project-terminal-head > .pane-identity .inline-rename,
+  .project-terminal-head > .pane-identity b {
+    font-size: 14px;
+  }
+  .project-actions-toggle {
+    display: inline-grid;
+    place-items: center;
+    flex: 0 0 40px;
+    width: 40px;
+    min-height: 40px;
+    font-size: 18px;
+  }
+  .project-terminal-head > .project-terminal-close {
+    flex: 0 0 40px;
+    width: 40px;
+  }
+  .project-terminal-actions {
+    display: none;
+  }
+  /* The same overflow as the global Agents panes: a small popover under ⋯, one tidy row, instead
+     of a wrapped row below the header. */
+  .project-terminal-actions.is-open {
+    display: flex;
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 8px;
+    z-index: 10;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 4px;
+    max-width: calc(100vw - 32px);
+    padding: 6px;
+    overflow-x: auto;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-lg);
+    white-space: nowrap;
+  }
+  .project-terminal-actions.is-open .session-progress {
+    flex: 0 1 auto;
+    flex-wrap: nowrap;
+    min-width: 0;
+    margin: 0;
+  }
+  /* A badge (usage limit) plus the Chat/CLI switch and three buttons left the name 26px wide and
+     pushed Close off the edge. The name and Close are the controls that must always show, so with
+     a badge present they share the first row and the rest moves to a second one (the empty
+     ::after is the line break). Without a badge everything fits on one row as before. */
+  .project-cli-dock > .pane .project-terminal-head:has(> .badge) {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+  .project-cli-dock > .pane .project-terminal-head:has(> .badge) > .pane-identity {
+    order: 1;
+    flex: 1 1 7rem;
+    min-width: 7rem;
+  }
+  .project-cli-dock > .pane .project-terminal-head:has(> .badge) > .project-terminal-close {
+    order: 2;
+  }
+  .project-cli-dock > .pane .project-terminal-head:has(> .badge)::after {
+    content: '';
+    order: 3;
+    flex: 0 0 100%;
+    height: 0;
+  }
+  .project-cli-dock > .pane .project-terminal-head:has(> .badge) > .badge,
+  .project-cli-dock > .pane .project-terminal-head:has(> .badge) > .session-restart-status {
+    order: 4;
+  }
+  .project-cli-dock > .pane .project-terminal-head:has(> .badge) > .view-switch,
+  .project-cli-dock > .pane .project-terminal-head:has(> .badge) > .session-view-switch {
+    order: 5;
+  }
+  .project-cli-dock > .pane .project-terminal-head:has(> .badge) > .project-actions-toggle {
+    order: 6;
+    margin-left: auto;
+  }
+  .project-cli-dock > .pane .project-terminal-head:has(> .badge) > .project-terminal-max {
+    order: 7;
+  }
+  /* The name gets the room the controls leave (the desktop cap at half the width left "Co…"). */
+  .project-terminal-head > .pane-identity > .inline-rename {
+    flex-shrink: 1;
+    max-width: 100%;
+  }
+}
+
+/* Phones: full screen means the whole screen. The maximised pane covers the page, its header,
+   tabs and the bottom tab bar, inside the safe areas (notch, home indicator); the page under
+   it doesn't scroll. The restore button stays in the header. */
+@media (max-width: 768px) {
+  .project-terminal-head > .project-terminal-max {
+    flex: 0 0 40px;
+    width: 40px;
+  }
+  .project-agents.has-terminal > .project-cli-dock.is-dock-max {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    height: 100dvh !important;
+    min-height: 0;
+    margin: 0;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+    background: var(--bg);
+  }
+  .project-cli-dock.is-dock-max > .project-dock-resizer {
+    display: none;
+  }
+  .project-cli-dock.is-dock-max > .pane {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  html:has(.project-cli-dock.is-dock-max) .app-main {
+    overflow: hidden;
+  }
+}
+
+/* The project's name beside the open session (PM-131). Desktop: after the name, in the accent
+   colour; phones: a second line under it, since the folder path is hidden there. */
+.project-terminal-project {
+  flex: 0 0 auto; /* Kept whole on desktop (names are short); the session title shrinks first. */
+  max-width: 16em;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+}
+@media (max-width: 768px) {
+  .project-cli-dock > .pane .project-terminal-head > .pane-identity {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 0;
+  }
+  .project-terminal-head > .pane-identity .project-terminal-project {
+    max-width: 100%;
+    font-size: 11.5px;
+    line-height: 1.2;
+  }
+}
+
+/* Text actions in the session header (→ Review): their own width, at every size. */
+.project-terminal-actions .icon-btn.icon-btn-text {
+  width: auto;
+  min-width: 0;
+  flex: 0 0 auto;
+  padding: 0 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.project-terminal-head > .project-terminal-actions.is-open .session-progress {
+  flex-wrap: wrap;
+  white-space: normal;
+}
+
+@media (max-width: 768px) {
+  .project-cli-dock > .pane .project-terminal-head {
+    display: flex;
+  }
+  .project-terminal-head > .pane-identity {
+    flex: 1 1 100px;
+  }
+  .project-terminal-head > .project-terminal-actions.is-open {
+    justify-content: flex-start;
+  }
+}
+
+/* Close shares the icon row; overflow opens below it. */
+.project-cli-dock > .pane .project-terminal-head {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  padding-right: 4px;
+}
+
+/* Explicit phone slots prevent legacy usage-limit ordering from hiding essential controls. */
+@media (max-width: 600px) {
+  .project-cli-dock > .pane .project-terminal-head:has(> .pane-identity) {
+    display: grid;
+    grid-template-columns: 8px minmax(0, 1fr) auto repeat(3, 36px);
+    gap: 4px;
+  }
+  .project-cli-dock > .pane .project-terminal-head > * {
+    order: 0;
+    grid-row: 1;
+  }
+  .project-cli-dock > .pane .project-terminal-head::after {
+    display: none;
+  }
+  .project-terminal-head > .status-dot {
+    grid-column: 1;
+  }
+  .project-cli-dock > .pane .project-terminal-head:has(> .pane-identity) > .pane-identity {
+    grid-column: 2;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .project-terminal-head > .session-view-switch {
+    grid-column: 3;
+  }
+  .project-terminal-head > .project-actions-toggle {
+    grid-column: 4;
+  }
+  .project-terminal-head > .project-terminal-max {
+    grid-column: 5;
+  }
+  .project-terminal-head > .project-terminal-close {
+    grid-column: 6;
+  }
+  .project-cli-dock
+    > .pane
+    .project-terminal-head
+    > :is(.project-actions-toggle, .project-terminal-max, .project-terminal-close) {
+    width: 36px;
+    min-width: 36px;
+    justify-self: center;
+  }
+  .project-cli-dock > .pane .project-terminal-head > :is(.badge, .session-restart-status) {
+    grid-row: auto;
+    grid-column: 2 / -1;
+    min-width: 0;
+  }
+}
+.project-terminal-head > .project-terminal-close {
+  position: static;
+  flex-shrink: 0;
+  align-self: center;
+  margin: 0;
+}
+.project-terminal-head > .project-actions-toggle {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+}
+.project-terminal-head > .project-terminal-actions {
+  display: none;
+}
+.project-terminal-head > .project-terminal-actions.is-open {
+  display: flex;
+  position: absolute;
+  top: 100%;
+  right: 4px;
+  left: 4px;
+  z-index: 30;
+  flex-wrap: wrap;
+  max-width: 100%;
+  min-width: 0;
+  overflow: visible;
+  white-space: normal;
+  padding: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-lg);
+}
+.project-terminal-actions.is-open .session-progress {
+  flex-wrap: wrap;
+}
+
+@container project-cli (min-width: 760px) {
+  .project-terminal-head > .project-terminal-actions,
+  .project-terminal-head > .project-terminal-actions.is-open {
+    display: flex;
+    position: static;
+    flex: 0 0 auto;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .project-terminal-head:has(.session-progress.is-limited) .session-secondary-actions {
+    display: none;
+  }
+  .project-terminal-head:has(.session-progress.is-limited) .is-open > .session-secondary-actions {
+    display: flex;
+    position: absolute;
+    top: 100%;
+    left: 4px;
+    right: 4px;
+    z-index: 30;
+    padding: 8px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-lg);
+  }
+}
+
+.project-cli-dock {
+  container: project-cli / inline-size;
+}
+@container project-cli (min-width: 760px) {
+  .project-terminal-head:not(:has(.session-progress.is-limited)) > .project-actions-toggle {
+    display: none;
+  }
+  .project-terminal-head:not(:has(.session-progress.is-limited)) > .project-terminal-actions {
+    display: flex;
+    position: static;
+    order: 0;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    padding: 0;
+    border: 0;
+  }
+}
+@container project-cli (min-width: 1280px) {
+  .project-terminal-head > .project-actions-toggle {
+    display: none;
+  }
+  .project-terminal-head > .project-terminal-actions {
+    display: flex;
+    position: static;
+    order: 0;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    padding: 0;
+    border: 0;
+  }
+  .project-terminal-head > .badge {
+    display: none;
+  }
+}
+
+@container project-cli (min-width: 760px) {
+  .project-terminal-head:not(:has(.session-progress.is-limited))
+    > .project-terminal-actions.is-open {
+    position: static;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+}
+@container project-cli (min-width: 1280px) {
+  .project-terminal-head > .project-terminal-actions.is-open {
+    position: static;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+}
+
+@container project-cli (min-width: 760px) {
+  .project-terminal-head:has(.session-progress.is-limited) > .project-actions-toggle {
+    display: inline-grid;
+  }
+  .project-terminal-head:has(.session-progress.is-limited) > .project-terminal-actions {
+    display: flex;
+    position: static;
+    flex: 0 0 auto;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+}

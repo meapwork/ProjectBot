@@ -1,0 +1,3 @@
+[build]
+# Outside the tracked tree, and off the system disk.
+target-dir = "../.temp/native-target"

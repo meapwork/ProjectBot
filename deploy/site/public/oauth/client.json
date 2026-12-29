@@ -1,0 +1,12 @@
+{
+  "client_id": "https://projectbot.me/oauth/client.json",
+  "client_name": "ProjectBot",
+  "client_uri": "https://projectbot.me",
+  "logo_uri": "https://projectbot.me/apple-touch-icon.png",
+  "tos_uri": "https://projectbot.me/terms",
+  "policy_uri": "https://projectbot.me/privacy",
+  "redirect_uris": ["https://projectbot.me/oauth/back"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none"
+}

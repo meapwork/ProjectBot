@@ -1,0 +1,998 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import type { Hono } from 'hono';
+import { z } from 'zod';
+import { CARD_STATUSES } from '../shared/types.js';
+import type { Db } from './db.js';
+import { getCard, getProjectRow, getSetting, insertCard, setSetting, updateCard } from './store.js';
+import { GITHUB_TOOL_NAMES, githubRead, githubTools } from './githubWork.js';
+import { cardAttachmentsDir, listAttachments } from './attachments.js';
+import { BOT_BOARD_TOOLS, callBoardTool, isBoardTool } from './team/boardTools.js';
+import { recordEvent } from './agents/turnState.js';
+import { type SopStore, sopReport } from './sops.js';
+import type { TeamService } from './team/service.js';
+import type { SpecialistService } from './specialists/service.js';
+import { callSpecialistTool, SPECIALIST_TOOLS } from './specialists/tools.js';
+import type { RoutineService } from './routines/service.js';
+import { type FollowUpNotes, NOTES_TOOL } from './team/notes.js';
+import { callMemoryTool, MEMORY_TOOL } from './team/memory.js';
+import { BOT_DRAFT_TOOL, callBotDraftTool } from './team/botDrafts.js';
+import { callDraftTool, callSkillTool, DRAFT_TOOL, SKILL_TOOL } from './team/skills.js';
+import { SUGGEST_TOOL, type ToolSuggestions } from './toolServers/suggest.js';
+import { callRoutineTool, ROUTINE_TOOL_NAMES, ROUTINE_TOOLS } from './routines/tools.js';
+import type { BotBrowsers } from './browser/service.js';
+import type { VaultService } from './vault/service.js';
+import {
+  BROWSER_TOOL_NAMES,
+  BROWSER_TOOLS,
+  callBrowserTool,
+  LISTED_BROWSER_TOOLS,
+} from './browser/tools.js';
+import type { BotDesktops } from './desktop/service.js';
+import { callDesktopTool, DESKTOP_TOOL_NAMES, DESKTOP_TOOLS } from './desktop/tools.js';
+import type { RealtimeService } from './realtime/service.js';
+import {
+  callRealtimeBrowserTool,
+  callRealtimeDesktopTool,
+  REALTIME_BROWSER_TOOL,
+  REALTIME_DESKTOP_TOOL,
+  REALTIME_TOOLS,
+} from './realtime/tools.js';
+import { callTeamTool, TEAM_TOOL_NAMES, TEAM_TOOLS } from './team/tools.js';
+import { ClaudeAccounts } from './agents/codexAccounts.js';
+
+type Owner = { kind: 'session' | 'run'; id: number; logPath: string };
+const tokenKey = (token: string) => `board-mcp:${createHash('sha256').update(token).digest('hex')}`;
+const object = { type: 'object', properties: {}, additionalProperties: false };
+export const BOARD_TOOLS = [
+  {
+    name: 'get_card',
+    description:
+      'Read your currently assigned card and its image attachments. Reference its key in commit messages ("Refs PM-12" while working, "Fixes PM-12" when complete) so the board follows.',
+    inputSchema: object,
+  },
+  {
+    name: 'update_status',
+    description: 'Move your card. Validate the work before moving to review or done.',
+    inputSchema: {
+      ...object,
+      properties: { status: { type: 'string', enum: CARD_STATUSES } },
+      required: ['status'],
+    },
+  },
+  {
+    name: 'add_note',
+    description: 'Append progress, validation evidence or a blocker to your card.',
+    inputSchema: {
+      ...object,
+      properties: { note: { type: 'string', minLength: 1, maxLength: 4000 } },
+      required: ['note'],
+    },
+  },
+  {
+    name: 'create_card',
+    description:
+      'Only when you have no card yet (work started directly in a terminal): create a card for it in this project. It becomes your card, so update_status and add_note apply to it.',
+    inputSchema: {
+      ...object,
+      properties: {
+        title: { type: 'string', minLength: 1, maxLength: 200 },
+        notes: { type: 'string', maxLength: 4000 },
+        status: { type: 'string', enum: CARD_STATUSES },
+      },
+      required: ['title'],
+    },
+  },
+  ...githubTools(false),
+  {
+    name: 'sop_check',
+    description:
+      "Audit this project against our SOPs (Settings > SOPs in ProjectBot): each one's result, what was found and how to fix a gap. Read-only. Call it again after fixing to confirm. Waivers are the owner's decision only.",
+    inputSchema: object,
+  },
+  {
+    name: 'message_orchestrator',
+    description:
+      'Write to the orchestrator that looks after this project (PM-432, PM-572): the one that handed you your card, supervises you or last wrote to you, otherwise the one scoped to this project. question (you need a decision or information; the answer is typed in here when you are idle; a one-shot run cannot ask, so put it on the card), handoff (part of the work belongs to someone else, or you finished a stage), blocked (you cannot go on, and why), or status (progress worth knowing). A few an hour; routine progress goes on the card with add_note.',
+    inputSchema: {
+      ...object,
+      properties: {
+        kind: { type: 'string', enum: ['question', 'handoff', 'blocked', 'status'] },
+        text: { type: 'string', minLength: 1, maxLength: 2000 },
+      },
+      required: ['kind', 'text'],
+    },
+  },
+  {
+    name: 'read_image',
+    description:
+      'Read an attached image as native MCP image content. Index is zero-based, from get_card.',
+    inputSchema: {
+      ...object,
+      properties: { index: { type: 'integer', minimum: 0 } },
+      required: ['index'],
+    },
+  },
+];
+
+/** Grants are indexed by a token hash. The grant follows the owner's current card, never an arbitrary id. */
+export function issueBoardGrant(db: Db, owner: Owner): string {
+  const token = randomBytes(32).toString('hex');
+  setSetting(db, tokenKey(token), owner);
+  return token;
+}
+
+/** A file in the repo's scripts folder (the compiled server lives in dist/server). */
+export function siblingScript(name: string): string {
+  const file = fileURLToPath(new URL(`../scripts/${name}`, import.meta.url));
+  return file.includes(`${path.sep}dist${path.sep}`)
+    ? path.resolve(path.dirname(file), `../../scripts/${name}`)
+    : file;
+}
+
+/** Write Antigravity's add-dir MCP config inside dataDir so tracked repos stay clean. */
+function ensureAntigravityMcpConfig(dataDir: string, args: string[]): string {
+  const mcpDir = path.join(dataDir, 'antigravity-mcp');
+  const configDir = path.join(mcpDir, '.agents');
+  const configPath = path.join(configDir, 'mcp_config.json');
+  // The server inherits PM_BOARD_TOKEN from agy's process env, so keep secrets out of this file.
+  const desired = `${JSON.stringify(
+    {
+      mcpServers: {
+        projectbot: {
+          command: process.execPath,
+          args,
+        },
+      },
+    },
+    null,
+    2,
+  )}\n`;
+  let current: string | null = null;
+  try {
+    current = readFileSync(configPath, 'utf8');
+  } catch {
+    /* First launch or removed config. */
+  }
+  if (current !== desired) {
+    mkdirSync(configDir, { recursive: true });
+    const tmpPath = path.join(
+      configDir,
+      `.mcp_config.${process.pid}.${randomBytes(4).toString('hex')}.tmp`,
+    );
+    try {
+      writeFileSync(tmpPath, desired, 'utf8');
+      renameSync(tmpPath, configPath);
+    } catch (err) {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        /* Best-effort cleanup of temp file. */
+      }
+      throw err;
+    }
+  }
+  return mcpDir;
+}
+
+/**
+ * The orchestrator chat folder (`data/orchestrators/<id>`), and nothing above or beside it.
+ * Grok's project MCP config has to live in the session's working directory. That folder is ours.
+ * A project checkout is not.
+ */
+function isOrchestratorChatDir(dataDir: string, cwd: string): boolean {
+  const root = path.resolve(dataDir, 'orchestrators');
+  const rel = path.relative(root, path.resolve(cwd));
+  return (
+    rel.length > 0 &&
+    rel !== '.' &&
+    rel !== '..' &&
+    !path.isAbsolute(rel) &&
+    !rel.startsWith(`..${path.sep}`) &&
+    !rel.includes(path.sep)
+  );
+}
+
+/** Grok reads `[mcp_servers]` from `<cwd>/.grok/config.toml`. The token stays in the environment. */
+function ensureGrokMcpConfig(chatDir: string, args: string[]): void {
+  const configDir = path.join(chatDir, '.grok');
+  const configPath = path.join(configDir, 'config.toml');
+  const quote = (value: string) => JSON.stringify(value);
+  const desired = [
+    '# ProjectBot board tools for this orchestrator chat.',
+    '[mcp_servers.projectbot]',
+    `command = ${quote(process.execPath)}`,
+    `args = [${args.map(quote).join(', ')}]`,
+    'env = { PM_BOARD_TOKEN = "${PM_BOARD_TOKEN}" }',
+    'enabled = true',
+    '',
+  ].join('\n');
+  let current: string | null = null;
+  try {
+    current = readFileSync(configPath, 'utf8');
+  } catch {
+    /* First launch or removed config. */
+  }
+  if (current === desired) return;
+  mkdirSync(configDir, { recursive: true });
+  const tmpPath = path.join(
+    configDir,
+    `.config.${process.pid}.${randomBytes(4).toString('hex')}.tmp`,
+  );
+  try {
+    writeFileSync(tmpPath, desired, 'utf8');
+    renameSync(tmpPath, configPath);
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      /* Best-effort cleanup of temp file. */
+    }
+    throw err;
+  }
+}
+
+/**
+ * Grok has no per-launch MCP flag. Its chat folder (already inside a git checkout) supplies
+ * `.grok/config.toml`, and `--trust` lets that server start without a folder-trust question.
+ * Any other working directory, including a tracked project, is left unchanged.
+ */
+function grokBoardConnection(
+  db: Db,
+  dataDir: string,
+  owner: Owner,
+  command: string[],
+  env: Record<string, string>,
+  cwd: string | undefined,
+): { command: string[]; env: Record<string, string> } {
+  if (command[0] !== 'grok' || !cwd || !isOrchestratorChatDir(dataDir, cwd))
+    return { command, env };
+  const secretKey = `board-mcp-owner:${owner.kind}:${owner.id}:${owner.logPath}`;
+  let token = getSetting<string>(db, secretKey);
+  if (!token) {
+    token = issueBoardGrant(db, owner);
+    setSetting(db, secretKey, token);
+  }
+  ensureGrokMcpConfig(path.resolve(cwd), [siblingScript('board-mcp.mjs'), dataDir]);
+  return {
+    command: command.includes('--trust') ? command : [command[0]!, '--trust', ...command.slice(1)],
+    env: { ...env, PM_BOARD_TOKEN: token },
+  };
+}
+
+/**
+ * Tools a session may use without asking: messages between a project's agents, their routines, the
+ * subagents the owner set up, and reading the project's own board and GitHub lists. All of it stays in
+ * the project, and a question nobody watches would leave a teammate or a routine waiting.
+ */
+const READS = ['get_card', 'read_image', 'sop_check', ...GITHUB_TOOL_NAMES];
+/** A bot keeps the board of its project by itself: nothing leaves it, and every change is on record. */
+const CARD_TOOLS = BOT_BOARD_TOOLS.map((t) => t.name);
+const NO_APPROVAL = [
+  ...TEAM_TOOLS,
+  ...SPECIALIST_TOOLS,
+  ...ROUTINE_TOOLS,
+  ...BROWSER_TOOLS,
+  // The app asks the owner itself, once for each app.
+  ...DESKTOP_TOOLS,
+  ...REALTIME_TOOLS,
+  SUGGEST_TOOL,
+  NOTES_TOOL,
+  SKILL_TOOL,
+  DRAFT_TOOL,
+  BOT_DRAFT_TOOL,
+  MEMORY_TOOL,
+  ...BOARD_TOOLS.filter((t) => READS.includes(t.name)),
+];
+
+/** What a session may use without asking, by name. */
+const freeTools = (team: boolean): string[] => [
+  ...new Set([...NO_APPROVAL.map((t) => t.name), ...(team ? CARD_TOOLS : [])]),
+];
+/** The same for a bot whose CLI asks this app about each tool. */
+export const OWN_TOOLS: ReadonlySet<string> = new Set(freeTools(true));
+
+/** The secret is kept, so that a session started again is the same one to the board. */
+function ownerToken(db: Db, owner: Owner): string {
+  const secretKey = `board-mcp-owner:${owner.kind}:${owner.id}:${owner.logPath}`;
+  let token = getSetting<string>(db, secretKey);
+  if (!token) {
+    token = issueBoardGrant(db, owner);
+    setSetting(db, secretKey, token);
+  }
+  return token;
+}
+
+/** Where this app answers now, on this computer. Null while the server has not said so. */
+export function appAddress(dataDir: string): URL | null {
+  try {
+    const { url } = JSON.parse(readFileSync(path.join(dataDir, 'server.json'), 'utf8')) as {
+      url: string;
+    };
+    return new URL(url);
+  } catch {
+    return null;
+  }
+}
+
+/** The session a token was made for, while it is still that session. */
+export function sessionOfToken(db: Db, authorization: string | undefined): number | null {
+  const token = authorization?.match(/^Bearer (\S+)$/i)?.[1];
+  const owner = token ? getSetting<Owner>(db, tokenKey(token)) : null;
+  if (owner?.kind !== 'session') return null;
+  const row = db.prepare('SELECT log_path FROM agent_sessions WHERE id = ?').get(owner.id) as
+    { log_path: string } | undefined;
+  return row?.log_path === owner.logPath ? owner.id : null;
+}
+
+/** Where a session reaches these tools over HTTP. Null while the server has not said where it is. */
+export function boardAddress(
+  db: Db,
+  dataDir: string,
+  owner: Owner,
+): { url: string; token: string } | null {
+  const app = appAddress(dataDir);
+  if (!app) return null;
+  const at = new URL('/api/board-mcp', app);
+  // "localhost" may be another app on ::1; ProjectBot always listens here.
+  at.hostname = '127.0.0.1';
+  return { url: at.href, token: ownerToken(db, owner) };
+}
+
+/** Inject per-process stdio configuration, without changing a project's/global CLI config. */
+export function boardConnection(
+  db: Db,
+  dataDir: string,
+  owner: Owner,
+  providerId: string,
+  command: string[],
+  env: Record<string, string>,
+  cwd?: string,
+  /** The added login it runs on (server/accounts); its usage is kept apart. */
+  accountId?: number,
+  /** A session of one of the project's agents (server/team). */
+  team = false,
+): { command: string[]; env: Record<string, string> } {
+  if (providerId === 'grok') return grokBoardConnection(db, dataDir, owner, command, env, cwd);
+  if (
+    !['claude', 'codex', 'opencode', 'antigravity'].includes(providerId) ||
+    (command[0] !== providerId && (providerId !== 'antigravity' || command[0] !== 'agy'))
+  )
+    return { command, env };
+  const token = ownerToken(db, owner);
+  const args = [siblingScript('board-mcp.mjs'), dataDir];
+  const nextEnv = { ...env, PM_BOARD_TOKEN: token };
+  if (providerId === 'claude') {
+    const config = {
+      mcpServers: {
+        projectbot: {
+          command: process.execPath,
+          args,
+          env: { PM_BOARD_TOKEN: '${PM_BOARD_TOKEN}' },
+        },
+      },
+    };
+    // Sessions also get a SessionStart hook that reports the live conversation id (Claude
+    // switches on /resume, /clear and compaction), so relaunches resume the right conversation,
+    // and a status line that records plan usage (Claude reports it nowhere else) before running
+    // the user's own status line unchanged (scripts/claude-statusline.mjs, PM-17).
+    let usageIdentity = '';
+    try {
+      if (accountId) throw new Error('attributed by its account');
+      const credentials = JSON.parse(
+        readFileSync(
+          path.join(
+            process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'),
+            '.credentials.json',
+          ),
+          'utf8',
+        ),
+      );
+      // An empty token would hash to one shared folder for every login.
+      if (
+        typeof credentials.claudeAiOauth?.accessToken === 'string' &&
+        credentials.claudeAiOauth.accessToken
+      )
+        usageIdentity = createHash('sha256')
+          .update(credentials.claudeAiOauth.accessToken)
+          .digest('hex');
+    } catch {
+      /* No attributable login yet. */
+    }
+    // Which saved account that token belongs to, so its usage still shows after Claude rotates
+    // the token (PM-366).
+    if (usageIdentity && owner.kind === 'session')
+      new ClaudeAccounts(dataDir, db).claimUsage(usageIdentity);
+    const hook =
+      owner.kind === 'session'
+        ? [
+            '--settings',
+            JSON.stringify({
+              statusLine: {
+                type: 'command',
+                command: `node "${siblingScript('claude-statusline.mjs')}" "${dataDir}" "${usageIdentity}"${accountId ? ` ${accountId}` : ''}`,
+              },
+              hooks: Object.fromEntries(
+                [
+                  'SessionStart',
+                  'UserPromptSubmit',
+                  'Stop',
+                  'Notification',
+                  'SubagentStart',
+                  'SubagentStop',
+                ].map((event) => [
+                  event,
+                  [
+                    {
+                      hooks: [
+                        {
+                          type: 'command',
+                          // A bare `node` first: Claude runs hooks through PowerShell on Windows
+                          // (where a quoted program path is only a string) and sh elsewhere; this
+                          // form works in both, and in cmd. Paths with spaces stay quoted arguments.
+                          command: `node "${siblingScript('claude-session-hook.mjs')}" "${dataDir}"`,
+                          timeout: 10,
+                        },
+                      ],
+                    },
+                  ],
+                ]),
+              ),
+            }),
+          ]
+        : [];
+    // A one-shot run has nobody to approve a tool (PM-419): its own board tools, limited to its
+    // card and audited, are allowed up front, or every add_note and update_status is denied.
+    // An agent's subagents are the owner's: they have backup models and show in its conversation.
+    // Asked for a subagent, Claude Code picks its own, whatever its instructions say.
+    const ownSubagents =
+      team &&
+      !!db
+        .prepare(
+          `SELECT 1 FROM specialists WHERE project_id IS NULL
+             OR project_id = (SELECT project_id FROM agent_sessions WHERE id = ?)`,
+        )
+        .get(owner.id);
+    // Its own timers end with the session and show nowhere, so what it promised the owner would not happen.
+    // RemoteTrigger makes agents in the cloud on a schedule. A bot has routines for that (PM-1666, PM-1675).
+    const denied = [
+      ...(team ? ['CronCreate', 'CronDelete', 'CronList', 'ScheduleWakeup', 'RemoteTrigger'] : []),
+      ...(ownSubagents ? ['Agent', 'Task'] : []),
+    ];
+    const allow = [
+      ...(denied.length ? ['--disallowedTools', denied.join(',')] : []),
+      '--allowedTools',
+      owner.kind === 'run'
+        ? 'mcp__projectbot'
+        : freeTools(team)
+            .map((name) => `mcp__projectbot__${name}`)
+            .join(','),
+    ];
+    return {
+      command: [
+        command[0]!,
+        '--mcp-config',
+        JSON.stringify(config),
+        ...allow,
+        ...hook,
+        ...command.slice(1),
+      ],
+      env: nextEnv,
+    };
+  }
+  if (providerId === 'codex') {
+    return {
+      command: [
+        command[0]!,
+        '-c',
+        `mcp_servers.projectbot.command=${JSON.stringify(process.execPath)}`,
+        '-c',
+        `mcp_servers.projectbot.args=${JSON.stringify(args)}`,
+        '-c',
+        'mcp_servers.projectbot.env_vars=["PM_BOARD_TOKEN"]',
+        ...freeTools(team).flatMap((name) => [
+          '-c',
+          `mcp_servers.projectbot.tools.${name}.approval_mode="approve"`,
+        ]),
+        ...command.slice(1),
+      ],
+      env: nextEnv,
+    };
+  }
+  if (providerId === 'antigravity') {
+    // agy has no --mcp-config and rejects mcpServers in --settings, so point --add-dir at a
+    // ProjectBot-owned folder holding .agents/mcp_config.json without touching tracked repos or
+    // ~/.gemini. Like Claude runs (PM-419), headless agy -p runs auto-deny MCP tools unless allowed.
+    const mcpDir = ensureAntigravityMcpConfig(dataDir, args);
+    // Lowercase the Windows drive letter in --add-dir so agy sorts it after uppercase project
+    // workspaces when picking Command Working Directory.
+    const addDir = mcpDir.replace(/^([A-Z]):/, (_, drive: string) => `${drive.toLowerCase()}:`);
+    const hasSettings = command.some((a) => a === '--settings' || a.startsWith('--settings='));
+    const allow =
+      owner.kind === 'run' && !hasSettings
+        ? ['--settings', JSON.stringify({ permissions: { allow: ['mcp(projectbot/*)'] } })]
+        : [];
+    return {
+      command: [command[0]!, '--add-dir', addDir, ...allow, ...command.slice(1)],
+      env: nextEnv,
+    };
+  }
+  const existing = JSON.parse(
+    env.OPENCODE_CONFIG_CONTENT || process.env.OPENCODE_CONFIG_CONTENT || '{}',
+  ) as Record<string, unknown>;
+  return {
+    command,
+    env: {
+      ...nextEnv,
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({
+        ...existing,
+        mcp: {
+          ...((existing.mcp as object) ?? {}),
+          projectbot: {
+            type: 'local',
+            command: [process.execPath, ...args],
+            environment: { PM_BOARD_TOKEN: token },
+            enabled: true,
+          },
+        },
+      }),
+    },
+  };
+}
+
+export const boardTaskNote =
+  '\n\nProjectBot board tools: call projectbot get_card to read your current task and image list, read_image for each attachment, add_note for progress/validation evidence, and update_status to review after validating. Use done only when all requirements are fulfilled.' +
+  ' Commit atomically, one coherent change per commit with a descriptive message, and reference your card key in it ("Refs PM-12" while working, "Fixes PM-12" when complete): the board follows your commits automatically.';
+
+/**
+ * An orchestrator's chat CLI gets the master's tools instead of the single-card ones (PM-89):
+ * same transport and capability token, scoped to the master's projects by the host.
+ */
+export interface OrchestratorToolHost {
+  tools: unknown[];
+  /** A worker session's message to the orchestrator that owns it (PM-432). */
+  fromWorker?(sessionId: number, args: Record<string, unknown>): unknown;
+  /** A run's message to the orchestrator that dispatched it (PM-1547): no questions. */
+  fromRun?(runId: number, args: Record<string, unknown>): unknown;
+  call(
+    orchestratorId: string,
+    sessionId: number,
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<unknown>;
+}
+
+export function registerBoardMcp(
+  app: Hono,
+  db: Db,
+  attachmentsRoot: string,
+  orchestratorTools?: OrchestratorToolHost,
+  sops?: SopStore,
+  team?: TeamService,
+  specialists?: SpecialistService,
+  routines?: RoutineService,
+  browsers?: BotBrowsers,
+  vault?: VaultService,
+  suggestions?: ToolSuggestions,
+  notes?: FollowUpNotes,
+  desktops?: BotDesktops,
+  realtime?: RealtimeService,
+): void {
+  app.post('/board-mcp', async (c) => {
+    const token = c.req.header('authorization')?.replace(/^Bearer /, '') ?? '';
+    const owner = token ? getSetting<Owner>(db, tokenKey(token)) : null;
+    if (!owner) return c.json({ error: 'Invalid board capability' }, 403);
+    const table = owner.kind === 'session' ? 'agent_sessions' : 'agent_runs';
+    const row = db
+      .prepare(
+        `SELECT card_id, project_id, log_path${owner.kind === 'session' ? ', orchestrator_id, provider_id' : ''} FROM ${table} WHERE id = ?`,
+      )
+      .get(owner.id) as
+      | {
+          card_id: number | null;
+          project_id: number;
+          log_path: string;
+          orchestrator_id?: string | null;
+          provider_id?: string;
+        }
+      | undefined;
+    if (!row || row.log_path !== owner.logPath)
+      return c.json({ error: 'Board capability revoked' }, 403);
+    const rpc = z
+      .object({
+        jsonrpc: z.literal('2.0'),
+        id: z.union([z.string(), z.number(), z.null()]).optional(),
+        method: z.string(),
+        params: z.record(z.string(), z.unknown()).optional(),
+      })
+      .safeParse(await c.req.json().catch(() => null));
+    if (!rpc.success)
+      return c.json(
+        { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid request' } },
+        400,
+      );
+    const { id, method, params } = rpc.data;
+    if (id === undefined) return c.body(null, 202);
+    const reply = (result: unknown) => c.json({ jsonrpc: '2.0', id, result });
+    if (method === 'initialize')
+      return reply({
+        protocolVersion: '2025-03-26',
+        capabilities: { tools: {} },
+        serverInfo: { name: 'projectbot', version: '1.0.0' },
+      });
+    if (method === 'ping') return reply({});
+    const orchestratorId = row.orchestrator_id && orchestratorTools ? row.orchestrator_id : null;
+    // Sessions of a project with agents can message them; a project without any keeps a short list.
+    const inTeam =
+      !!team && owner.kind === 'session' && team.store.agents(row.project_id).length > 0;
+    const canCall =
+      // A CLI reads this list once, and its owner may add a subagent later.
+      !!row.project_id && !!specialists && (inTeam || specialists.list(row.project_id).length > 0);
+    const bot = owner.kind === 'session' && team ? team.botOfSession(owner.id) : null;
+    if (method === 'tools/list')
+      return reply({
+        tools: orchestratorId
+          ? orchestratorTools!.tools
+          : [
+              ...(bot
+                ? [
+                    ...BOT_BOARD_TOOLS,
+                    ...BOARD_TOOLS.filter(
+                      (t) => !isBoardTool(t.name) && t.name !== 'message_orchestrator',
+                    ),
+                  ]
+                : BOARD_TOOLS),
+              ...(inTeam ? TEAM_TOOLS : []),
+              ...(inTeam && routines ? ROUTINE_TOOLS : []),
+              ...(inTeam && suggestions ? [SUGGEST_TOOL] : []),
+              ...(inTeam && notes ? [NOTES_TOOL] : []),
+              ...(inTeam ? [SKILL_TOOL, DRAFT_TOOL, BOT_DRAFT_TOOL, MEMORY_TOOL] : []),
+              ...(inTeam && browsers?.available && team.mayBrowse(owner.id)
+                ? [
+                    ...LISTED_BROWSER_TOOLS,
+                    ...(realtime?.isEnabled() ? [REALTIME_BROWSER_TOOL] : []),
+                  ]
+                : []),
+              ...(inTeam && desktops?.available && team.mayUseApps(owner.id, false)
+                ? [...DESKTOP_TOOLS, ...(realtime?.isEnabled() ? [REALTIME_DESKTOP_TOOL] : [])]
+                : []),
+              ...(canCall ? SPECIALIST_TOOLS : []),
+            ],
+      });
+    if (method !== 'tools/call')
+      return c.json({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } });
+    try {
+      const call = z
+        .object({ name: z.string(), arguments: z.record(z.string(), z.unknown()).default({}) })
+        .parse(params);
+      if (orchestratorId) {
+        const value = await orchestratorTools!.call(
+          orchestratorId,
+          owner.id,
+          call.name,
+          call.arguments,
+        );
+        // An image (read_image, PM-400) goes through as native content, not as JSON text.
+        const native =
+          value &&
+          typeof value === 'object' &&
+          Array.isArray((value as Record<string, unknown>).mcpContent)
+            ? ((value as Record<string, unknown>).mcpContent as unknown[])
+            : null;
+        return reply({
+          content: native ?? [{ type: 'text', text: JSON.stringify(value, null, 1) }],
+        });
+      }
+      if (team && owner.kind === 'session' && TEAM_TOOL_NAMES.has(call.name)) {
+        const value = await callTeamTool(team, owner.id, call.name, call.arguments);
+        return reply({ content: [{ type: 'text', text: JSON.stringify(value, null, 1) }] });
+      }
+      if (routines && owner.kind === 'session' && ROUTINE_TOOL_NAMES.has(call.name)) {
+        const value = await callRoutineTool(routines, owner.id, call.name, call.arguments);
+        return reply({ content: [{ type: 'text', text: JSON.stringify(value, null, 1) }] });
+      }
+      if (suggestions && owner.kind === 'session' && call.name === SUGGEST_TOOL.name) {
+        const value = suggestions.suggest(owner.id, call.arguments);
+        return reply({ content: [{ type: 'text', text: JSON.stringify(value, null, 1) }] });
+      }
+      if (notes && owner.kind === 'session' && call.name === NOTES_TOOL.name) {
+        const value = notes.call(owner.id, call.arguments);
+        return reply({ content: [{ type: 'text', text: JSON.stringify(value, null, 1) }] });
+      }
+      if (team && owner.kind === 'session' && call.name === SKILL_TOOL.name) {
+        const text = callSkillTool(db, team, owner.id, call.arguments);
+        return reply({ content: [{ type: 'text', text }] });
+      }
+      if (team && owner.kind === 'session' && call.name === MEMORY_TOOL.name) {
+        const text = callMemoryTool(db, team, owner.id, call.arguments);
+        return reply({ content: [{ type: 'text', text }] });
+      }
+      if (team && owner.kind === 'session' && call.name === DRAFT_TOOL.name) {
+        const text = callDraftTool(db, team, owner.id, call.arguments);
+        return reply({ content: [{ type: 'text', text }] });
+      }
+      if (team && owner.kind === 'session' && call.name === BOT_DRAFT_TOOL.name) {
+        const text = callBotDraftTool(db, team, owner.id, call.arguments);
+        return reply({ content: [{ type: 'text', text }] });
+      }
+      if (team && browsers && owner.kind === 'session' && BROWSER_TOOL_NAMES.has(call.name)) {
+        if (!team.mayBrowse(owner.id)) throw new Error('The owner has not given you a browser');
+        const thread = team.browserThreadOf(owner.id);
+        return reply({
+          content: await callBrowserTool(browsers, thread, call.name, call.arguments, vault),
+        });
+      }
+      if (
+        team &&
+        browsers &&
+        realtime &&
+        owner.kind === 'session' &&
+        call.name === REALTIME_BROWSER_TOOL.name
+      ) {
+        if (!team.mayBrowse(owner.id)) throw new Error('The owner has not given you a browser');
+        const thread = team.browserThreadOf(owner.id);
+        return reply({
+          content: await callRealtimeBrowserTool(realtime, browsers, thread, call.arguments, vault),
+        });
+      }
+      if (team && desktops && owner.kind === 'session' && DESKTOP_TOOL_NAMES.has(call.name)) {
+        if (!desktops.available || !team.mayUseApps(owner.id, true))
+          throw new Error(
+            'The apps of this computer are only for work the owner asks you for in your own chat, and only when they have turned it on in what you may do.',
+          );
+        const { threadId } = team.browserThreadOf(owner.id);
+        return reply({
+          content: await callDesktopTool(desktops, threadId, call.name, call.arguments),
+        });
+      }
+      if (
+        team &&
+        desktops &&
+        realtime &&
+        owner.kind === 'session' &&
+        call.name === REALTIME_DESKTOP_TOOL.name
+      ) {
+        if (!desktops.available || !team.mayUseApps(owner.id, true))
+          throw new Error(
+            'The apps of this computer are only for work the owner asks you for in your own chat, and only when they have turned it on in what you may do.',
+          );
+        const { threadId } = team.browserThreadOf(owner.id);
+        return reply({
+          content: await callRealtimeDesktopTool(realtime, desktops, threadId, call.arguments),
+        });
+      }
+      if (specialists && SPECIALIST_TOOLS.some((t) => t.name === call.name)) {
+        const value = await callSpecialistTool(
+          specialists,
+          {
+            sessionId: owner.kind === 'session' ? owner.id : null,
+            projectId: row.project_id,
+            readsOnly: owner.kind === 'session' && !!team?.readsOnly(owner.id),
+            toolsBot: owner.kind === 'session' ? (team?.lendsTools(owner.id) ?? null) : null,
+          },
+          call.name,
+          call.arguments,
+        );
+        return reply({ content: [{ type: 'text', text: JSON.stringify(value, null, 1) }] });
+      }
+      // Messages to the owning orchestrator (PM-432): sessions only, the sender is this grant.
+      if (call.name === 'message_orchestrator') {
+        const send =
+          owner.kind === 'session' ? orchestratorTools?.fromWorker : orchestratorTools?.fromRun;
+        if (!send) throw new Error('Messaging the orchestrator is not available here');
+        const value = send.call(orchestratorTools, owner.id, call.arguments);
+        return reply({ content: [{ type: 'text', text: JSON.stringify(value) }] });
+      }
+      // SOPs (PM-316): this session's own project only; needs no card.
+      if (call.name === 'sop_check') {
+        z.object({}).strict().parse(call.arguments);
+        if (!sops) throw new Error('SOPs are not available here');
+        if (!row.project_id) throw new Error('This session belongs to no project');
+        const set = sops.current();
+        const report = await sopReport(db, set, [row.project_id]);
+        const project = report.projects[0];
+        if (!project) throw new Error('Project not found');
+        const value = {
+          project: project.name,
+          results: report.sops.map((s) => ({
+            sopId: s.id,
+            sop: s.title,
+            state: project.results[s.id]!.state,
+            detail: project.results[s.id]!.detail,
+            ...(project.results[s.id]!.state === 'fail' ? { how: s.how, fix: s.fix } : {}),
+            ...(project.results[s.id]!.waiver
+              ? { waiverReason: project.results[s.id]!.waiver!.reason }
+              : {}),
+          })),
+          ...(set.error ? { fileError: set.error } : {}),
+        };
+        return reply({ content: [{ type: 'text', text: JSON.stringify(value, null, 1) }] });
+      }
+      // GitHub issues and pull requests (PM-1112): read-only, this session's own project only.
+      if (GITHUB_TOOL_NAMES.has(call.name)) {
+        const project = row.project_id ? getProjectRow(db, row.project_id) : null;
+        if (!project) throw new Error('This session belongs to no project');
+        const value = await githubRead(db, project, call.name, call.arguments);
+        return reply({ content: [{ type: 'text', text: JSON.stringify(value, null, 1) }] });
+      }
+      if (bot && isBoardTool(call.name))
+        return reply({
+          content: callBoardTool(
+            db,
+            attachmentsRoot,
+            {
+              sessionId: owner.id,
+              projectId: bot.project_id,
+              name: bot.name,
+              readsOnly: team!.readsOnly(owner.id),
+              fromOutside: team!.beganOutside(owner.id),
+            },
+            call.name,
+            call.arguments,
+          ),
+        });
+      const assigned = row.card_id ? getCard(db, row.card_id) : null;
+      if (call.name === 'create_card') {
+        if (assigned) throw new Error(`You already have a card (${assigned.key}); use it.`);
+        const input = z
+          .object({
+            title: z.string().trim().min(1).max(200),
+            notes: z.string().max(4000).default(''),
+            status: z.enum(CARD_STATUSES).default('in_progress'),
+          })
+          .strict()
+          .parse(call.arguments);
+        // One transaction: the card, its assignment to this session/run, and the audit record.
+        db.exec('BEGIN');
+        try {
+          const created = insertCard(db, row.project_id, {
+            title: input.title,
+            description: input.notes,
+            status: input.status,
+          });
+          db.prepare(`UPDATE ${table} SET card_id = ? WHERE id = ?`).run(created.id, owner.id);
+          // A session's focus card is always a member of its owned set (PM-1088).
+          if (owner.kind === 'session')
+            db.prepare(
+              `INSERT OR IGNORE INTO agent_session_cards (session_id, card_id, added_at) VALUES (?, ?, ?)`,
+            ).run(owner.id, created.id, new Date().toISOString());
+          db.prepare(
+            'INSERT INTO board_agent_audit (card_id, owner_kind, owner_id, action, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+          ).run(
+            created.id,
+            owner.kind,
+            owner.id,
+            'create_card',
+            JSON.stringify(input),
+            new Date().toISOString(),
+          );
+          db.exec('COMMIT');
+          return reply({ content: [{ type: 'text', text: JSON.stringify(created) }] });
+        } catch (e) {
+          db.exec('ROLLBACK');
+          throw e;
+        }
+      }
+      const card = assigned;
+      if (!card || card.projectId !== row.project_id)
+        throw new Error(
+          'No card assigned. If this work has no card yet, call create_card to make one.',
+        );
+      let value: unknown;
+      if (call.name === 'get_card') {
+        z.object({}).strict().parse(call.arguments);
+        value = {
+          ...card,
+          attachments: listAttachments(attachmentsRoot, card.id).map((a, index) => ({
+            index,
+            name: a.name,
+            type: a.type,
+            bytes: a.bytes,
+          })),
+        };
+      } else if (call.name === 'read_image') {
+        const { index } = z
+          .object({ index: z.number().int().min(0) })
+          .strict()
+          .parse(call.arguments);
+        const image = listAttachments(attachmentsRoot, card.id)[index];
+        if (!image) throw new Error('Image index not found');
+        return reply({
+          content: [
+            {
+              type: 'image',
+              mimeType: image.type,
+              data: readFileSync(
+                path.join(cardAttachmentsDir(attachmentsRoot, card.id), image.file),
+              ).toString('base64'),
+            },
+          ],
+        });
+      } else if (call.name === 'update_status' || call.name === 'add_note') {
+        const patch =
+          call.name === 'update_status'
+            ? z
+                .object({ status: z.enum(CARD_STATUSES) })
+                .strict()
+                .parse(call.arguments)
+            : {
+                description: `${card.description}\n\nAgent note (${new Date().toISOString()}):\n${
+                  z
+                    .object({ note: z.string().trim().min(1).max(4000) })
+                    .strict()
+                    .parse(call.arguments).note
+                }`,
+              };
+        if ('description' in patch && patch.description.length > 20_000)
+          throw new Error('Card notes are full (20,000 characters)');
+        db.exec('BEGIN');
+        try {
+          value = updateCard(db, card.id, patch);
+          db.prepare(
+            'INSERT INTO board_agent_audit (card_id, owner_kind, owner_id, action, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+          ).run(
+            card.id,
+            owner.kind,
+            owner.id,
+            call.name,
+            JSON.stringify(call.arguments),
+            new Date().toISOString(),
+          );
+          db.exec('COMMIT');
+        } catch (e) {
+          db.exec('ROLLBACK');
+          throw e;
+        }
+      } else throw new Error('Unknown tool');
+      return reply({ content: [{ type: 'text', text: JSON.stringify(value) }] });
+    } catch (e) {
+      return reply({ isError: true, content: [{ type: 'text', text: (e as Error).message }] });
+    }
+  });
+  app.get('/board-mcp', (c) => c.body(null, 405));
+
+  // Claude SessionStart hook (scripts/claude-session-hook.mjs): the conversation a session is
+  // in right now. Stored as its resume target, so restarts reopen that conversation, not the
+  // one it was launched with (Claude switches on /resume, /clear and compaction).
+  app.post('/agent-hooks/claude-session', async (c) => {
+    const token = c.req.header('authorization')?.replace(/^Bearer /, '') ?? '';
+    const owner = token ? getSetting<Owner>(db, tokenKey(token)) : null;
+    if (!owner || owner.kind !== 'session') return c.json({ error: 'Invalid capability' }, 403);
+    const row = db
+      .prepare('SELECT provider_id, log_path, command_json FROM agent_sessions WHERE id = ?')
+      .get(owner.id) as { provider_id: string; log_path: string; command_json: string } | undefined;
+    if (!row || row.log_path !== owner.logPath || row.provider_id !== 'claude')
+      return c.json({ error: 'Capability revoked' }, 403);
+    const body = z
+      .object({
+        sessionId: z.string().uuid(),
+        source: z.string().max(40).nullable().optional(),
+        event: z.string().max(40).nullable().optional(),
+        notificationType: z.string().max(60).nullable().optional(),
+      })
+      .safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: 'Expected { sessionId }' }, 400);
+    const binary = (JSON.parse(row.command_json) as { command: string[] }).command[0] ?? 'claude';
+    db.prepare('UPDATE agent_sessions SET resume_json = ? WHERE id = ?').run(
+      JSON.stringify([binary, '--resume', body.data.sessionId]),
+      owner.id,
+    );
+    // Working vs idle, exactly as Claude reports it (no event name: an older hook = SessionStart).
+    recordEvent(owner.id, body.data.event ?? 'SessionStart', body.data.notificationType);
+    return c.body(null, 204);
+  });
+  app.get('/cards/:id/agent-audit', (c) => {
+    const id = Number(c.req.param('id'));
+    if (!Number.isInteger(id) || !getCard(db, id)) return c.json({ error: 'Card not found' }, 404);
+    return c.json(
+      db
+        .prepare(
+          'SELECT owner_kind, owner_id, action, detail, created_at FROM board_agent_audit WHERE card_id = ? ORDER BY id DESC LIMIT 100',
+        )
+        .all(id),
+    );
+  });
+}

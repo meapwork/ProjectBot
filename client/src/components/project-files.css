@@ -1,0 +1,721 @@
+/* Project page > Files (PM-252): tree on the left, preview on the right; stacked on phones. */
+.project-files {
+  display: grid;
+  grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+@media (min-width: 769px) and (max-width: 1100px) {
+  .project-files {
+    grid-template-columns: 250px minmax(0, 1fr);
+  }
+}
+.files-tree-panel,
+.files-preview-panel {
+  min-width: 0;
+}
+/* As tall as the tree panel, so the page keeps its height while the next file loads: a shorter
+   page would clamp the scroll and the sticky tree would jump (PM-268). */
+.files-preview-panel {
+  min-height: calc(100dvh - 180px);
+}
+.files-tree-panel {
+  position: sticky;
+  top: 8px;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 180px);
+}
+.files-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.files-filter {
+  flex: 1;
+  min-width: 0;
+  width: auto; /* .input is 100% wide: let the buttons keep their size */
+}
+.files-toolbar .btn {
+  flex: none;
+}
+/* Refresh and Collapse are icons, so the filter field gets the width. */
+.files-toolbar .btn {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  min-width: 36px;
+  padding: 0;
+}
+@media (max-width: 768px) {
+  .files-toolbar .files-filter {
+    height: 44px;
+    font-size: 16px; /* Stops iPhone zooming in on focus. */
+  }
+  .files-toolbar .btn {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+  }
+}
+.files-tree {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.files-tree {
+  --files-step: 14px;
+}
+/* Pinned items (PM-284): a collapsible list above the tree, so the files you keep returning to are
+   one tap away. */
+.files-pins {
+  flex: none;
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.files-pins-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.files-pins-head:hover {
+  background: var(--surface-hover);
+}
+.files-pin-list {
+  max-height: 168px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.files-pin {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-radius: 4px;
+}
+/* One highlight for the whole row, including the actions button. */
+.files-pin:hover,
+.files-pin:focus-within {
+  background: var(--surface-hover);
+}
+.files-pin-open {
+  display: flex;
+  overflow: hidden;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 24px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.files-pin-open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+/* The actions button always takes its space and only fades in, so hovering never reflows the row
+   (a name used to wrap onto two lines when the button appeared). */
+.files-pin .files-more {
+  display: grid;
+  opacity: 0;
+}
+.files-pin:hover .files-more,
+.files-pin:focus-within .files-more {
+  opacity: 1;
+}
+.files-pin.is-missing .files-name,
+.files-pin.is-missing .files-icon {
+  opacity: 0.5;
+}
+/* The file name comes first: it keeps its full width (flex-shrink 0, so no fractional-pixel
+   ellipsis either) unless it alone is wider than the row; the faint path hint gives way first, down
+   to nothing. The full path is in the tooltip. */
+.files-pin .files-name {
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+.files-pin .files-pin-path {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.files-pin-badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.files-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  padding-right: 6px;
+  padding-left: calc(4px + var(--depth, 0) * var(--files-step));
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+  white-space: nowrap;
+}
+/* Indent guides: one hairline per level, under the parent's caret (as in VS Code). */
+.files-row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 12px;
+  width: calc(var(--depth, 0) * var(--files-step));
+  pointer-events: none;
+  background-image: repeating-linear-gradient(
+    90deg,
+    var(--border) 0 1px,
+    transparent 1px var(--files-step)
+  );
+}
+.files-row:hover {
+  background: var(--surface-hover);
+}
+.files-row.is-current {
+  background: var(--surface-2);
+  font-weight: 600;
+}
+.files-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.files-row.is-ignored .files-name,
+.files-row.is-ignored .files-icon {
+  opacity: 0.5;
+}
+.files-chevron {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 20px;
+  color: var(--text-3);
+}
+.files-chevron svg {
+  transition: transform 0.12s ease;
+}
+.files-chevron.is-open svg {
+  transform: rotate(90deg);
+}
+.files-row:hover .files-chevron {
+  color: var(--text-2);
+}
+@media (prefers-reduced-motion: reduce) {
+  .files-chevron svg {
+    transition: none;
+  }
+}
+.files-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-3);
+}
+.files-icon .fi {
+  display: inline-flex;
+}
+/* File-type tones: design tokens only, so both themes stay legible. */
+.fi-code {
+  color: var(--accent);
+}
+.fi-data {
+  color: color-mix(in srgb, var(--accent) 45%, var(--warn));
+}
+.fi-doc {
+  color: var(--text-2);
+}
+.fi-media {
+  color: color-mix(in srgb, var(--good) 70%, var(--accent));
+}
+.fi-config {
+  color: var(--text-3);
+}
+.fi-shell {
+  color: var(--good);
+}
+.fi-danger {
+  color: color-mix(in srgb, var(--danger) 80%, var(--warn));
+}
+.files-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.files-meta {
+  flex: none;
+  font-size: 11.5px;
+}
+.files-empty {
+  margin: 8px 0;
+  font-size: 12.5px;
+}
+
+.files-view-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  /* One height for a file's header and a folder's (which holds the taller Grid/List switch), so the
+     path does not move when you go from one to the other. */
+  min-height: 40px;
+  margin-bottom: 10px;
+}
+.files-crumbs {
+  flex: 1 1 200px;
+  min-width: 0;
+  font-size: 13px;
+}
+.files-back {
+  display: none;
+}
+.files-source {
+  margin: 0;
+  max-height: calc(100dvh - 220px);
+  overflow: auto;
+  padding: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.files-line {
+  display: flex;
+  white-space: pre;
+}
+.files-line.is-marked {
+  /* As wide as its words, also when they are wider than the box. */
+  width: max-content;
+  min-width: 100%;
+  background: var(--accent-soft);
+}
+.files-ln {
+  flex: none;
+  min-width: 4.5ch;
+  padding: 0 10px 0 6px;
+  color: var(--text-3);
+  text-align: right;
+  user-select: none;
+}
+.files-line code {
+  padding-right: 12px;
+  font: inherit;
+  background: none;
+}
+/* Two frames stack here; the new page loads behind the visible one and they swap when it is ready,
+   so changing file never shows a blank frame. */
+.files-frames {
+  position: relative;
+}
+.files-frame.is-behind {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  min-height: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.files-frames .files-frame,
+.files-image,
+.files-stale {
+  transition: opacity 0.15s ease;
+}
+/* The next file is on its way: the one shown stays, a little dimmed. */
+.files-frames.is-loading .files-frame:not(.is-behind),
+.files-image.is-loading,
+.files-stale {
+  opacity: 0.6;
+}
+@media (prefers-reduced-motion: reduce) {
+  .files-frames .files-frame,
+  .files-image,
+  .files-stale {
+    transition: none;
+  }
+}
+.files-frames.is-inline .files-frame {
+  border: 0;
+  overflow: hidden;
+  height: 120px;
+  min-height: 60px;
+  max-height: none;
+}
+.files-frame {
+  display: block;
+  width: 100%;
+  height: calc(100dvh - 220px);
+  min-height: 320px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+.files-image {
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+.files-image img {
+  max-width: 100%;
+  max-height: calc(100dvh - 260px);
+}
+
+/* Desktop with a folder open: two panes of a measured height (ProjectFiles sets --files-pane-h),
+   each scrolling on its own; the folder's path and filters stay put while its results scroll. */
+@media (min-width: 769px) {
+  .project-files.is-folder .files-tree-panel,
+  .project-files.is-folder .files-preview-panel {
+    position: static;
+    height: var(--files-pane-h, calc(100dvh - 180px));
+    max-height: none;
+    min-height: 0;
+  }
+  .project-files.is-folder .files-preview-panel {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .project-files.is-folder .fv {
+    flex: 1;
+    min-height: 0;
+  }
+  /* This panel scrolls on its own, so the header already stays put; sticky would only push it down. */
+  .project-files.is-folder .fv-sticky {
+    position: static;
+  }
+  .project-files.is-folder .fv-results {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    /* Room for focus rings and the cells' shadows at the edges. */
+    margin: 0 -6px;
+    padding: 2px 6px 6px;
+  }
+}
+
+/* Phones: one column. The tree until a file opens, then its preview with a way back.
+   The frame keeps height:auto with a min-height until it reports its content height (a scripted
+   postMessage), then the app sets its exact height so the page scrolls instead of the frame. */
+@media (max-width: 768px) {
+  /* The page scrolls here, so the filter holds under the tabs. */
+  .files-toolbar {
+    position: sticky;
+    top: var(--stuck-top, 0px);
+    z-index: 2;
+    margin: -12px -12px 0;
+    padding: 12px 12px 8px;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    background: var(--surface);
+  }
+  .project-files {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .files-tree-panel {
+    position: static;
+    max-height: none;
+  }
+  .files-preview-panel {
+    min-height: 0;
+  }
+  .project-files.has-file .files-tree-panel,
+  .project-files:not(.has-file) .files-preview-panel {
+    display: none;
+  }
+  .files-back {
+    display: inline-flex;
+  }
+  .files-source,
+  .files-frame {
+    max-height: none;
+    height: auto;
+    min-height: 60dvh;
+  }
+}
+
+/* Context menu trigger (PM-259): always there on touch screens, where there is no right click. */
+.files-more {
+  display: none;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-left: auto;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.files-more:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+@media (pointer: coarse) {
+  .files-pin .files-more {
+    opacity: 1; /* No hover on touch: always there. */
+  }
+  .files-more {
+    display: grid;
+    width: 40px;
+    height: 40px;
+  }
+  /* Touch screens: list rows at mobile reading size (15px text, 18px icons, 44px rows) with a
+     wider indent step so nesting stays readable at a glance. */
+  .files-tree {
+    --files-step: 20px;
+  }
+  .files-row {
+    min-height: 44px;
+    gap: 4px;
+    padding-left: calc(4px + var(--depth, 0) * var(--files-step));
+    padding-right: 0;
+    font-size: 15px;
+  }
+  .files-row::before {
+    left: 18px;
+  }
+  /* A caret you can hit with a thumb: the whole 32 x 44 cell toggles the folder. */
+  .files-chevron {
+    width: 32px;
+    height: 44px;
+  }
+  .files-chevron svg {
+    width: 14px;
+    height: 14px;
+  }
+  .files-pins-head {
+    min-height: 40px;
+  }
+  .files-pin-open {
+    min-height: 44px;
+    font-size: 15px;
+  }
+  .files-pin-list {
+    max-height: 220px;
+  }
+  .files-icon svg {
+    width: 18px;
+    height: 18px;
+  }
+  .files-meta {
+    font-size: 12.5px;
+  }
+  .files-rename {
+    height: 36px;
+    font-size: 16px;
+  }
+}
+.files-rename {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  height: 22px;
+  padding: 0 6px;
+  font-size: 13px;
+}
+.files-notice {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+}
+
+.files-media {
+  min-width: 0;
+  padding: 8px 0;
+}
+.files-media video {
+  display: block;
+  width: 100%;
+  max-height: 70dvh;
+  object-fit: contain;
+  background: var(--surface-2);
+  border-radius: var(--radius);
+}
+.files-media audio {
+  display: block;
+  width: 100%;
+}
+/* Download on the player (PM-647): over the video's top right corner, beside an audio bar. */
+.files-media-video {
+  position: relative;
+}
+.files-media-download {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius);
+  color: var(--text-2);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.files-media-download:hover {
+  color: var(--text);
+}
+.files-media-download:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.files-media-video .files-media-download {
+  position: absolute;
+  top: 16px;
+  right: 8px;
+  z-index: 1;
+  color: var(--media-text);
+  background: var(--media-bar);
+  border-color: transparent;
+}
+.files-media-video .files-media-download:hover {
+  background: var(--media-bar-hover);
+}
+.files-media-audio {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.files-media-audio audio {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.files-media-audio .error-banner {
+  flex-basis: 100%;
+}
+@media (pointer: coarse) {
+  .files-media-download {
+    width: 44px;
+    height: 44px;
+  }
+}
+.files-media .error-banner {
+  margin-top: 8px;
+}
+.files-media-note {
+  margin-top: 8px;
+  color: var(--text-2);
+}
+/* Before a media preview plays: its size, Load preview / Stream instead, or progress (PM-597). */
+.files-media-pending {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 16px;
+  box-sizing: border-box;
+  padding: 24px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-raised);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
+}
+.files-media-heading,
+.files-media-progress-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.files-media-heading strong {
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1.4;
+}
+.files-media-size {
+  color: var(--text-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.files-media-description {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.files-media-progress-label {
+  color: var(--text-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  margin-bottom: -8px;
+}
+.files-media-pending progress {
+  display: block;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  accent-color: var(--accent);
+}
+.files-media-pending progress::-webkit-progress-bar {
+  background: var(--surface-2);
+}
+.files-media-pending progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: var(--radius);
+}
+.files-media-pending progress::-moz-progress-bar {
+  background: var(--accent);
+  border-radius: var(--radius);
+}
+.files-media-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+}
+.files-media-actions .btn {
+  min-height: 36px;
+  padding-inline: 12px;
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .files-media-pending {
+    padding: 20px;
+  }
+  .files-media-actions .btn {
+    min-height: 44px;
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+}

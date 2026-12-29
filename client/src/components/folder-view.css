@@ -1,0 +1,671 @@
+/* The Files tab's folder previewer (PM-286). Tokens only; phone first. */
+.fv {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.fv .fv-head {
+  margin-bottom: 0;
+}
+/* Wide screens: header and filters pin under the project's tab bar (--stuck-top). Phones pin the
+   header alone (below), so the wrapper steps aside there. */
+.fv-sticky {
+  position: sticky;
+  top: var(--stuck-top, 0px);
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 8px;
+  background: var(--surface);
+}
+@media (max-width: 768px) {
+  .fv-sticky {
+    display: contents;
+  }
+}
+/* Wide: the path with its count and buttons in one row, all filters flowing under it. */
+@media (min-width: 769px) {
+  .fv-sticky {
+    flex-flow: row wrap;
+    align-items: center;
+    gap: 6px 12px;
+  }
+  .fv-sticky .fv-head {
+    display: contents;
+  }
+  .fv-sticky .files-crumbs {
+    flex: 0 1 auto;
+  }
+  .fv-sticky .fv-toolbar {
+    flex: 1 1 auto;
+  }
+  .fv-sticky :is(.fv-refresh, .session-view-switch) {
+    order: 1;
+  }
+  .fv-sticky .fv-controls {
+    order: 2;
+    flex: 1 1 100%;
+    flex-flow: row wrap;
+    align-items: center;
+    gap: 6px 10px;
+    padding: 0;
+    border: 0;
+  }
+  .fv-sticky .fv-line {
+    display: contents;
+  }
+  /* The kinds first: the name goes in the row that has room for it. */
+  .fv-sticky .fv-controls > .fv-line > :not(.fv-chips) {
+    order: 1;
+  }
+  .fv-sticky .fv-reset:disabled {
+    display: none;
+  }
+}
+/* Little room: the kinds scroll in one row, and the menus say what they are without a label. */
+@media (min-width: 769px) and (max-width: 1100px) {
+  .fv-sticky .fv-refresh {
+    display: none; /* The tree has one. */
+  }
+  .fv-sticky .fv-controls {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .fv-sticky .fv-chips {
+    flex: 1 1 100%;
+    max-width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .fv-sticky .fv-chip {
+    flex: none;
+  }
+  .fv-sticky .fv-field > label {
+    display: none;
+  }
+  .fv-sticky .fv-controls .dropdown-trigger {
+    min-width: 0;
+  }
+}
+.fv-crumb {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  cursor: pointer;
+}
+.fv-crumb:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+.fv-crumb:focus-visible,
+.fv-cell:focus-visible,
+.fv-row:focus-visible,
+.fv-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.fv-summary {
+  flex: 1 1 auto;
+  margin: 0;
+  font-size: 12.5px;
+}
+.fv-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+.fv-toolbar:empty {
+  display: none;
+}
+.fv-changed {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.fv-filters-button,
+.fv-backdrop,
+.fv-done {
+  display: none;
+}
+
+/* Filters: inline on a wide screen, in two aligned lines. Every control is 34px tall and the
+   second line sits on one baseline (labels above the dropdowns, the rest bottom-aligned with them),
+   so nothing steps up or down when the window narrows. */
+.fv-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.fv-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+.fv-line-b {
+  align-items: center;
+}
+.fv-controls .input,
+.fv-controls .dropdown-trigger,
+.fv-controls .btn,
+.fv-controls .fv-check {
+  box-sizing: border-box;
+  height: 34px;
+  min-height: 34px;
+  margin: 0;
+}
+.fv-controls .dropdown-trigger {
+  min-width: 132px;
+  padding: 0 10px;
+  font-size: 13px;
+  font-weight: 550;
+}
+.fv-controls .btn {
+  padding-block: 0;
+}
+.fv-controls .fv-order {
+  width: 34px;
+  padding: 0;
+}
+.fv-sort-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.fv-sort-control .dropdown {
+  min-width: 0;
+}
+.fv-controls .fv-search {
+  flex: 1 1 150px;
+  width: 0;
+  min-width: 130px;
+}
+.fv-chips {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.fv-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background 120ms,
+    border-color 120ms,
+    color 120ms;
+}
+.fv-chip > svg {
+  flex: none;
+}
+.fv-chip > span:last-child {
+  white-space: nowrap;
+}
+.fv-chip:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.fv-chip[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+/* The label beside its menu, not above it: the second line stays one control tall. */
+.fv-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.2;
+  color: var(--text-3);
+}
+.fv-field label {
+  font-weight: 550;
+  color: var(--text-2);
+}
+.fv-check {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background 120ms,
+    border-color 120ms,
+    color 120ms;
+}
+.fv-check:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.fv-check.is-checked {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.fv-check input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+}
+.fv-check:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.fv-check-box {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border: 1.5px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: transparent;
+  transition:
+    background 120ms,
+    border-color 120ms,
+    color 120ms;
+}
+.fv-check.is-checked .fv-check-box {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+}
+/* The clear button keeps its place at the end of the line. */
+.fv-reset {
+  margin-left: auto;
+}
+
+/* Entries: a grid of thumbnails. The thumbnail box has a fixed shape so nothing jumps as images load. */
+.fv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.fv-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.fv-cell:hover {
+  background: var(--surface-hover);
+  border-color: var(--border);
+}
+.fv-thumb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text-3);
+}
+.fv-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+/* Marks a video's frame as a video (PM-647). */
+.fv-play {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: var(--media-text);
+  background: var(--media-bar);
+  pointer-events: none;
+}
+.fv-name {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fv-meta {
+  overflow: hidden;
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fv-badge {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.fv-badge-new {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+.fv-badge-changed {
+  background: var(--surface);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+}
+.fv-git {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.fv-git-modified,
+.fv-git-added {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.fv-git-conflict {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.fv-row-name .fv-git {
+  position: static;
+  flex: none;
+}
+.fv-row-name .fv-badge {
+  position: static;
+  flex: none;
+}
+
+/* Entries: a list. */
+.fv-list {
+  display: flex;
+  flex-direction: column;
+}
+.fv-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 80px 110px 110px;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+button.fv-row:hover {
+  background: var(--surface-hover);
+}
+.fv-row-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
+  color: var(--text-3);
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  cursor: default;
+}
+.fv-row-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.fv-more {
+  display: block;
+  margin: 12px auto;
+}
+.fv-stale {
+  opacity: 0.6;
+  transition: opacity 0.15s ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .fv-stale {
+    transition: none;
+  }
+}
+
+/* A phone: the filters become a bottom sheet, targets are 44px, the grid is two or three columns. */
+/* Phones (and tablets in a column): one compact header row (back, path, Filters, Grid/List)
+   that stays under the project's tab bar while the results scroll; the folder's own Refresh
+   gives the path the room (the tree's Refresh remains). */
+@media (max-width: 768px) {
+  .fv-head {
+    position: sticky;
+    top: var(--stuck-top, 0px);
+    z-index: 4;
+    flex-wrap: nowrap;
+    /* Edge to edge in its panel (the panel's padding is 12px at this width). */
+    margin: -12px -12px 0;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    background: var(--surface);
+  }
+  .fv-head .files-crumbs {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .fv-head .fv-refresh {
+    display: none;
+  }
+  .fv-head > * {
+    flex: none;
+  }
+  .fv-head > .files-crumbs {
+    flex: 1 1 auto;
+  }
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  .fv-grid {
+    grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  }
+  .fv-cell,
+  .fv-row {
+    min-height: 44px;
+  }
+  .fv-row {
+    grid-template-columns: minmax(0, 1fr) 70px 90px;
+    font-size: 15px;
+  }
+  .fv-col-created {
+    display: none;
+  }
+  .fv-filters-button,
+  .fv-done {
+    display: inline-flex;
+    min-height: 44px;
+    align-items: center;
+    justify-content: center;
+  }
+  .fv-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: block;
+    border: 0;
+    background: var(--media-bar-soft);
+  }
+  .fv-controls {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 61;
+    display: none;
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: max-content;
+    align-content: start;
+    height: max-content;
+    box-sizing: border-box;
+    max-height: 78dvh;
+    padding: 14px 16px calc(14px + env(safe-area-inset-bottom));
+    overflow: auto;
+    border-radius: 14px 14px 0 0;
+    box-shadow: var(--media-shadow-sm);
+  }
+  .fv-controls.is-open {
+    display: grid;
+  }
+  .fv-line {
+    /* Content-sized rows keep the sheet's spare height out of the gaps between controls. */
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: max-content;
+    align-content: start;
+    align-items: stretch;
+    min-height: 0;
+  }
+  .fv-chips {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-auto-rows: 44px;
+    align-content: start;
+    align-items: start;
+    gap: 6px;
+  }
+  .fv-chip {
+    min-width: 0;
+    height: 44px;
+    padding: 0 6px;
+    gap: 4px;
+    font-size: 13px;
+  }
+  .fv-crumb {
+    min-height: 40px;
+  }
+  .fv-chip > span:last-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .fv-controls .input,
+  .fv-controls .dropdown-trigger,
+  .fv-controls .btn,
+  .fv-controls .fv-check {
+    height: 44px;
+    min-height: 44px;
+    font-size: 16px;
+  }
+  .fv-controls .fv-search {
+    flex: none;
+    width: 100%;
+    min-width: 0;
+  }
+  .fv-line-b {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 8px;
+  }
+  .fv-field {
+    min-width: 0;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+  .fv-field .dropdown-trigger {
+    width: 100%;
+    min-width: 0;
+    padding-inline: 8px;
+  }
+  .fv-sort-control {
+    min-width: 0;
+    gap: 6px;
+  }
+  .fv-sort-control .dropdown {
+    flex: 1;
+  }
+  .fv-controls .fv-order {
+    width: 44px;
+    flex: none;
+  }
+  .fv-controls .fv-check {
+    min-width: 0;
+    padding-inline: 8px;
+    gap: 6px;
+    font-size: 13px;
+    line-height: 1.2;
+    white-space: normal;
+  }
+  .fv-reset {
+    justify-self: end;
+    margin-left: 0;
+  }
+}

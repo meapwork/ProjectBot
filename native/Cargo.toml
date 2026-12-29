@@ -1,0 +1,29 @@
+[package]
+name = "projectbot"
+version = "0.1.0"
+edition = "2024"
+description = "ProjectBot as a native app: drawn on the GPU, no browser inside."
+license = "PolyForm-Noncommercial-1.0.0"
+publish = false
+
+[[bin]]
+name = "projectbot"
+path = "src/main.rs"
+
+[dependencies]
+# The whole UI: GPUI with the Kit's components. The Fast backend alone, so that upstream GPUI is not built too.
+gpui-kit = { version = "=1.2.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
+# The server speaks JSON. Both are in the Kit's own tree already, so nothing new is built.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.dev]
+# Line numbers in a crash are enough. Full debug data makes the build far bigger and slower.
+debug = "line-tables-only"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+strip = true
+panic = "abort"
