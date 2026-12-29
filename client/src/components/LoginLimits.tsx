@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import type { CliAccount, ProviderAccounts } from '../../../shared/accounts';
 import { TOOL_ORDER } from '../../../shared/tools';
+import { BILLED } from './useAccounts';
 import { formatRelative, formatReset } from '../format';
 import { serialPoll } from '../lib/serialPoll';
 import { accountsApi } from './accountsApi';
@@ -150,7 +151,7 @@ function Login({ account, now, isNext }: { account: CliAccount; now: number; isN
             })}
         </div>
       ) : (
-        <span className="faint">{usageError ?? 'Not known yet'}</span>
+        <span className="faint">{account.apiKey ? BILLED : (usageError ?? 'Not known yet')}</span>
       )}
     </li>
   );

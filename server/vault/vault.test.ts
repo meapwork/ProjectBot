@@ -60,6 +60,12 @@ describe('authenticator keys', () => {
 
   it('gives the code of the moment, tells nobody the key, and forgets it when told', async () => {
     const saved = await vault.save(1, null, entry({ authenticator: KEY }));
+    // Bots read the hint, however the key is written there.
+    const hint = `Its key: ${KEY.toLowerCase()}`;
+    await expect(vault.save(1, saved.id, entry({ hint }))).rejects.toThrow('Take the secret out');
+    await expect(
+      vault.save(1, null, entry({ name: 'Two', authenticator: KEY, hint })),
+    ).rejects.toThrow('Take the secret out');
     expect(saved.codes).toBe(true);
     expect(JSON.stringify(vault.list(1))).not.toContain(KEY);
     // From RFC 6238, cut to 6 digits.

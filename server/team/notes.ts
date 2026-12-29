@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { FollowUp } from '../../shared/followUps.js';
 import type { Db } from '../db.js';
+import type { LeftOpen } from '../../shared/team.js';
 import { visibleLine } from '../toolServers/shapes.js';
 import { beganOutside } from './outside.js';
 import { TeamError, type TeamService } from './service.js';
@@ -10,6 +11,7 @@ import { TeamError, type TeamService } from './service.js';
 
 const MAX_OPEN = 5;
 const MAX_SHOWN = 2;
+const MAX_LISTED = 50;
 /** Closed notes the bot can still look up. */
 const KEPT = 20;
 
@@ -107,6 +109,18 @@ export class FollowUpNotes {
         title: n.body,
         text: `Look up note ${n.number} that you left in this conversation and tell me how you would go on with it. Close it if it is settled.`,
       }));
+  }
+  /** The open ones of every bot, newest first, for the Inbox. */
+  all(): LeftOpen[] {
+    return this.db
+      .prepare(
+        `SELECT n.id, p.id AS projectId, p.name AS project, a.id AS agentId, t.id AS threadId, a.name,
+                CASE WHEN t.is_main THEN NULL ELSE t.title END AS "where", n.body AS text, n.created_at AS at
+         FROM team_notes n JOIN team_threads t ON t.id = n.thread_id
+         JOIN team_agents a ON a.id = t.agent_id JOIN projects p ON p.id = a.project_id
+         WHERE n.open = 1 AND t.archived_at IS NULL ORDER BY n.id DESC LIMIT ?`,
+      )
+      .all(MAX_LISTED) as unknown as LeftOpen[];
   }
   /** The owner does not want it. Asking about it does not close it: the matter may still be open. */
   close(projectId: number, id: number): void {

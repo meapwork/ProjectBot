@@ -12,6 +12,9 @@ export interface TrainingLogin {
   off: boolean;
 }
 
+/** Stands for the owner's own Gemini or OpenAI key (docs/REALTIME.md). */
+export const FAST_CONTROL = 'fast-control';
+
 /** Where the owner finds it, by AI tool. Read on 2026-12-29. */
 export const TRAINING_HELP: Record<string, { how: string; url: string }> = {
   claude: {
@@ -30,8 +33,12 @@ export const TRAINING_HELP: Record<string, { how: string; url: string }> = {
     how: 'Personal accounts: turn off “Improve the Model” on grok.com, under Settings, Data. Business accounts don’t train.',
     url: 'https://spacexsi.com/legal/faq',
   },
+  [FAST_CONTROL]: {
+    how: 'Free Gemini keys train on what they are sent, so tick this only for a key with billing turned on. OpenAI keys don’t train unless you allow it.',
+    url: 'https://aistudio.google.com/docs/terms',
+  },
   opencode: {
-    how: 'Use no model that trains on what it is sent. Some free ones do.',
+    how: 'Don’t use models that train on what they are sent. Several of the free ones do, and with a key of your own the terms of that provider count.',
     url: 'https://opencode.ai/docs/zen',
   },
 };

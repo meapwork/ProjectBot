@@ -7728,6 +7728,15 @@ body.is-reordering-rows {
   font: inherit;
   cursor: pointer;
 }
+.inbox-all {
+  margin: 4px 12px 8px;
+}
+.inbox-sub-done {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 .inbox-dismiss:hover {
   text-decoration: underline;
 }

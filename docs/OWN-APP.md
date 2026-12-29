@@ -123,7 +123,10 @@ production meanwhile: Google says that delays the review.
 People use their own AI plans here and the app cannot see that setting, so the owner ticks each AI login for which
 training is off (Tools and other apps, `server/toolServers/training.ts`). Until every login a bot may run on is ticked,
 the proxy refuses its calls to `*.googleapis.com`. A subagent needs all of them. A tick is lost when another account
-signs in there. The check is made at the call: what is in a chat already stays there when its bot gets another login.
+signs in there. Fast control has a tick of its own while it is on, because a bot may write what it read into a goal
+(docs/REALTIME.md). The check is made at the call to Google. What a bot read before can go on from there unchecked: to
+other bots it writes to, into its memory, to another app that asked it, or to a login it gets later. The privacy page
+says so.
 
 The film was made from a scratch copy of the app. Google's page for choosing an account lists every Google account
 of the computer, so that list is covered in the film. A new film needs the same care.

@@ -66,7 +66,7 @@ It does not protect against these, and the screen says so where it matters:
   matters, keep the codes on your phone.
 - Codes sent to a phone or by email are not kept here. The bot asks the owner with `browser_ask_owner`.
 - **When to use it** is an optional line on a sign-in or key (`hint`). Bots read it in `signins_list` and beside the name
-  of a key, so saving refuses one that holds the password or the key.
+  of a key, so saving refuses one that holds the password, the authenticator key or the key.
 - Saving, changing and deleting work on this computer only. A paired device on the local network gets nothing.
 
 ## Keys

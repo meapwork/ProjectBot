@@ -247,6 +247,7 @@ export function registerTeamRoutes(
     '/team/waiting',
     route((c) => ({
       ...team.waiting(),
+      open: followUps?.leftOpen() ?? [],
       // Settings answers about them on this computer only, and it names a folder.
       ...(c.req.header(LAN_HEADER) || c.req.header(REMOTE_HEADER)
         ? {}

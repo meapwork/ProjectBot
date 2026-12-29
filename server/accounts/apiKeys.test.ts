@@ -10,6 +10,7 @@ import * as providers from '../agents/providers.js';
 import { AgentSupervisor } from '../agents/supervisor.js';
 import { openDb, type Db } from '../db.js';
 import { insertProject } from '../store.js';
+import { refuseTerminal } from '../agents/supervisor.js';
 import { VaultKey } from '../vault/key.js';
 import { API_KEYS, askApiKey, KEY_LOGIN, type KeyAnswer } from './apiKeys.js';
 import { run } from './process.js';
@@ -261,4 +262,12 @@ it('hands Codex the key over the connection, and not to the commands it runs', a
     ['account/login/start', KEY],
     ['thread/start', null],
   ]);
+});
+
+it('keeps a key out of the terminals of Claude Code and Codex, which ask about it or write it down', () => {
+  for (const tool of ['claude', 'codex']) {
+    expect(() => refuseTerminal(tool, true)).toThrow('does not run on an API key');
+    expect(() => refuseTerminal(tool)).not.toThrow();
+  }
+  expect(() => refuseTerminal('grok', true)).not.toThrow();
 });

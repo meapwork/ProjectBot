@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Context, Hono } from 'hono';
 import { z } from 'zod';
 import type { ProviderAccounts } from '../../shared/accounts.js';
-import type { TrainingLogin } from '../../shared/aiTraining.js';
+import { FAST_CONTROL, type TrainingLogin } from '../../shared/aiTraining.js';
 import type { Db } from '../db.js';
 import { LAN_HEADER, REMOTE_HEADER } from '../fromOutside.js';
 import { TeamError } from '../team/service.js';
@@ -24,11 +24,26 @@ export class TrainingChecks {
   constructor(
     private readonly db: Db,
     private readonly accounts: () => Promise<ProviderAccounts[]>,
+    /** Fast control, while it is on: a bot may write what it read into a goal, and that goes to its provider. */
+    private readonly fast: () => { name: string; key: string | null } | null = () => null,
   ) {}
 
   async list(): Promise<TrainingLogin[]> {
     const all = await this.accounts();
-    return all.flatMap((p) =>
+    const fast = this.fast();
+    const extra: TrainingLogin[] = fast
+      ? [
+          {
+            providerId: FAST_CONTROL,
+            accountId: null,
+            tool: 'Fast control',
+            label: `${fast.name} key`,
+            email: null,
+            off: this.said(FAST_CONTROL, null, fast.key),
+          },
+        ]
+      : [];
+    const logins = all.flatMap((p) =>
       p.accounts
         .filter((a) => a.status === 'ready')
         .map((a) => ({
@@ -40,6 +55,7 @@ export class TrainingChecks {
           off: this.said(p.providerId, a.id, a.email),
         })),
     );
+    return [...logins, ...extra];
   }
 
   async set({ providerId, accountId }: Login, off: boolean): Promise<TrainingLogin[]> {
@@ -53,7 +69,12 @@ export class TrainingChecks {
           `INSERT INTO ai_training_off VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE
            SET identity_hash = excluded.identity_hash, said_at = excluded.said_at`,
         )
-        .run(providerId, accountId ?? COMPUTER, hash(one.email), new Date().toISOString());
+        .run(
+          providerId,
+          accountId ?? COMPUTER,
+          hash(providerId === FAST_CONTROL ? (this.fast()?.key ?? null) : one.email),
+          new Date().toISOString(),
+        );
     else
       this.db
         .prepare('DELETE FROM ai_training_off WHERE provider_id = ? AND account_id = ?')
@@ -65,6 +86,8 @@ export class TrainingChecks {
   /** Whether every one of these may be sent what Google keeps for the owner. None at all: no. */
   async allow(logins: Login[]): Promise<boolean> {
     if (!logins.length) return false;
+    const fast = this.fast();
+    if (fast && !this.said(FAST_CONTROL, null, fast.key)) return false;
     if (!this.read || Date.now() - this.read.at > FRESH) {
       const list = this.accounts();
       this.read = { at: Date.now(), list };

@@ -641,7 +641,19 @@ export function createApp(
     subagentTools,
     options.dataDir ?? null,
   );
-  const training = new TrainingChecks(db, async () => (await accounts?.list()) ?? []);
+  const training = new TrainingChecks(
+    db,
+    async () => (await accounts?.list()) ?? [],
+    () => {
+      const now = realtime.status();
+      return now.enabled
+        ? {
+            name: now.provider === 'gemini' ? 'Gemini' : 'OpenAI',
+            key: `${now.provider} ${now.keyHint}`,
+          }
+        : null;
+    },
+  );
   registerTrainingRoutes(app, training);
   registerToolProxy(app, db, team, toolServers, toolSignIns, subagentTools, training);
   supervisor.onStructured = () => team.poke();

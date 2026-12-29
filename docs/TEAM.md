@@ -535,9 +535,11 @@ Listing accounts skips the login address check for keys. A late check could recr
 - It bills per use, so it is never in the pool and never a way out when the logins are used up. Only a bot, a backup or a
   subagent that names it uses it. OpenCode's keys are of a plan and stay in the pool.
 - It reaches a process at its start, in the tool's own variable. `PROJECTBOT_KEY_LOGIN` names that variable, because the
-  same names are taken out of the environment for every added account.
+  same names are taken out of the environment for every added account. A bot that may run any command can read it there,
+  except with Codex in the chat.
 - Codex reads no key from the environment in its app server. It is signed in over the connection with its credentials
-  kept in memory, so it writes no `auth.json`. Its own terminal cannot run on such an account.
+  kept in memory, so it writes no `auth.json`. Its own terminal cannot run on such an account, and neither can
+  Claude Code's, which asks whether to use the key with No chosen.
 - Grok and Antigravity want `authenticate` before a conversation opens (`signIn` in `acp.ts`).
 
 **Logins from ProjectManager.** Its folder is only read. "Use them" takes over what is not used here yet:
@@ -612,6 +614,9 @@ model reads the chats. A note belongs to its conversation, side chats included; 
 goes when the owner hides it or the bot closes it. Asking about it does not close it, because the matter may still be
 open. Its words may come from a page the bot read, so picking one fills in a fixed sentence with its number. Work
 that began outside this app leaves no notes, and channels have none.
+
+The Inbox ends with **Left open**: the notes of all bots, newest first, with Done to close one. They do not count in the
+bell and raise no notification. Archived chats are left out.
 
 In 12 small tasks that left something open real bots (two Claude models and Grok) noted it 9 times, and never in 12
 that left nothing. So a note is a help and no guarantee. Codex did it right in one task of each kind.

@@ -39,6 +39,7 @@ function CompactPanel({
           <b>Free up memory</b>
           <span className="muted">
             A long chat is summed up when it is this full, right after an answer. The messages stay.
+            {now.at !== null && !now.usual && ` ${tool.name} may do it earlier by itself.`}
           </span>
         </span>
         <Dropdown
@@ -91,15 +92,15 @@ export function ToolPage({
     setRestarting(true);
     setSaid('');
     try {
-      const { restarted, working } = await teamApi.restartTool(tool.id);
+      const { restarted, left } = await teamApi.restartTool(tool.id);
       setSaid(
         [
           restarted
             ? `${bots(restarted)} will start it again with the next message.`
-            : working
+            : left
               ? ''
               : 'No bot runs it now.',
-          working ? `${bots(working)} still at work, and not stopped.` : '',
+          left ? `Still in use by ${bots(left)}, and not stopped there.` : '',
         ]
           .filter(Boolean)
           .join(' '),

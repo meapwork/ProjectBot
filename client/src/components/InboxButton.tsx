@@ -3,9 +3,10 @@ import { Link, useNavigate } from 'react-router';
 import type { AgentSession, ProjectSummary } from '../../../shared/types';
 import type { GoalEvent } from '../../../shared/orchestrator';
 import type { SiteBrowser } from '../../../shared/siteLink';
-import type { Waiting } from '../../../shared/team';
+import type { LeftOpen, Waiting } from '../../../shared/team';
 import { api } from '../api';
 import { teamApi } from '../team/teamApi';
+import { LeftOpenList } from '../team/LeftOpenList';
 import { WaitingBots } from '../team/WaitingBots';
 import { setWaitingTitle } from './usePageTitle';
 import { formatRelative, formatReset } from '../format';
@@ -193,6 +194,7 @@ async function lastReply(id: number): Promise<{ text: string; at: string | null 
 export function InboxButton() {
   const [items, setItems] = useState<InboxItem[]>([]);
   const [bots, setBots] = useState<Waiting[]>([]);
+  const [leftOpen, setLeftOpen] = useState<LeftOpen[]>([]);
   const [backups, setBackups] = useState<string | null>(null);
   const [browsers, setBrowsers] = useState<SiteBrowser[]>([]);
   const [botError, setBotError] = useState('');
@@ -233,6 +235,7 @@ export function InboxButton() {
     setNow(at);
     setItems(list);
     setBots(waiting.items);
+    setLeftOpen(waiting.open ?? []);
     setBackups(waiting.backups ?? null);
     setBrowsers(waiting.browsers ?? []);
     if (notify) {
@@ -755,6 +758,16 @@ export function InboxButton() {
                 </ul>
               </section>
             ))
+          )}
+          {leftOpen.length > 0 && (
+            <LeftOpenList
+              items={leftOpen}
+              onOpen={() => setOpen(false)}
+              onChanged={(e = '') => {
+                setBotError(e);
+                void refresh().catch(() => undefined);
+              }}
+            />
           )}
         </div>
       )}

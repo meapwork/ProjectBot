@@ -344,8 +344,22 @@ export interface Waiting {
   /** To be answered on the spot. */
   ask: BotAsk | null;
 }
+/** What a bot noted as left open in its own conversation. Nothing waits for the owner's answer. */
+export interface LeftOpen {
+  id: number;
+  projectId: number;
+  project: string;
+  agentId: number;
+  threadId: number;
+  name: string;
+  where: string | null;
+  text: string;
+  at: string;
+}
 export interface WaitingList {
   items: Waiting[];
+  /** Notes of all bots, newest first. */
+  open?: LeftOpen[];
   /** Sessions of bots that are not in a terminal: what they wait for is among the items. */
   sessions: number[];
   /** What is wrong with the backups, for the computer the app runs on. */

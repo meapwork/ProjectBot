@@ -24,7 +24,7 @@ export function TrainingPanel() {
         Your mail and files shouldn’t end up training an AI, and Google asks us to make sure of it.
         ProjectBot can’t see that setting, so turn training off with your AI provider first, then
         tick the login here. A bot can use your Google apps once every login it might run on is
-        ticked. Subagents need all of them.
+        ticked, and Fast control if you turned it on. Subagents need all of them.
       </p>
       {error && (
         <div className="error-banner" role="alert">

@@ -50,6 +50,23 @@ describe('AI training', () => {
     expect(await checks.allow([own])).toBe(false);
   });
 
+  it('asks for Fast control too while it is on, and again for another key', async () => {
+    let fast: { name: string; key: string } | null = { name: 'Gemini', key: 'gemini …abcd' };
+    const with_ = new TrainingChecks(
+      db,
+      async () => list,
+      () => fast,
+    );
+    await with_.set(own, true);
+    expect(await with_.allow([own])).toBe(false);
+    await with_.set({ providerId: 'fast-control', accountId: null }, true);
+    expect(await with_.allow([own])).toBe(true);
+    fast = { name: 'Gemini', key: 'gemini …wxyz' };
+    expect(await with_.allow([own])).toBe(false);
+    fast = null;
+    expect(await with_.allow([own])).toBe(true);
+  });
+
   it('allows nothing when the login is not known', async () => {
     expect(await checks.allow([])).toBe(false);
     await expect(checks.set({ providerId: 'claude', accountId: 9 }, true)).rejects.toThrow();

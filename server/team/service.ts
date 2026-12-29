@@ -1181,16 +1181,18 @@ export class TeamService {
       .filter((a) => targetsOf(a).some((t) => t.providerId === providerId)).length;
   }
   /** Bots of a tool start it anew with their next message. One that has something going on keeps it. */
-  async restartTool(providerId: string): Promise<{ restarted: number; working: number }> {
+  async restartTool(providerId: string): Promise<{ restarted: number; left: number }> {
     const on = (t: ThreadRow) => targetOf(t)?.providerId === providerId;
     const idle = this.sleepers()
       .map((s) => s.thread)
       .filter((t) => on(t) && !this.leftRunning(t));
     await Promise.all(idle.map((t) => this.sleep(t)));
-    const working = this.store
+    const left = this.store
       .threadsWithSession()
-      .filter((t) => on(t) && this.sessions.get(t.session_id!)?.status === 'running').length;
-    return { restarted: idle.length, working };
+      .filter((t) => on(t) && this.sessions.get(t.session_id!)?.status === 'running');
+    // Bots, however many of their threads run.
+    const bots = (threads: ThreadRow[]) => new Set(threads.map((t) => t.agent_id)).size;
+    return { restarted: bots(idle), left: bots(left) };
   }
   /** The logins that bots are set to by name, and those their open threads run on. */
   loginUses(): { providerId: string; id: number | null; bot: string }[] {

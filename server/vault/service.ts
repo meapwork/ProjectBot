@@ -135,7 +135,6 @@ export class VaultService {
       (before && hint !== before.hint
         ? await this.key.open(before.secret, about(projectId, before.origin))
         : null);
-    if (password && hint.includes(password)) throw new TeamError(400, IN_HINT);
     const secret = input.password
       ? await this.key.seal(input.password, about(projectId, origin))
       : before!.secret;
@@ -152,6 +151,16 @@ export class VaultService {
       : input.authenticator === null
         ? null
         : (before?.code_secret ?? null);
+    const bare = (text: string) => text.toUpperCase().replace(/[\s=-]/g, '');
+    const authenticator =
+      codes && (input.authenticator || hint !== before?.hint)
+        ? (await this.key.open(codes, `code|${about(projectId, origin)}`)).split(':')[1]
+        : null;
+    if (
+      (password && hint.includes(password)) ||
+      (authenticator && bare(hint).includes(authenticator))
+    )
+      throw new TeamError(400, IN_HINT);
     const values = [
       input.name,
       hint,

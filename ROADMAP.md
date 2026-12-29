@@ -19,7 +19,7 @@ agents you can talk to, running on your own CLI accounts and your own computer.
 - Named agents ("bots" on screen) per project with chat threads and stored message delivery.
 - Several accounts per CLI, backup models, quota tracking and one-shot specialists.
 - Rules for how bots talk and what they share, and what each may do in its project.
-- Routines by the clock and from webhooks, channels, and follow-ups from project facts.
+- Routines by the clock and from webhooks, channels, follow-ups from project facts, and one list of what every bot left open (PM-1915).
 - A vault for website sign-ins that bots use without seeing the password, and for keys chosen bots may have, MCP servers chosen per bot, and an MCP server for trusted apps.
 - A browser for bots that can use a sign-in the owner lends it, also when the app runs on a server.
 - Installing and updating the AI tools from Settings.

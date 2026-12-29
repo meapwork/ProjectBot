@@ -416,7 +416,7 @@ function KeyDialog({
           {!provider.byKey && (
             <p>
               A key costs money for each use, so it is never in the pool. Only the bots and backups
-              where you choose it use it.
+              where you choose it use it. A bot that may run any command could read it.
             </p>
           )}
           <div className="field">

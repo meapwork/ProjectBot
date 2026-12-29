@@ -424,11 +424,12 @@ const SCREEN_SCROLLBACK = 200;
 const PASTE_QUIET_MS = 250;
 
 /** `agy` takes the folder of an added login only without its own screen (accounts/antigravityHome.ts). */
-function refuseTerminal(providerId: string, apiKey = false): void {
-  if (providerId === 'codex' && apiKey)
+export function refuseTerminal(providerId: string, apiKey = false): void {
+  // Codex writes a key to disk there. Claude Code asks first, with No chosen, and then wants a sign-in.
+  if (apiKey && (providerId === 'codex' || providerId === 'claude'))
     throw new AgentError(
       409,
-      "Codex's own terminal does not run on an API key kept here. Choose a login, or stay in the chat.",
+      `${providerId === 'codex' ? 'Codex' : 'Claude Code'}'s own terminal does not run on an API key kept here. Choose a login, or stay in the chat.`,
     );
   if (providerId === 'antigravity')
     throw new AgentError(

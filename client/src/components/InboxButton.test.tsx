@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
 vi.mock('../team/teamApi', () => ({
   teamApi: {
     waiting: vi.fn(async () => state.bots),
+    hideFollowUp: vi.fn(async () => undefined),
     answerAsk: vi.fn(async () => ({})),
     markRead: vi.fn(async () => ({})),
     readRoom: vi.fn(async () => ({})),
@@ -301,6 +302,36 @@ describe('InboxButton', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sign it out' }));
     expect(await screen.findByRole('button', { name: 'Inbox, nothing new' })).toBeTruthy();
     expect(signOut).toHaveBeenCalledWith('b1');
+  });
+
+  it('lists what bots left open without counting it, and closes one', async () => {
+    state.list = [];
+    const at = new Date().toISOString();
+    const open = [1, 2, 3, 4].map((id) => ({
+      id,
+      projectId: 7,
+      project: 'Shop',
+      agentId: 1,
+      threadId: 5,
+      name: 'Atlas',
+      where: null,
+      text: `Matter ${id}`,
+      at,
+    }));
+    state.bots = { items: [], sessions: [], open } as typeof state.bots;
+    const hide = vi.mocked(teamApi.hideFollowUp).mockImplementation(async () => {
+      state.bots = { items: [], sessions: [], open: open.slice(1) } as typeof state.bots;
+    });
+    render(<InboxButton />, { wrapper: MemoryRouter });
+    fireEvent.click(await screen.findByRole('button', { name: 'Inbox, nothing new' }));
+    expect(await screen.findByText('Matter 1')).toBeTruthy();
+    expect(screen.queryByText('Matter 4')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 4' }));
+    expect(screen.getByText('Matter 4')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Done: Matter 1' }));
+    await waitFor(() => expect(screen.queryByText('Matter 1')).toBeNull());
+    expect(hide).toHaveBeenCalledWith(7, 'note:1');
+    state.bots = { items: [], sessions: [] };
   });
 
   it('tells of backups that fail until it was seen, and again when it is another reason', async () => {

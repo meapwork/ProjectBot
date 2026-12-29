@@ -197,7 +197,7 @@ export const teamApi = {
   setCompactAt: (providerId: string, at: number | null) =>
     request<CompactAt>('PUT', `/team/tools/${providerId}/compact`, { at }),
   restartTool: (providerId: string) =>
-    request<{ restarted: number; working: number }>('POST', `/team/tools/${providerId}/restart`),
+    request<{ restarted: number; left: number }>('POST', `/team/tools/${providerId}/restart`),
   library: (agentId: number) => request<Library>('GET', `/team/agents/${agentId}/library`),
   memories: (agentId: number) => request<Memory[]>('GET', `/team/agents/${agentId}/memories`),
   lookBack: (agentId: number) => request<LookBack>('GET', `/team/agents/${agentId}/look-back`),

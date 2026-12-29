@@ -85,3 +85,22 @@ it('takes none from work that began outside', () => {
   expect(() => add(main, 'Do this')).toThrow('came from outside');
   expect(notes.call(main, {}).notes).toEqual([]);
 });
+
+it('lists what every bot left open, newest first, without archived chats', () => {
+  add(main, 'The price list is old');
+  add(side, 'The login has no test yet');
+  expect(notes.all()).toMatchObject([
+    {
+      name: 'Atlas',
+      project: 'Shop',
+      where: 'Side',
+      threadId: side,
+      text: 'The login has no test yet',
+    },
+    { where: null, threadId: main, text: 'The price list is old' },
+  ]);
+  followUps.hide(project, `note:${notes.all()[1]!.id}`);
+  expect(notes.all()).toHaveLength(1);
+  db.prepare("UPDATE team_threads SET archived_at = 'x' WHERE id = ?").run(side);
+  expect(notes.all()).toEqual([]);
+});

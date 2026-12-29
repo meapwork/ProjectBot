@@ -115,7 +115,7 @@ export class FollowUps {
     private readonly openPulls: (projectId: number, path: string) => Promise<PullRequest[]>,
     private readonly clock: () => number = Date.now,
     /** What the bot of a conversation noted itself (notes.ts). */
-    private readonly notes?: Pick<FollowUpNotes, 'itemsOf' | 'close'>,
+    private readonly notes?: Pick<FollowUpNotes, 'all' | 'itemsOf' | 'close'>,
   ) {}
 
   /** With a conversation also what its bot left open. Its side threads show only that. */
@@ -183,6 +183,10 @@ export class FollowUps {
     return entry;
   }
 
+  /** What every bot noted as left open. */
+  leftOpen() {
+    return this.notes?.all() ?? [];
+  }
   hide(projectId: number, key: string): void {
     const note = /^note:(\d{1,15})$/.exec(key);
     if (note) return this.notes?.close(projectId, Number(note[1]));

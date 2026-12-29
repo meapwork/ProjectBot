@@ -344,8 +344,8 @@ it('restarts a tool for the bots that are idle, and stops no work', async () => 
   w.channelOf(iris!).background = 1;
   await begin(w, forge!, 'One more');
   expect(w.team.botsOn('claude')).toBe(3);
-  expect(await w.team.restartTool('codex')).toEqual({ restarted: 0, working: 0 });
-  expect(await w.team.restartTool('claude')).toEqual({ restarted: 1, working: 2 });
+  expect(await w.team.restartTool('codex')).toEqual({ restarted: 0, left: 0 });
+  expect(await w.team.restartTool('claude')).toEqual({ restarted: 1, left: 2 });
   const running = (t: number) => w.sessions.get(w.sessionOf(t))!.status === 'running';
   expect([atlas!, iris!, forge!].map(running)).toEqual([false, true, true]);
   // The same conversation goes on.
