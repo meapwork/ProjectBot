@@ -3,7 +3,7 @@ import { MAX_MEMBERS, type Room } from '../../../shared/rooms';
 import type { TeamAgent } from '../../../shared/team';
 import { Dropdown } from '../components/Dropdown';
 import { ChannelIcon } from '../components/icons';
-import { AgentAvatar } from './AgentAvatar';
+import { TeamAvatar } from './AgentAvatar';
 import { teamApi } from './teamApi';
 
 /** Makes or changes a channel. */
@@ -91,7 +91,7 @@ export function RoomDialog({
                     )
                   }
                 />
-                <AgentAvatar id={a.id} size={24} />
+                <TeamAvatar id={a.id} size={24} />
                 <span>
                   {a.name}
                   {a.title && <small className="muted"> {a.title}</small>}

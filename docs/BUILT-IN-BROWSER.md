@@ -119,10 +119,12 @@ on every other device.
      that.
 
 The browser has real tabs (`previewTabs.ts` holds the state transitions, `PreviewTabStrip.tsx` the strip
-and context menu): new, close, close others or to the right, duplicate, pin, reorder, reload, per-tab
+and context menu, `tabStrip.css` their shared styles): new, close, close others or to the right, duplicate, pin, reorder, reload, per-tab
 back and forward, and reopen closed tab. Each open page keeps its own frame, so switching tabs keeps
 the page as it was. Several tabs on one app are fine in own-origin mode (they share its cookies and
-storage, like real tabs on one site).
+storage, like real tabs on one site). The bot browser uses the same strip (`BrowserPanel`): it passes
+read-only while its bot has the browser, names the profile in each tab's tooltip, tints tabs in the
+bot's colour and gives each tab its own smaller menu.
 
 The proxied path address must never be opened as a top-level tab (it would run as this origin).
 

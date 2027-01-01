@@ -38,3 +38,9 @@ export const SPECIALISTS_SCHEMA = `
 `;
 
 export const SPECIALISTS_SWITCH = 'ALTER TABLE specialists ADD COLUMN switch_at_percent INTEGER;';
+
+/** The process of the attempt under way, to end it when the app comes back without it. */
+export const SPECIALISTS_PID = `
+  ALTER TABLE specialist_runs ADD COLUMN pid INTEGER;
+  ALTER TABLE specialist_runs ADD COLUMN pid_at TEXT;
+`;

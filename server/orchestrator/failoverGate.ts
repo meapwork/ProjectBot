@@ -23,13 +23,16 @@ function targetKey(providerId: string, model?: string | null): string {
 }
 
 const USAGE_LIMIT_PATTERN =
-  /you(?:'ve| have) hit your (?:usage |weekly |5-hour )?limit|usage limit reached|rate limit(?:ed)?|too many requests|429\b|quota exceeded|spending[- ]limit|402 payment required|out of credits|insufficient_quota/i;
+  /you(?:'ve| have) hit your (?:usage |weekly |5-hour )?limit|usage limit reached|rate limit(?:ed)?|too many requests|429\b|quota (?:exceeded|reached)|spending[- ]limit|402 payment required|out of credits|insufficient_quota/i;
 const OVERLOADED_PATTERN =
   /\b529\b|overloaded_error|service overloaded|temporarily overloaded|\b503\b|service unavailable|connection error|ECONNRESET|ETIMEDOUT|upstream.*timeout/i;
 const AUTH_REFUSED_PATTERN =
   /\b401\b|unauthorized|authentication required|please sign in|invalid.*token|token.*expired|refresh.*revoked|not logged in|login required|(incorrect|invalid).{0,12}api.?key|api.?key not valid/i;
 const MODEL_UNAVAILABLE_PATTERN =
   /model (?:not found|does not exist|is not available|(?:is )?not supported|not offered)|issue with the selected model|you do not have access to.*model|unknown model/i;
+// The same with the name of the model in between, and one that was taken away. "Is deprecated" is a warning only.
+const MODEL_GONE_PATTERN =
+  /\bmodels?[ /:]+(?:(?:["'`][^"'`]{1,80}["'`]|[\w./:-]{0,60}\d[\w./:-]{0,60}) )?(?:(?:is )?not found|does not exist|is not available|is no longer (?:available|supported)|has been (?:retired|deprecated|discontinued|decommissioned|shut down|removed))/i;
 // This place cannot use the API. Held like an overload (10 minutes): a backup can answer, and the
 // same model is tried again later. The caller's own words stay the message the owner sees.
 const PLACE_REFUSED_PATTERN =
@@ -38,7 +41,8 @@ const PLACE_REFUSED_PATTERN =
 export function classifyFailoverError(text: string): OrchestratorFailoverKind | null {
   if (!text) return null;
   if (PLACE_REFUSED_PATTERN.test(text)) return 'overloaded';
-  if (MODEL_UNAVAILABLE_PATTERN.test(text)) return 'model_unavailable';
+  if (MODEL_UNAVAILABLE_PATTERN.test(text) || MODEL_GONE_PATTERN.test(text))
+    return 'model_unavailable';
   if (USAGE_LIMIT_PATTERN.test(text)) return 'usage_limit';
   if (AUTH_REFUSED_PATTERN.test(text)) return 'auth_refused';
   if (OVERLOADED_PATTERN.test(text)) return 'overloaded';

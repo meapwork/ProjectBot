@@ -7,12 +7,9 @@ import {
   type FormEvent,
   type ReactNode,
 } from 'react';
-import type { ProviderAccounts } from '../../../shared/accounts';
 import {
   SPECIALIST_INSTRUCTIONS_MAX,
-  SPECIALIST_MAX_TARGETS,
   SPECIALIST_NAME_MAX,
-  SPECIALIST_PROVIDERS,
   SPECIALIST_PURPOSE_MAX,
   type SpecialistHold,
   type SpecialistInput,
@@ -21,12 +18,15 @@ import {
   type SpecialistTarget,
   type SpecialistView,
 } from '../../../shared/specialists';
-import type { ModelTarget } from '../../../shared/team';
-import { accountsApi } from './accountsApi';
+import type { ModelTarget, ProjectDefaultsView } from '../../../shared/team';
+import { SharedModels } from './SharedModels';
+import { teamApi } from '../team/teamApi';
+import { useAccounts } from './useAccounts';
+import { ModelFields, planFor } from './ModelFields';
 import { ConfirmDelete } from './ConfirmDelete';
 import { Dropdown } from './Dropdown';
 import { PlusIcon, ProviderIcon, SubagentIcon } from './icons';
-import { SWITCH_WHEN, TargetList, targetText } from './TargetList';
+import { targetText } from './TargetList';
 import { specialistsApi } from './specialistsApi';
 import { STARTER_SUBAGENTS, subagentTarget } from './starterSubagents';
 import './specialists.css';
@@ -43,18 +43,22 @@ const fromModel = (t: ModelTarget): SpecialistTarget => ({
 
 type Draft = SpecialistInput & { id: number | null };
 
-const blank = (projectId: number | null): Draft => ({
-  id: null,
-  projectId,
-  name: '',
-  purpose: '',
-  instructions: '',
-  access: 'read',
-  timeoutMinutes: 10,
-  targets: [subagentTarget('codex')],
-  rotation: 'in-order',
-  switchAtPercent: null,
-});
+const blank = (projectId: number | null, defaults?: ProjectDefaultsView | null): Draft => {
+  const plan = defaults && planFor(defaults, 'subagent');
+  return {
+    id: null,
+    projectId,
+    name: '',
+    purpose: '',
+    instructions: '',
+    access: 'read',
+    timeoutMinutes: 10,
+    targets: plan?.targets.map(fromModel) ?? [subagentTarget('codex')],
+    inheritModels: true,
+    rotation: 'in-order',
+    switchAtPercent: plan?.switchAtPercent ?? null,
+  };
+};
 
 const TEMPLATES: Partial<Draft>[] = STARTER_SUBAGENTS;
 
@@ -81,7 +85,8 @@ export function SpecialistsPanel({
 }) {
   const [specialists, setSpecialists] = useState<SpecialistView[] | null>(null);
   const [runs, setRuns] = useState<SpecialistRun[]>([]);
-  const [accounts, setAccounts] = useState<ProviderAccounts[]>([]);
+  const accounts = useAccounts();
+  const [defaults, setDefaults] = useState<ProjectDefaultsView | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState('');
 
@@ -109,9 +114,16 @@ export function SpecialistsPanel({
     };
   }, [load, busy]);
   useEffect(() => {
-    // Without the account list every target uses the computer's own login.
-    accountsApi.list().then(setAccounts, () => undefined);
-  }, []);
+    let here = true;
+    const req = projectId !== null ? teamApi.projectDefaults(projectId) : teamApi.defaults();
+    req.then(
+      (d) => here && setDefaults(d),
+      () => undefined,
+    );
+    return () => {
+      here = false;
+    };
+  }, [projectId]);
 
   const act = async (action: () => Promise<unknown>) => {
     try {
@@ -131,15 +143,30 @@ export function SpecialistsPanel({
         <button
           type="button"
           className="btn btn-sm btn-primary"
-          onClick={() => setDraft(blank(projectId))}
+          onClick={() => setDraft(blank(projectId, defaults))}
         >
           <PlusIcon size={14} /> New subagent
         </button>
       </div>
       <p className="muted">
-        Your bots call these for one job, like drawing an image. Each has its own list of models:
-        when one reaches its limit, the next takes over.
+        Your bots call these for one job, like drawing an image. When a model reaches its limit, the
+        next backup takes over.
       </p>
+      {defaults?.effectiveSubagent && (
+        <SharedModels
+          subagentsOnly
+          view={defaults}
+          project={projectId === null ? null : 'this project'}
+          onSave={async (_, subagent) => {
+            setDefaults(
+              projectId === null
+                ? await teamApi.setDefaults({ subagent })
+                : await teamApi.setProjectDefaults(projectId, { subagent }),
+            );
+            await load();
+          }}
+        />
+      )}
       {error && (
         <div className="error-banner" role="alert">
           {error}
@@ -156,7 +183,9 @@ export function SpecialistsPanel({
                 key={template.name}
                 type="button"
                 className="btn"
-                onClick={() => setDraft({ ...blank(projectId), ...template })}
+                onClick={() =>
+                  setDraft({ ...blank(projectId), ...template, inheritModels: !template.targets })
+                }
               >
                 {template.name}
               </button>
@@ -247,9 +276,12 @@ export function SpecialistsPanel({
                   </summary>
                   <ol>
                     {run.attempts.map((a, i) => (
-                      <li key={i}>
-                        {targetText(toModel(a.target), accounts)}: {a.outcome.replace('_', ' ')}
-                        {a.reason ? `. ${a.reason}` : ''}
+                      <li key={i} className="specialists-attempt">
+                        <ProviderIcon id={a.target.providerId} size={14} />
+                        <span>
+                          {targetText(toModel(a.target), accounts)}: {a.outcome.replace('_', ' ')}
+                          {a.reason ? `. ${a.reason}` : ''}
+                        </span>
                       </li>
                     ))}
                   </ol>
@@ -266,7 +298,6 @@ export function SpecialistsPanel({
         <Editor
           initial={draft}
           projectId={projectId}
-          accounts={accounts}
           onClose={() => setDraft(null)}
           onSaved={() => void load()}
         />
@@ -282,20 +313,15 @@ export function NewSubagent({
   onClose,
   onSaved,
 }: {
-  projectId: number;
+  projectId: number | null;
   from: Partial<SpecialistInput>;
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [accounts, setAccounts] = useState<ProviderAccounts[]>([]);
-  useEffect(() => {
-    accountsApi.list().then(setAccounts, () => undefined);
-  }, []);
   return (
     <Editor
-      initial={{ ...blank(projectId), ...from }}
+      initial={{ ...blank(projectId), inheritModels: !from.targets, ...from }}
       projectId={projectId}
-      accounts={accounts}
       onClose={onClose}
       onSaved={onSaved}
     />
@@ -305,13 +331,11 @@ export function NewSubagent({
 function Editor({
   initial,
   projectId,
-  accounts,
   onClose,
   onSaved,
 }: {
   initial: Draft;
   projectId: number | null;
-  accounts: ProviderAccounts[];
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -338,6 +362,7 @@ function Editor({
       access: draft.access,
       timeoutMinutes: draft.timeoutMinutes,
       targets: draft.targets,
+      inheritModels: !!draft.inheritModels,
       rotation: draft.rotation,
       switchAtPercent: draft.switchAtPercent,
     };
@@ -388,12 +413,14 @@ function Editor({
               onChange={(e) => set({ purpose: e.target.value })}
             />
           </div>
-          <TargetList
-            targets={draft.targets.map(toModel)}
-            providers={SPECIALIST_PROVIDERS}
-            accounts={accounts}
-            max={SPECIALIST_MAX_TARGETS}
-            onChange={(targets) => set({ targets: targets.map(fromModel) })}
+          <ModelFields
+            kind="subagent"
+            projectId={draft.projectId}
+            plan={{ targets: draft.targets.map(toModel), switchAtPercent: draft.switchAtPercent }}
+            following={!!draft.inheritModels}
+            onChange={({ targets, switchAtPercent }, inheritModels) =>
+              set({ targets: targets.map(fromModel), switchAtPercent, inheritModels })
+            }
           />
           <details className="specialists-more">
             <summary>More options: instructions, access, time limit</summary>
@@ -435,15 +462,6 @@ function Editor({
                     },
                   ]}
                   onChange={(rotation) => set({ rotation })}
-                />
-              </div>
-              <div className="field">
-                <label>Use a backup</label>
-                <Dropdown
-                  label="Use a backup"
-                  value={draft.switchAtPercent ?? 0}
-                  options={SWITCH_WHEN}
-                  onChange={(value) => set({ switchAtPercent: value || null })}
                 />
               </div>
               {projectId !== null && (

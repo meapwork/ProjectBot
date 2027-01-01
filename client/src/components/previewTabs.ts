@@ -4,6 +4,8 @@
 // others"), reorder within their group, reload, per-tab back and forward, and reopen the last closed
 // tab. At least one tab always exists, there is a cap, and the open tabs survive a reload of the page.
 
+import { moveTab, pinnedCount, placeChangedPin } from '../../../shared/browserTabs';
+
 export interface PreviewTarget {
   port: number;
   /** Always starts with "/". */
@@ -79,8 +81,6 @@ function makeTab(id: string, target: PreviewTarget | null, pinned = false): Prev
 export function initialTabs(target: PreviewTarget | null, id: string): TabsState {
   return { tabs: [makeTab(id, target)], activeId: id, closed: [] };
 }
-
-const pinnedCount = (tabs: PreviewTab[]) => tabs.filter((t) => t.pinned).length;
 
 /** Where a new tab goes: right after `afterId`, but never among the pinned ones. */
 function insertIndex(tabs: PreviewTab[], afterId: string | undefined): number {
@@ -229,31 +229,12 @@ export function createTabsReducer(makeId: () => string) {
       case 'pin': {
         const tab = state.tabs.find((t) => t.id === action.id);
         if (!tab) return state;
-        const rest = state.tabs.filter((t) => t.id !== tab.id);
-        const pinned = rest.filter((t) => t.pinned);
-        const loose = rest.filter((t) => !t.pinned);
-        const next = { ...tab, pinned: !tab.pinned };
-        // Pinning joins the end of the pinned block; unpinning goes to the start of the others.
-        return {
-          ...state,
-          tabs: next.pinned ? [...pinned, next, ...loose] : [...pinned, next, ...loose],
-        };
+        return { ...state, tabs: placeChangedPin(state.tabs, { ...tab, pinned: !tab.pinned }) };
       }
 
       case 'move': {
-        const from = state.tabs.findIndex((t) => t.id === action.id);
-        const tab = state.tabs[from];
-        if (!tab) return state;
-        const pins = pinnedCount(state.tabs);
-        // A tab stays inside its own group: pinned among the pinned, the rest among the rest.
-        const lo = tab.pinned ? 0 : pins;
-        const hi = tab.pinned ? pins - 1 : state.tabs.length - 1;
-        const to = Math.min(hi, Math.max(lo, action.to));
-        if (to === from) return state;
-        const tabs = [...state.tabs];
-        tabs.splice(from, 1);
-        tabs.splice(to, 0, tab);
-        return { ...state, tabs };
+        const tabs = moveTab(state.tabs, action.id, action.to);
+        return tabs === state.tabs ? state : { ...state, tabs };
       }
 
       case 'reopen': {

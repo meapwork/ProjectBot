@@ -261,6 +261,7 @@ async function main() {
   // Stop agent processes first: desiredState stays 'running', so the next boot
   // relaunches supervised sessions and runs (reboot-proof by design).
   const shutdown = (again = false) => {
+    api.accounts?.cancelPendingRemovals();
     void (async () => {
       try {
         await backups.stop();
@@ -275,7 +276,7 @@ async function main() {
         await api.specialists.close();
         api.screenIcon.close();
         api.desktops.close();
-        await api.browsers.close();
+        await Promise.all([api.browsers.close(), api.closePreviews()]);
         api.accounts?.stop();
         api.goalVerifier.stop();
         await api.cardLinkWriteBack.stop();

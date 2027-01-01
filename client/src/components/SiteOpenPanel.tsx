@@ -6,8 +6,8 @@ import { ConfirmDelete } from './ConfirmDelete';
 import { siteOpenApi } from './siteLinkApi';
 
 /**
- * Settings, Access, Your account, for a linked computer (docs/WEB-APP.md): whether it can be opened from the
- * owner's account on the site. Off until turned on here. Answered on this computer only.
+ * Settings, Access, Your account, for a signed-in computer (docs/WEB-APP.md): whether it can be opened from the
+ * owner's account on the site, and which browsers have opened it. Answered on this computer only.
  */
 export function SiteOpenPanel({
   host,
@@ -15,7 +15,7 @@ export function SiteOpenPanel({
   onError,
 }: {
   host: string;
-  /** The account's address. Whoever reads its mail can open this computer, and the owner is told so. */
+  /** The account's address. Whoever signs in to it can open this computer while this switch is on. */
   email: string | null;
   onError: (message: string) => void;
 }) {
@@ -35,7 +35,7 @@ export function SiteOpenPanel({
     setBusy(true);
     try {
       setStatus(await run());
-      // The connection to the site is made a moment after it is turned on.
+      // The connection to the site comes up a moment after turning it on.
       window.setTimeout(() => void load(), 1500);
     } catch (e) {
       onError((e as Error).message);
@@ -44,118 +44,97 @@ export function SiteOpenPanel({
     }
   }
   if (!status) return null;
+
+  const isOn = status.state === 'on';
+  const summary = isOn
+    ? status.connected
+      ? `Connected. Open this computer from any browser signed in to ${email ?? host}.`
+      : `Reconnecting to ${host}…`
+    : `Off. Turn on to open this computer from any browser signed in to ${email ?? host}.`;
+
   return (
     <div style={{ display: 'grid', gap: 10, marginTop: 14 }}>
-      <div className="panel-header" style={{ margin: 0 }}>
-        <h3 style={{ margin: 0, fontSize: 14 }}>Open this computer from the site</h3>
-        <span className="meta">
-          {status.state === 'on'
-            ? status.connected
-              ? 'on, connected'
-              : 'on, not connected'
-            : 'off'}
-        </span>
-      </div>
       {status.problem && (
         <div className="error-banner" role="alert">
           {status.problem}
         </div>
       )}
 
-      {status.state === 'off' && (
-        <>
-          <p className="muted" style={{ margin: 0 }}>
-            A browser that is signed in to your account at {host} then shows ProjectBot as it is
-            here: your folders, your bots and their terminals. The site passes the connection on and
-            does not read it.
-          </p>
-          <p className="muted" style={{ margin: 0 }}>
-            Signing in is all it takes. So whoever gets into {email ?? 'your mail'} can use this
-            computer as you do. Protect that mailbox with a second step of its own.
-          </p>
-          <div>
-            <button
-              type="button"
-              className="btn"
-              disabled={busy}
-              onClick={() => void act(() => siteOpenApi.turnOn())}
-            >
-              Let me open it from the site
-            </button>
-          </div>
-        </>
+      <div className="settings-card">
+        <label className="settings-row">
+          <span className="settings-row-words">
+            <b>Open from {host}</b>
+            <span className="muted">{summary}</span>
+          </span>
+          <input
+            type="checkbox"
+            role="switch"
+            aria-label={`Open from ${host}`}
+            checked={isOn}
+            disabled={busy}
+            onChange={(e) =>
+              void act(() => (e.target.checked ? siteOpenApi.turnOn() : siteOpenApi.off()))
+            }
+          />
+        </label>
+      </div>
+
+      {isOn && status.devices.length > 0 && (
+        <div style={{ display: 'grid', gap: 6 }}>
+          <span className="faint" style={{ fontSize: 12 }}>
+            Signed-in browsers
+          </span>
+          <ul
+            aria-label="Browsers that opened this computer"
+            style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 6 }}
+          >
+            {status.devices.map((device) => (
+              <li
+                key={device.id}
+                style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}
+              >
+                <span style={{ flex: '1 1 200px', minWidth: 0, overflowWrap: 'anywhere' }}>
+                  <strong>{device.label}</strong>{' '}
+                  {device.isNew && <span className="badge">new</span>}{' '}
+                  <span className="faint">
+                    first here {formatRelative(device.createdAt)}, last here{' '}
+                    {formatRelative(device.seenAt)}
+                  </span>
+                </span>
+                {device.isNew && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={busy}
+                    onClick={() => void act(() => siteOpenApi.known(device.id))}
+                  >
+                    That was me
+                  </button>
+                )}
+                <ConfirmDelete
+                  label={`Sign out ${device.label}`}
+                  text="Sign out"
+                  icon={null}
+                  small
+                  heading={`Sign out ${device.label}?`}
+                  message={`What it has open here ends, and so does its sign-in at ${host}. To come back it has to sign in again.`}
+                  confirmLabel="Sign out"
+                  onConfirm={() => act(() => siteOpenApi.signOut(device.id))}
+                />
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
 
-      {status.state === 'on' && (
-        <>
-          <p className="muted" style={{ margin: 0 }}>
-            In your account at {host}, this computer has an Open button.{' '}
-            {status.connected
-              ? 'A browser that opens it for the first time shows in your inbox here.'
-              : 'It cannot be reached right now: the connection to the site is being made again.'}
+      {isOn && status.fingerprint && (
+        <details className="faint" style={{ fontSize: 12.5 }}>
+          <summary style={{ cursor: 'pointer' }}>Connection key</summary>
+          <p style={{ margin: '6px 0 0' }}>
+            <code>{status.fingerprint}</code> A browser remembers these letters and refuses a
+            changed key.
           </p>
-          {status.fingerprint && (
-            <p style={{ margin: 0 }}>
-              Letters of this computer&apos;s key: <code>{status.fingerprint}</code>
-              <span className="faint">
-                {' '}
-                A browser remembers them, and does not connect if they change.
-              </span>
-            </p>
-          )}
-          {status.devices.length > 0 && (
-            <ul
-              aria-label="Browsers that opened this computer"
-              style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 6 }}
-            >
-              {status.devices.map((device) => (
-                <li
-                  key={device.id}
-                  style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}
-                >
-                  <span style={{ flex: '1 1 200px', minWidth: 0, overflowWrap: 'anywhere' }}>
-                    <strong>{device.label}</strong>{' '}
-                    {device.isNew && <span className="badge">new</span>}{' '}
-                    <span className="faint">
-                      first here {formatRelative(device.createdAt)}, last here{' '}
-                      {formatRelative(device.seenAt)}
-                    </span>
-                  </span>
-                  {device.isNew && (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={busy}
-                      onClick={() => void act(() => siteOpenApi.known(device.id))}
-                    >
-                      That was me
-                    </button>
-                  )}
-                  <ConfirmDelete
-                    label={`Sign out ${device.label}`}
-                    text="Sign out"
-                    icon={null}
-                    small
-                    heading={`Sign out ${device.label}?`}
-                    message={`What it has open here ends, and so does its sign-in at ${host}. To come back it has to sign in again.`}
-                    confirmLabel="Sign out"
-                    onConfirm={() => act(() => siteOpenApi.signOut(device.id))}
-                  />
-                </li>
-              ))}
-            </ul>
-          )}
-          <div>
-            <ConfirmDelete
-              label="Turn off"
-              text="Turn off"
-              heading="Turn off opening from the site?"
-              message="Every browser that has this computer open is sent away. This computer stays in your list."
-              confirmLabel="Turn off"
-              onConfirm={() => act(() => siteOpenApi.off())}
-            />
-          </div>
-        </>
+        </details>
       )}
     </div>
   );

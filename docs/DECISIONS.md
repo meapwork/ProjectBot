@@ -23,7 +23,9 @@ ProjectManager once decided against sessions messaging each other. The owner ask
 ProjectBot, so it exists here (`docs/TEAM.md`) with these guards:
 
 - Every message is stored with a status before it is typed. One whose arrival is uncertain is never
-  sent again by itself. One whose model reported a limit or an error may move to a backup model.
+  sent again by itself. One whose model reported a limit or an error may move to a backup model. One
+  that the CLI confirmed and that was cut off when the app stopped goes on once by itself after the
+  restart, whoever sent it, with the note to check what is done (PM-1934, PM-1938).
 - A message names its sender and says that an agent is not the owner and cannot approve anything.
 - The sender comes from the calling session's own grant.
 - Chains stop after 8 agent messages without the owner; 30 messages an hour per thread; 10 waiting
@@ -193,7 +195,9 @@ rights (entry 18).
   terminal", a bot's browser, lending a sign-in, taking away a browser profile.
 - What answers on this computer only stays there: the vault, the settings of access, the logins of the AI tools,
   linking, opening and renaming files, stopping a process. OpenBot's web app has those too. Giving them to a browser
-  from outside is a decision of its own, and the owner has not made it.
+  from outside is a decision of its own, and the owner has not made it. On 30 December 2026 the owner enabled account
+  pool controls (`pool`, `pool-mode`, `pool-member`, `use`) through the signed-in website session while keeping logins,
+  keys, adding and removing accounts local to this computer.
 - The code from the authenticator app for each new browser stays (entry 18). It now guards more.
 
 ## 21. Signing in at the website is enough, and webhooks come through it
@@ -217,6 +221,11 @@ on the computer also turns opening on, with a box to leave it off (PM-1761).
   starts, not a wall (`docs/TEAM.md`), and a session through the site can use a terminal.
 - Webhooks from the internet go through the site to the computer, which checks a signature itself (PM-1842). They need no
   Cloudflare setup by the owner any more.
+- On 30 December 2026 the owner asked to drop pairing codes and add computers through the account directly, as OpenBot
+  does (PB-14). Clicking Sign in in Settings, Access opens `projectbot.me/app#connect=<token>` with a 24-byte random
+  token held in `sessionStorage` across Google or email sign-in redirects. Confirming **Add computer** once on the
+  account page lets the computer finish connecting and turn on remote opening automatically, with a single switch in
+  Settings to turn it off again.
 
 ## 22. A native app that draws itself, beside the browser
 

@@ -24,4 +24,6 @@ export interface ProviderLimits {
   asOf: string;
   /** Where the numbers come from, for the tooltip. */
   source: string;
+  /** True when the provider reports remaining credits after a plan window is spent. */
+  creditsAvailable?: boolean;
 }

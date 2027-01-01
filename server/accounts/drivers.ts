@@ -3,7 +3,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { SignInMethod } from '../../shared/accounts.js';
+import { isSharedPlan, type SignInMethod } from '../../shared/accounts.js';
 import { agyLoginInUse, parseAgyCredential } from '../agents/antigravityNative.js';
 import { grokHome, parseGrokAuth } from '../agents/grokAccounts.js';
 import { AGY_HOME_ENV, agyInHome, agyTokenFile } from './antigravityHome.js';
@@ -11,6 +11,8 @@ import { AGY_HOME_ENV, agyInHome, agyTokenFile } from './antigravityHome.js';
 export interface LoginReading {
   signedIn: boolean;
   email?: string;
+  /** Muse can report an account label without an email. Used only to compare logins. */
+  museLabel?: string;
   /** Organisation or workspace, so one person's two subscriptions count as two logins. */
   org?: string;
   /** In words, such as "Max 5x". */
@@ -20,12 +22,12 @@ export interface LoginReading {
 }
 
 const PERSONAL = 'Personal';
-const SHARED_PLAN = /team|business|enterprise|edu/i;
 /** `max_5x` is "Max 5x". */
-const planWords = (value: unknown) => {
+export const planWords = (value: unknown) => {
   const words = text(value)?.replaceAll('_', ' ');
   return words && words[0]!.toUpperCase() + words.slice(1);
 };
+export const codexDefaultHome = () => process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 /** Everyone has an organisation at Claude; without a team it is named after the address. */
 const claudeTeam = (name: unknown, email: unknown) =>
   text(name) && (name === `${String(email)}'s Organization` ? PERSONAL : text(name));
@@ -77,26 +79,59 @@ function object(json: string): Record<string, unknown> | null {
   }
 }
 
-/** Email, workspace and plan from the id token of a Codex home. No other token is looked at. */
-function codexIdentity(home: string): Omit<LoginReading, 'signedIn'> {
+/** Email, workspace and plan from the id and access tokens of a Codex home. */
+export function codexIdentity(home: string): Omit<LoginReading, 'signedIn'> {
   try {
     const auth = object(readFileSync(path.join(home, 'auth.json'), 'utf8'));
-    const tokens = auth?.tokens as { id_token?: unknown; account_id?: unknown } | undefined;
-    const payload = text(tokens?.id_token)?.split('.')[1];
-    const claims = payload ? object(Buffer.from(payload, 'base64url').toString('utf8')) : null;
-    const openai = claims?.['https://api.openai.com/auth'] as
-      { chatgpt_account_id?: unknown; chatgpt_plan_type?: unknown } | undefined;
-    const org = text(tokens?.account_id) ?? text(openai?.chatgpt_account_id);
-    const type = text(openai?.chatgpt_plan_type);
+    const tokens = auth?.tokens as
+      { id_token?: unknown; access_token?: unknown; account_id?: unknown } | undefined;
+    let email: string | undefined;
+    let org = text(tokens?.account_id);
+    let type: string | undefined;
+    for (const key of ['id_token', 'access_token'] as const) {
+      const payload = text(tokens?.[key])?.split('.')[1];
+      const claims = payload ? object(Buffer.from(payload, 'base64url').toString('utf8')) : null;
+      if (!claims) continue;
+      const profile = claims['https://api.openai.com/profile'] as { email?: unknown } | undefined;
+      const openai = claims['https://api.openai.com/auth'] as
+        { chatgpt_account_id?: unknown; chatgpt_plan_type?: unknown } | undefined;
+      email ??= text(claims.email) ?? text(profile?.email);
+      org ??= text(openai?.chatgpt_account_id);
+      type ??= text(openai?.chatgpt_plan_type) ?? text(claims.plan_type);
+    }
+    type ??= text(auth?.plan);
     return {
-      email: text(claims?.email),
+      email,
       org,
-      // Its name is not in the login. One person's two workspaces are told apart by this.
-      team: org && type && SHARED_PLAN.test(type) ? `Workspace ${org.slice(0, 4)}` : undefined,
+      // Offline fallback when the account service cannot supply the workspace name.
+      team: org && type && isSharedPlan(type) ? `Workspace ${org.slice(0, 4)}` : undefined,
       plan: planWords(type),
     };
   } catch {
     return {};
+  }
+}
+
+/** Access token and workspace id needed to look up a Codex workspace name. */
+export function codexWorkspaceCreds(home: string): { token: string; org: string } | null {
+  try {
+    const auth = object(readFileSync(path.join(home, 'auth.json'), 'utf8'));
+    const tokens = auth?.tokens as
+      { id_token?: unknown; access_token?: unknown; account_id?: unknown } | undefined;
+    const token = text(tokens?.access_token);
+    if (!token) return null;
+    let org = text(tokens?.account_id);
+    for (const key of ['id_token', 'access_token'] as const) {
+      if (org) break;
+      const payload = text(tokens?.[key])?.split('.')[1];
+      const claims = payload ? object(Buffer.from(payload, 'base64url').toString('utf8')) : null;
+      const openai = claims?.['https://api.openai.com/auth'] as
+        { chatgpt_account_id?: unknown } | undefined;
+      org ??= text(openai?.chatgpt_account_id);
+    }
+    return org ? { token, org } : null;
+  } catch {
+    return null;
   }
 }
 
@@ -159,8 +194,7 @@ export const DRIVERS: AccountDriver[] = [
     read({ code }, home) {
       if (code !== 0 && code !== 1) return null;
       if (code === 1) return { signedIn: false };
-      const own = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
-      return { signedIn: true, ...codexIdentity(home ?? own) };
+      return { signedIn: true, ...codexIdentity(home ?? codexDefaultHome()) };
     },
   },
   {
@@ -182,16 +216,26 @@ export const DRIVERS: AccountDriver[] = [
     status: null,
     logout: null,
     pasteCode: true,
-    noPool:
-      'Google can suspend an account when an app switches between logins by itself, so Antigravity logins do not take turns.',
-    prepareHome: (home) => void mkdirSync(path.dirname(agyTokenFile(home)), { mode: 0o700 }),
+    prepareHome: (home) =>
+      void mkdirSync(path.dirname(agyTokenFile(home)), { recursive: true, mode: 0o700 }),
     read: () => null,
     async look(home) {
       try {
         const raw = home ? readFileSync(agyTokenFile(home), 'utf8') : await agyLoginInUse();
-        return raw
-          ? { signedIn: true, email: text(parseAgyCredential(raw).id_token_email) }
-          : NOBODY;
+        if (!raw) return NOBODY;
+        const cred = parseAgyCredential(raw);
+        let email = text(cred.id_token_email);
+        if (!email && cred.id_token) {
+          try {
+            const claims = JSON.parse(
+              Buffer.from(cred.id_token.split('.')[1] ?? '', 'base64url').toString('utf8'),
+            ) as { email?: unknown };
+            email = text(claims.email);
+          } catch {
+            // Malformed id_token payload; leave email undefined.
+          }
+        }
+        return { signedIn: true, email };
       } catch {
         return NOBODY;
       }
@@ -240,6 +284,109 @@ export const DRIVERS: AccountDriver[] = [
     pasteCode: false,
     read: ({ code, stdout }) =>
       code === 0 ? { signedIn: /opencode go/i.test(stdout), plan: 'Go' } : null,
+  },
+  {
+    id: 'muse',
+    name: 'Muse',
+    command: 'muse',
+    // Muse stores credentials under the config home and its MSP profile under the data home.
+    env: (home) => ({
+      HOME: home,
+      XDG_CONFIG_HOME: path.join(home, '.config'),
+      XDG_DATA_HOME: path.join(home, '.local', 'share'),
+      XDG_CACHE_HOME: path.join(home, '.cache'),
+      XDG_STATE_HOME: path.join(home, '.local', 'state'),
+      ...(process.platform === 'win32' ? { USERPROFILE: home } : {}),
+    }),
+    overrides: ['META_API_KEY', 'MUSE_API_KEY'],
+    args: (_home, args) => args,
+    signIn: { code: ['login'] },
+    status: ['usage', '--json'],
+    logout: ['logout'],
+    pasteCode: false,
+    deviceCode: /\b[A-Z0-9]{4}-[A-Z0-9]{4,6}(?=\s)/,
+    read({ code, stdout }) {
+      const data = object(stdout);
+      if (code === 0 && data) {
+        const allowance = data.allowance as { tier?: unknown } | null | undefined;
+        if (allowance && typeof allowance === 'object')
+          return { signedIn: true, plan: text(allowance.tier) };
+        if (typeof data.reason === 'string' && /not logged in|sign in/i.test(data.reason))
+          return NOBODY;
+      }
+      if (code !== 0 && (code === 1 || /not logged in|run `muse login`|auth/i.test(stdout)))
+        return NOBODY;
+      return null;
+    },
+  },
+  {
+    id: 'copilot',
+    name: 'GitHub Copilot',
+    command: 'copilot',
+    env: (home) => ({ COPILOT_HOME: home, COPILOT_AUTO_UPDATE: 'false' }),
+    overrides: ['COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'],
+    args: (_home, args) => args,
+    signIn: { browser: ['login'], code: ['login', '--device-code'] },
+    status: null,
+    logout: null,
+    pasteCode: false,
+    deviceCode: /\b[A-Z0-9]{4}-[A-Z0-9]{4,6}(?=\s)/,
+    noPool:
+      'GitHub Copilot stores its login in the system keychain, so accounts do not rotate automatically.',
+    read: () => null,
+    // ProjectBot does not read the system keychain, so avoid marking the default login signed out.
+    look: (home) => ({ signedIn: !home }),
+  },
+  {
+    id: 'cline',
+    name: 'Cline',
+    command: 'cline',
+    env: () => ({ CLINE_SESSION_BACKEND_MODE: 'local', CLINE_NO_AUTO_UPDATE: '1' }),
+    overrides: ['CLINE_API_KEY'],
+    args: (_home, args) => args,
+    signIn: {},
+    status: null,
+    logout: null,
+    pasteCode: false,
+    noPool:
+      'Cline shares one login folder on this computer, so accounts do not rotate automatically.',
+    read: () => null,
+    look: (home) => ({ signedIn: !home }),
+  },
+  {
+    id: 'devin',
+    name: 'Devin',
+    command: 'devin',
+    env: () => ({}),
+    overrides: [],
+    args: (_home, args) => args,
+    signIn: {},
+    status: null,
+    logout: ['auth', 'logout'],
+    pasteCode: false,
+    noPool: 'Devin stores one login in credentials.toml, so accounts do not rotate automatically.',
+    read: () => null,
+    look: (home) => ({ signedIn: !home }),
+  },
+  {
+    id: 'mistral',
+    name: 'Mistral Vibe',
+    command: 'vibe-acp',
+    env: () => ({
+      VIBE_ENABLE_TELEMETRY: 'false',
+      VIBE_CLI_OIDC_FLOW: 'device',
+      ...(process.platform === 'darwin' ? { VIBE_TOKEN_STORE: 'file' } : {}),
+    }),
+    overrides: ['MISTRAL_API_KEY'],
+    args: (_home, args) => args,
+    signIn: {},
+    status: null,
+    logout: null,
+    pasteCode: false,
+    noPool:
+      'Mistral Vibe stores its API key in the system keychain, so accounts do not rotate automatically.',
+    read: () => null,
+    look: (home) => ({ signedIn: !home }),
   },
 ];
 

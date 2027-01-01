@@ -1,3 +1,4 @@
+import { useProjectChoices } from '../lib/projectAdditions';
 import { usePageTitle } from '../components/usePageTitle';
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
@@ -72,7 +73,7 @@ export function BoardPage() {
   const projectFilter = Number(params.get('project')) || null;
   const cardParam = Number(params.get('card')) || null;
   const [cards, setCards] = useState<CardWithProject[] | null>(null);
-  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const projects = useProjectChoices();
   const [error, setError] = useState<string | null>(null);
   const [explicitCard, setExplicitCard] = useState<CardWithProject | null>(null);
   const [dragId, setDragId] = useState<number | null>(null);
@@ -102,10 +103,6 @@ export function BoardPage() {
         },
         (e: Error) => active && setError(e.message),
       );
-    api.listProjects().then(
-      (p) => active && setProjects(p),
-      () => undefined,
-    );
     // Commits and agents move cards too; keep the board current without a reload. Not while the
     // tab is hidden, and one read at a time (an unchanged list revalidates as a bodiless 304).
     const stop = serialPoll(load, 10_000, { pauseWhenHidden: true });

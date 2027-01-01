@@ -163,6 +163,7 @@ export function SkillsPanel({
 
 export function SkillDialog({
   projectId,
+  projectIds,
   agents,
   skill,
   from,
@@ -171,6 +172,8 @@ export function SkillDialog({
   onSaved,
 }: {
   projectId: number;
+  /** When adding across multiple projects from Marketplace (All projects). */
+  projectIds?: number[];
   agents: TeamAgent[];
   skill: Skill | null;
   /** What a new one starts with, for the owner to change. */
@@ -180,6 +183,7 @@ export function SkillDialog({
   onClose: () => void;
   onSaved: () => Promise<unknown>;
 }) {
+  const targets = !skill && projectIds && projectIds.length > 1 ? projectIds : null;
   const [draft, setDraft] = useState<SkillInput>(
     skill
       ? { name: skill.name, when: skill.when, steps: skill.steps, usedBy: skill.usedBy }
@@ -198,7 +202,13 @@ export function SkillDialog({
     setBusy(true);
     setError('');
     try {
-      await teamApi.saveSkill(projectId, skill?.id ?? null, draft);
+      if (targets) {
+        const shared: SkillInput = { ...draft, usedBy: 'all' };
+        for (const pid of targets)
+          await teamApi.saveSkill(pid, null, shared).catch((err: Error) => {
+            if (!err.message.includes('already')) throw err;
+          });
+      } else await teamApi.saveSkill(projectId, skill?.id ?? null, draft);
       await onSaved();
       dialog.current?.close();
     } catch (e) {
@@ -259,7 +269,15 @@ export function SkillDialog({
               onChange={(e) => set({ steps: e.target.value })}
             />
           </div>
-          <WhoMayUse agents={agents} usedBy={draft.usedBy} onChange={(usedBy) => set({ usedBy })} />
+          {targets ? (
+            <p className="muted">Added for all bots across {targets.length} projects.</p>
+          ) : (
+            <WhoMayUse
+              agents={agents}
+              usedBy={draft.usedBy}
+              onChange={(usedBy) => set({ usedBy })}
+            />
+          )}
           {error && (
             <div className="error-banner" role="alert">
               {error}

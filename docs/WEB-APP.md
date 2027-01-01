@@ -21,20 +21,55 @@ since 28 December, so a real sign-in and link went through. Opening that compute
 
 ## What it is for
 
-| You do                                                 | What happens                                                                         |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------------ |
-| Settings, Access, **Your account**, Sign in            | A tab opens at the site, with a code of this computer after the `#`, for 10 minutes  |
-| Sign in there                                          | With Google, or with an eight-digit code sent to your address. There is no password. |
-| Say yes on the site                                    | It shows the computer's name. Without the tab, type the code at `projectbot.me/link` |
-| Say yes on the computer                                | It shows the address that signed in. The same yes lets it be opened, unless unticked |
-| Look at the list                                       | Each computer with its name, system, version, and whether it is on                   |
-| Settings, Access, **Open this computer from the site** | On or off, on the computer only. The yes above turns it on                           |
-| Press **Open** in the list                             | A page at the computer's own address shows it. A new browser shows in its inbox      |
-| Keep or send the address while a computer is open      | It names the page of the app you are on, and goes there again                        |
-| Settings, Access, Your account, in an opened computer  | **Your computers** goes back to the list. **Sign this browser out** forgets it       |
+| You do                                                | What happens                                                                         |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Settings, Access, **Your account**, Sign in           | A tab opens at `projectbot.me/app` with a one-time connect link after the `#`        |
+| Sign in there                                         | With Google, or with an eight-digit code sent to your address. There is no password. |
+| Click **Add computer** on the account page            | The computer finishes signing in automatically and turns on remote opening           |
+| Look at the list                                      | Each computer with its name, system, version, and whether it is on                   |
+| Settings, Access, **Open from projectbot.me** switch  | On or off, on the computer only. Turns on automatically when you add a computer      |
+| Press **Open** in the list                            | The computer opens at `projectbot.me/app` (framed from its own isolated address)     |
+| Reload the tab while a computer is open               | Stays at `projectbot.me/app` and returns to the page of the app you were on          |
+| Settings, Access, Your account, in an opened computer | **Your computers** goes back to the list. **Sign this browser out** forgets it       |
 
-A computer leaves the account from either side: **Unlink** in its Settings, or **Remove** on the site. The other side
+A computer leaves the account from either side: **Sign out** in its Settings, or **Remove** on the site. The other side
 learns of it within two minutes.
+
+## When opening takes too long
+
+The [opening page](screenshots/site-retry-phone.png) shows which step it is waiting for. Each step gets
+15 seconds, including the account lookup, opening link, connection, identity check, access check and
+browser setup. If a link fails, choose the computer again to get a new link. **Try again** starts a new
+connection to the same computer. It checks the identity again. A changed key still blocks opening.
+If the opening script never starts, the account page itself offers a way back after 15 seconds.
+
+If the browser asks the public site for an app page, the site marks the missed page GET. The
+opening screen stays in place while the browser tries that page once more, including the selected
+chat. If it still cannot load, [choose Try again or Go to your account](screenshots/site-page-retry-phone.png).
+The site never serves the computer's app or data in that reply.
+
+An unexpected close before the app opens gets one automatic retry after three seconds. Refusals have their
+own instructions. An open chat stays in place while the connection comes back. A missed reply to a
+keepalive also triggers reconnection. Requests already sent are never replayed by the opening page.
+The opening time limits stop once the app frame opens. Downloading the app can take longer.
+The opening screen stays until the app has drawn its first usable page, so the connection dot
+never shows before the rest of the page (owner #698). The dot sits right at the end of the app's
+wordmark, centred on its height and six pixels past its right edge, measured again on resize and
+navigation, and hidden while the app's search replaces the wordmark (owner #697).
+
+The computer also checks its connection to the site every 20 seconds, whatever last tried to bring it
+up. A dial that has not opened within 15 seconds is taken down and made again, and a dial that throws
+is retried instead of left behind, so a stalled start heals itself in well under a minute. Turning
+"Open from projectbot.me" off and on is never needed for this (PB-113).
+
+PM-1967 passed on the local site at 320, 375 and 390 pixels in Edge with a test computer and a sample text
+box. Withholding the first reply showed the recovery page. Retrying, typing and dropping the connection
+kept the same document, text and address. At 390 pixels a second run used the production chat with
+simulated bot events. The activity sheet opened and the composer kept text typed before and during
+the outage. A reload returned to the requested chat.
+WebKit at 375 pixels used simulated site responses to check a missing script, a silent socket, retry
+and return to the account. See `server/site/openPage.test.ts` for the other failure cases.
+The live site and a physical phone still need a check after deployment.
 
 ## What the site keeps
 
@@ -89,11 +124,12 @@ Keep these. Each has a test in `server/siteAccount.test.ts`.
   mailbox may belong to somebody else by now: those sign in with a code.
 - **`ALLOWED`** (a secret: addresses with commas between) limits who may sign in. An address outside it gets the same
   answer as any other and no mail. Unset, everybody may.
-- **A link code** has eight letters without look-alikes, works for 10 minutes, and ten wrong ones an hour stop an
-  account from guessing. A code one account said yes to is no code for another.
-- **The computer has the last word.** Typing a code on the site attaches nothing. The computer shows the address that
-  typed it and asks. Somebody who reads a code over a shoulder and types it into their own account gets a question on
-  the computer with a stranger's address in it.
+- **A connect token** is 24 random bytes (192 bits) carried behind `#connect=` so no server logs see it, and saved in
+  `sessionStorage` so it survives Google or email sign-in redirects. It works for 10 minutes, and ten wrong lookups an
+  hour stop an account from guessing. A token one account confirmed is not valid for another.
+- **One confirmation on the account page.** Opening a connect link attaches nothing by itself. The signed-in account
+  page shows the computer's name and platform and asks to **Add computer**, blocking drive-by link requests. Once
+  confirmed, the computer finishes connecting automatically with no pairing codes to copy or type.
 - **One name.** The account answers at `projectbot.me` only, never at `www`, because its cookie belongs to that name.
 - **The page** runs its own script file and asks its own site, and nothing else (its own content policy). It puts
   every name on the page as text.
@@ -108,10 +144,11 @@ For opening a computer (tests in `server/site/open.test.ts`):
   way out and the socket, and nothing else. It never answers the account's addresses, and the account never answers
   there. Its cookie (`__Host-pbo`, `HttpOnly`, `SameSite=Strict`) belongs to that one name and ends with the sign-in
   it came from, or when the browser signs itself out there (`/__pb/leave`).
-- **An address of the app** that a browser loads there (`/board`, a project) is sent to the opening page with that
-  address behind the `#`. Nothing of the app is served for it, and `/api/` is never sent on. The page takes only an
-  address of the same place that is neither `/api/` nor its own files, so a link can name a page to look at and
-  nothing else.
+- **An address of the app** that a browser loads directly on a computer's address (`/board`, a project) is sent to
+  `/__pb/open` with that address behind the `#`, and a top-level visit to `/__pb/open` goes back to
+  `projectbot.me/app`, which opens that computer in a frame and keeps the address bar at `projectbot.me/app`. Nothing
+  of the app is served for it, and `/api/` is never sent on. The page takes only an address of the same place that is
+  neither `/api/` nor its own files, so a link can name a page to look at and nothing else.
 - **The socket** of a browser needs that cookie and the address's own `Origin`. The socket of a computer needs what
   the computer proves itself with and no `Origin`. A second connection of the same computer replaces the first.
 - **Who it is.** The room tells the computer which sign-in a browser belongs to (its ID, no address), when it joins.
@@ -234,6 +271,10 @@ Owner Pages under "Learned from others".
 5. **A place of its own per computer** (`<16 letters>.projectbot.me`). The page there holds the connection, shows the
    app in a frame, and a service worker hands every request of the app to that page. The app's client uses no
    WebSocket of its own, so it runs unchanged.
+   The opening page waits for a controller even when a worker is already active. On a reload it can
+   ask the worker to claim the page. Only a GET for an app frame that reaches the site receives
+   the script-free `data-pb-missed` page. That mark lets the browser replace the frame once on the
+   same connection. API requests, sign-in steps and writes never get this treatment (PM-1972).
 6. **The address follows the app.** The page looks a few times a second where the app in the frame is, and keeps
    that behind the `#` of its own address and in its title. A reload, a bookmark or a link from the Home Screen of
    a phone goes there again. When the sign-in has ended meanwhile, the place is kept in that tab over the way round

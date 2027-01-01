@@ -2,7 +2,8 @@
 //!
 //! The first part of the Bots page in the browser. It reads and writes what the browser does
 //! (`/api/team`, a thread's messages), so a message sent here shows there and the other way round.
-//! Not here yet: making and changing bots, channels, files, a bot's questions.
+//! Making and changing a bot is in `bot_form.rs`, a bot's questions in `asks.rs`, what it asks
+//! before a press in `presses.rs`. Not here yet: channels and files.
 
 use crate::api::{Delivery, Thread};
 use crate::{Desk, Screen, look};
@@ -34,7 +35,7 @@ fn first_thread(threads: &[Thread]) -> Option<i64> {
 
 impl Desk {
     /// The bot whose thread is open, with that thread.
-    fn talking_to(&self) -> Option<(&crate::api::Bot, &Thread)> {
+    pub(crate) fn talking_to(&self) -> Option<(&crate::api::Bot, &Thread)> {
         let open = self.thread?;
         self.teams
             .iter()
@@ -196,10 +197,11 @@ impl Desk {
         let hover = theme.list_hover;
         let danger = theme.danger;
         let accent = theme.primary;
+        let warning = theme.warning;
         let radius = theme.radius;
 
-        let no_bots = self.teams.iter().all(|team| team.agents.is_empty());
-        if no_bots {
+        // Without a project there is nowhere to put a bot.
+        if self.teams.is_empty() {
             return v_flex()
                 .flex_1()
                 .h_full()
@@ -210,13 +212,13 @@ impl Desk {
                 .child(
                     div()
                         .text_color(muted)
-                        .child("No bot yet. Make one in the browser."),
+                        .child("A bot works on a project. Add a project first."),
                 )
                 .child(
-                    Button::new("make-bot")
+                    Button::new("to-projects")
                         .primary()
-                        .label("Make a bot")
-                        .on_click(cx.listener(|this, _, _, cx| this.in_browser("/bots", cx))),
+                        .label("Projects")
+                        .on_click(cx.listener(|this, _, _, cx| this.go(Screen::Projects, cx))),
                 )
                 .into_any_element();
         }
@@ -232,67 +234,92 @@ impl Desk {
             .border_r_1()
             .border_color(border)
             .overflow_y_scroll()
-            .children(
-                self.teams
-                    .iter()
-                    .filter(|team| !team.agents.is_empty())
-                    .map(|team| {
-                        v_flex()
+            .children(self.teams.iter().map(|team| {
+                let project = team.project_id;
+                v_flex()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .pl_3()
+                            .pt_2()
                             .gap_1()
                             .child(
                                 div()
-                                    .px_3()
-                                    .pt_3()
-                                    .pb_1()
+                                    .flex_1()
+                                    .min_w_0()
                                     .text_xs()
                                     .text_color(muted)
                                     .truncate()
                                     .child(team.project_name.clone()),
                             )
-                            .children(team.agents.iter().map(|bot| {
-                                let chosen = bot.threads.iter().any(|t| Some(t.id) == self.thread);
-                                let unread: i64 = bot.threads.iter().map(|t| t.unread).sum();
-                                let working = bot.threads.iter().any(|t| t.state == "working");
-                                let first = first_thread(&bot.threads);
-                                h_flex()
-                                    .id(("bot", bot.id as usize))
-                                    .h(px(40.))
-                                    .px_3()
-                                    .gap_2()
-                                    .rounded(px(look::RADIUS_NAV))
-                                    .text_sm()
-                                    .cursor_pointer()
-                                    .when(chosen, |row| row.bg(active))
-                                    .hover(|row| row.bg(hover))
-                                    .child(Icon::new(Lucide::Bot).small().text_color(muted))
-                                    .child(
-                                        div().flex_1().min_w_0().truncate().child(bot.name.clone()),
-                                    )
-                                    .when(working, |row| {
-                                        row.child(
-                                            div().text_xs().text_color(accent).child("Working"),
-                                        )
-                                    })
-                                    .when(unread > 0, |row| {
-                                        row.child(
-                                            div()
-                                                .px_2()
-                                                .rounded_full()
-                                                .bg(accent)
-                                                .text_xs()
-                                                .text_color(cx.theme().primary_foreground)
-                                                .child(unread.to_string()),
-                                        )
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(thread) = first {
-                                            this.open_thread(thread, cx);
-                                        }
-                                    }))
+                            .child(
+                                Button::new(("new-bot", project as usize))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(Lucide::Plus))
+                                    .tooltip("New bot")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.new_bot(project, window, cx)
+                                    })),
+                            ),
+                    )
+                    .children(team.agents.iter().map(|bot| {
+                        let chosen = bot.threads.iter().any(|t| Some(t.id) == self.thread);
+                        let unread: i64 = bot.threads.iter().map(|t| t.unread).sum();
+                        let working = bot.threads.iter().any(|t| t.state == "working");
+                        // Its work stands still until the owner answers.
+                        let asks = bot.threads.iter().any(|t| t.state == "needs-you");
+                        let first = first_thread(&bot.threads);
+                        h_flex()
+                            .id(("bot", bot.id as usize))
+                            .h(px(40.))
+                            .px_3()
+                            .gap_2()
+                            .rounded(px(look::RADIUS_NAV))
+                            .text_sm()
+                            .cursor_pointer()
+                            .when(chosen, |row| row.bg(active))
+                            .hover(|row| row.bg(hover))
+                            .child(Icon::new(Lucide::Bot).small().text_color(muted))
+                            .child(div().flex_1().min_w_0().truncate().child(bot.name.clone()))
+                            .when(asks, |row| {
+                                row.child(div().text_xs().text_color(warning).child("Needs you"))
+                            })
+                            .when(working && !asks, |row| {
+                                row.child(div().text_xs().text_color(accent).child("Working"))
+                            })
+                            .when(unread > 0, |row| {
+                                row.child(
+                                    div()
+                                        .px_2()
+                                        .rounded_full()
+                                        .bg(accent)
+                                        .text_xs()
+                                        .text_color(cx.theme().primary_foreground)
+                                        .child(unread.to_string()),
+                                )
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.bot_form = None;
+                                cx.notify();
+                                if let Some(thread) = first {
+                                    this.open_thread(thread, cx);
+                                }
                             }))
-                    }),
-            );
+                    }))
+            }));
 
+        if let Some(form) = &self.bot_form {
+            return h_flex()
+                .flex_1()
+                .h_full()
+                .items_start()
+                .child(list)
+                .child(self.bot_form_page(form, cx))
+                .into_any_element();
+        }
+
+        let no_bots = self.teams.iter().all(|team| team.agents.is_empty());
         let Some((bot, thread)) = self.talking_to() else {
             return h_flex()
                 .flex_1()
@@ -306,7 +333,11 @@ impl Desk {
                         .items_center()
                         .justify_center()
                         .text_color(muted)
-                        .child("Choose a bot to talk to."),
+                        .child(if no_bots {
+                            "No bot yet. Press + beside a project to make one."
+                        } else {
+                            "Choose a bot to talk to."
+                        }),
                 )
                 .into_any_element();
         };
@@ -428,6 +459,9 @@ impl Desk {
                 }))
         });
 
+        // The browser's order: its page, Screen Use, then what else it asks.
+        let mut asks = self.press_cards(thread_id, &bot_name, cx);
+        asks.extend(self.ask_cards(thread_id, &bot_name, cx));
         let chat = v_flex()
             .flex_1()
             .min_w_0()
@@ -447,12 +481,24 @@ impl Desk {
                     .child(tabs)
                     .child(div().flex_1())
                     .child(
+                        Button::new("edit-bot")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(Lucide::Pencil))
+                            .tooltip(format!("Edit {bot_name}"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.edit_bot(bot_id, window, cx)
+                            })),
+                    )
+                    .child(
                         Button::new("bots-in-browser")
                             .ghost()
                             .small()
                             .icon(Icon::new(Lucide::ExternalLink))
                             .tooltip("Open in browser")
-                            .on_click(cx.listener(|this, _, _, cx| this.in_browser("/bots", cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.in_browser(&format!("/bots?chat={thread_id}"), cx)
+                            })),
                     ),
             )
             .child(
@@ -471,7 +517,8 @@ impl Desk {
                                 .child(format!("Nothing here yet. Write to {bot_name} below.")),
                         )
                     })
-                    .children(messages),
+                    .children(messages)
+                    .children(asks),
             )
             .children(self.problem.clone().map(|why| {
                 div()
@@ -558,6 +605,9 @@ mod tests {
             archived,
             state: "idle".into(),
             unread: 0,
+            asks: Vec::new(),
+            browser: None,
+            desktop: None,
         }
     }
 

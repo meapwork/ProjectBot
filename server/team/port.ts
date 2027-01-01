@@ -4,6 +4,7 @@ import type { AccountService } from '../accounts/service.js';
 import type { Db } from '../db.js';
 import { recentAutomaticInput } from '../agents/inputGate.js';
 import { getProvider } from '../agents/providers.js';
+import { effectiveLevel, getPermissions } from '../agents/permissions.js';
 import { readSessionTranscript } from '../agents/sessionTranscript.js';
 import { STRUCTURED_PROVIDERS } from '../agents/structured/proc.js';
 import { AgentError, type AgentSupervisor } from '../agents/supervisor.js';
@@ -47,6 +48,7 @@ export function supervisorPort(
       tools?.mark(projectId, bot),
       variables?.mark(providerId),
       accounts?.mark(accountId),
+      effectiveLevel(getPermissions(db), providerId),
     ]
       .filter(Boolean)
       .join(' ');
@@ -98,6 +100,7 @@ export function supervisorPort(
     },
 
     work: (id) => supervisor.sessionWork(id),
+    refreshPermissions: (id, work) => supervisor.refreshSessionPermissions(id, work),
     keys: (id, bot) => {
       const providerId = supervisor.getSession(id)?.providerId;
       const now = providerId
@@ -137,9 +140,12 @@ export function supervisorPort(
     },
 
     loginRefused: (accountId) => accounts?.refused(accountId),
+    leaving: (accountId) => accounts?.leaving(accountId) ?? false,
     structured: (id) => supervisor.isStructured(id),
     channel: (id) => supervisor.lastChannel(id),
     setStructured: (id, structured) => supervisor.setStructured(id, structured),
+    loopingTools: async (projectId, bot) => tools?.looping(projectId, bot) ?? [],
+    restartWithoutTools: (id, names) => supervisor.restartWithoutTools(id, names),
     targetOf: (id) => supervisor.sessionTarget(id),
     intoBot: (id, target, work, bot) =>
       supervisor.intoBot(
@@ -165,7 +171,8 @@ export function supervisorPort(
 
     usage: (providerId, accountId) => accounts?.usage.get(providerId, accountId) ?? null,
     plans: () => accounts?.plans() ?? [],
-    logins: (providerId) => accounts?.inTurn(providerId) ?? [null],
+    logins: (providerId, turn) => accounts?.inTurn(providerId, turn) ?? [null],
+    prepareModels: (targets) => accounts?.prepareModels(targets),
 
     recentInput: (id) => recentAutomaticInput(id),
   };

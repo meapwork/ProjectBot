@@ -38,7 +38,7 @@ export function ScreenUseButton({
   if (!here || !now?.available || !chosen || bot?.rules?.work === 'read') return null;
   const on = now.on && now.bot === chosen.id && chosen.apps;
 
-  const failed = (why: string) => (onError ? onError(why) : void navigate('/settings'));
+  const failed = (why: string) => (onError ? onError(why) : void navigate('/settings?tab=agents'));
   const start = async () => {
     setBusy(true);
     try {

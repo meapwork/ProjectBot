@@ -771,4 +771,39 @@ describe('a bot that uses it', () => {
     servers.remove(1);
     expect(db.prepare('SELECT COUNT(*) AS n FROM tool_sign_ins').get()).toEqual({ n: 0 });
   });
+
+  it('saves one OAuth sign-in across additional projects when alsoProjects is given', async () => {
+    db.prepare(
+      `INSERT INTO projects (id, name, path, created_at) VALUES (2, 'Shop', ?, '2026-01-01T00:00:00Z')`,
+    ).run(path.join(dir, 'shop'));
+    expect((await signIn({ alsoProjects: [2] })).state).toBe('done');
+    expect(servers.list(1)).toMatchObject([{ name: 'mugs', signIn: 'ok', usedBy: 'all' }]);
+    expect(servers.list(2)).toMatchObject([{ name: 'mugs', signIn: 'ok', usedBy: 'all' }]);
+  });
+
+  it('reconciles project scope for an existing OAuth app without re-signing in', async () => {
+    db.prepare(
+      `INSERT INTO projects (id, name, path, created_at) VALUES (2, 'Shop', ?, '2026-01-01T00:00:00Z')`,
+    ).run(path.join(dir, 'shop'));
+    expect((await signIn()).state).toBe('done');
+    expect(servers.list(1)).toHaveLength(1);
+    expect(servers.list(2)).toHaveLength(0);
+
+    const expanded = await app.request('/projects/1/tool-servers/1/projects', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projects: [1, 2] }),
+    });
+    expect(expanded.status).toBe(200);
+    expect(servers.list(2)).toMatchObject([{ name: 'mugs', signIn: 'ok', usedBy: 'all' }]);
+
+    const narrowed = await app.request('/projects/1/tool-servers/1/projects', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projects: [2] }),
+    });
+    expect(narrowed.status).toBe(200);
+    expect(servers.list(1)).toHaveLength(0);
+    expect(servers.list(2)).toMatchObject([{ name: 'mugs', signIn: 'ok' }]);
+  });
 });

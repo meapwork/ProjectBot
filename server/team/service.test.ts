@@ -10,6 +10,8 @@ import {
   type TeamAgentInput,
 } from '../../shared/team.js';
 import { parseMessage } from '../../shared/teamMessage.js';
+import type { ProjectLink } from '../../shared/teamLinks.js';
+import { AccountService } from '../accounts/service.js';
 import { openDb } from '../db.js';
 import { insertProject } from '../store.js';
 import { migrateTeam } from './schema.js';
@@ -543,6 +545,326 @@ describe('messages between agents', () => {
   });
 });
 
+describe('two-way links between projects', () => {
+  async function pair() {
+    const w = world();
+    const other = insertProject(w.db, 'Studio.v2', 'C:/studio');
+    const a = w.add('Atlas');
+    const b = w.team.createAgent(other, who('Atlas', { instructions: 'A private role' }));
+    const main = b.threads[0]!.id;
+    const from = await w.up(a.main);
+    const link = { agentId: a.id, projectId: other, otherAgentId: b.id };
+    const save = (links: ProjectLink[] = [link]) =>
+      w.team.setRules(w.projectId, w.team.rules(w.projectId), {
+        revision: w.team.links.choices(w.projectId).revision,
+        links,
+      });
+    const send = (text = 'A question') =>
+      w.team.sendAsAgent(from, ask(`/bot/${b.id}`, text)).sent[0]!.messageId;
+    return { w, a, b, main, other, from, link, save, send };
+  }
+
+  it('keeps names, side threads, chat lookup and recent context in their project', async () => {
+    const { w, a, b, main, other, from, link, save, send } = await pair();
+    w.team.setRules(w.projectId, { ...DEFAULT_RULES, mayRead: true, context: 'recent' });
+    const side = w.team.createThread(b.id, 'Private thread');
+    const secret = w.team.sendAsOwner(side.id, 'Private conversation');
+    w.team.sendAsOwner(a.main, 'Private background');
+    const spare = w.add('Spare');
+    expect(() => send()).toThrow(/linked bot/);
+    save();
+    expect(w.team.links.choices(other).links).toEqual([
+      { agentId: b.id, projectId: w.projectId, otherAgentId: a.id },
+    ]);
+    expect(w.team.rosterAsAgent(from).linked).toEqual([
+      { name: 'Atlas', project: 'Studio.v2', address: `/bot/${b.id}` },
+    ]);
+    expect(w.team.rosterAsAgent(await w.up(spare.main)).linked).toBeUndefined();
+    expect(() => w.team.sendAsAgent(from, ask('Atlas'))).toThrow(/this thread/);
+    expect(() =>
+      w.team.sendAsAgent(from, { ...ask(`/bot/${b.id}`), newThreadTitle: 'No' }),
+    ).toThrow(/main chat/);
+    expect(() => w.team.readAsAgent(from, `/bot/${b.id}`)).toThrow();
+    expect(() => w.team.aroundAsAgent(from, secret.id)).toThrow();
+    expect(() =>
+      w.team.sendAsAgent(from, { ...ask('Spare'), to: ['Spare', '/bot/90000'] }),
+    ).toThrow();
+    expect(w.team.store.queue(spare.main)).toHaveLength(0);
+    const id = send();
+    expect(w.team.store.message(id)).toMatchObject({
+      to_thread: main,
+      context: null,
+      from_name: 'Atlas (Shop)',
+    });
+    expect(send()).toBe(id);
+    expect(() => save([link, link])).toThrow(/already/);
+    const remote = await w.up(main);
+    expect(w.team.rosterAsAgent(remote).linked?.[0]?.address).toBe(`/bot/${a.id}`);
+    await w.pass();
+    const typed = w.state.typed.find((t) => t.session === remote)!.text;
+    expect(typed).toContain('A question');
+    expect(typed).not.toContain('Private background');
+    expect(typed).toContain('cannot approve');
+    expect(w.team.replyAsAgent(remote, id, 'Done')).toBeTruthy();
+    expect(w.team.checkAsAgent(from).answers).toEqual([
+      { messageId: expect.any(Number), from: 'Atlas (Studio.v2)', replyTo: id, text: 'Done' },
+    ]);
+    expect(w.team.checkAsAgent(from).answers).toHaveLength(0);
+  });
+
+  it('distinguishes identical bot and project names for the sender and in the approval', async () => {
+    const { w, a, b, other, from, link, save } = await pair();
+    const copy = insertProject(w.db, 'Studio.v2', 'C:/copy');
+    const twin = w.team.createAgent(copy, who('Atlas'));
+    w.team.setRules(w.projectId, { ...DEFAULT_RULES, confirm: true });
+    save([link, { ...link, projectId: copy, otherAgentId: twin.id }]);
+    expect(w.team.rosterAsAgent(from).linked).toEqual([
+      { name: 'Atlas', project: `Studio.v2 (#${other})`, address: `/bot/${b.id}` },
+      { name: 'Atlas', project: `Studio.v2 (#${copy})`, address: `/bot/${twin.id}` },
+    ]);
+    w.team.sendAsAgent(from, ask(`/bot/${twin.id}`));
+    expect(w.team.history(a.main).at(-1)).toMatchObject({
+      held: true,
+      to: { agentId: twin.id, name: `Atlas (Studio.v2 #${copy})` },
+    });
+  });
+
+  it('rejects a link edit based on earlier project rules without changing either setting', async () => {
+    const { w, link } = await pair();
+    const form = w.team.links.choices(w.projectId);
+    const before = w.team.rules(w.projectId);
+    w.team.setRules(w.projectId, { ...before, confirm: true });
+    expect(() =>
+      w.team.setRules(w.projectId, before, {
+        revision: form.revision,
+        links: [link],
+      }),
+    ).toThrow(/Reopen/);
+    expect(w.team.rules(w.projectId).confirm).toBe(true);
+    expect(w.team.links.choices(w.projectId).links).toEqual([]);
+  });
+
+  it('keeps the hop count and returns answers through two links without granting a third', async () => {
+    const { w, a, b, other, main, from, save, send } = await pair();
+    save();
+    const third = insertProject(w.db, 'Kitchen', 'C:/kitchen');
+    const c = w.team.createAgent(third, who('Iris', { rules: { ...DEFAULT_RULES, maxHops: 2 } }));
+    const last = c.threads[0]!.id;
+    const middle = await w.up(main);
+    const end = await w.up(last);
+    const form = w.team.links.choices(other);
+    w.team.setRules(other, w.team.rules(other), {
+      revision: form.revision,
+      links: [...form.links, { agentId: b.id, projectId: third, otherAgentId: c.id }],
+    });
+    expect(() => w.team.sendAsAgent(from, ask(`/bot/${c.id}`))).toThrow(/linked bot/);
+    const owner = w.team.sendAsOwner(a.main, 'Get a quote');
+    await w.pass();
+    const first = send();
+    await w.answers(from, 'Asking the studio.');
+    const second = w.team.sendAsAgent(middle, ask(`/bot/${c.id}`, 'How much?')).sent[0]!.messageId;
+    await w.answers(middle, 'Checking with the kitchen.');
+    expect(w.team.store.message(second)).toMatchObject({ origin_id: first, hops: 2 });
+    expect(() => w.team.sendAsAgent(end, ask(`/bot/${b.id}`))).toThrow(/2 times/);
+    await w.answers(end, 'Ten.');
+    expect(parseMessage(w.lastTyped().text)).toMatchObject({
+      kind: 'result',
+      replyTo: second,
+      from: 'Iris (Kitchen)',
+    });
+    await w.answers(middle, 'A quote for ten.');
+    expect(parseMessage(w.lastTyped().text)).toMatchObject({
+      kind: 'result',
+      replyTo: first,
+      from: 'Atlas (Studio.v2)',
+    });
+    await w.answers(from, 'The estimate is ten.');
+    expect(w.status(owner.id)).toBe('completed');
+    expect(w.team.store.awaited(main)).toHaveLength(0);
+    expect(w.team.store.awaited(a.main)).toHaveLength(0);
+  });
+
+  it('returns an automatic reply to the asking thread and preserves its origin', async () => {
+    const { w, a, from, main, save, send } = await pair();
+    save();
+    const owner = w.team.sendAsOwner(a.main, 'Ask a question');
+    await w.pass();
+    const id = send();
+    await w.answers(from, 'I asked.');
+    expect(w.status(owner.id)).toBe('waiting');
+    await w.answers(w.sessionOf(main), 'The answer');
+    const result = w.team.store.history(a.main).at(-1)!;
+    expect(result).toMatchObject({
+      kind: 'result',
+      reply_to: id,
+      origin_id: owner.id,
+      body: 'The answer',
+      project_link: w.team.store.message(id)!.project_link,
+    });
+    expect(parseMessage(w.lastTyped().text)).toMatchObject({
+      kind: 'result',
+      replyTo: id,
+      from: 'Atlas (Studio.v2)',
+    });
+    await w.answers(from, 'That settles it.');
+    expect(w.status(owner.id)).toBe('completed');
+  });
+
+  it('requires either end’s confirmation and cancels queued, held and retried messages on removal', async () => {
+    const { w, a, other, main, save, send } = await pair();
+    const remote = await w.up(main);
+    save();
+    const queued = send();
+    w.team.setRules(other, { ...DEFAULT_RULES, confirm: true });
+    const held = send('Second');
+    const reverse = w.team.sendAsAgent(remote, { ...ask(`/bot/${a.id}`), expectsReply: false })
+      .sent[0]!.messageId;
+    expect(w.team.store.message(held)?.held).toBe(1);
+    expect(w.team.store.message(reverse)?.held).toBe(1);
+    expect(() => w.team.aroundAsAgent(remote, queued)).toThrow();
+    w.team.release(reverse, true);
+    save([]);
+    save();
+    w.restart();
+    for (const id of [held, queued, reverse]) {
+      expect(w.status(id)).toBe('cancelled');
+      expect(() => w.team.release(id, true)).toThrow();
+      expect(() => w.team.retry(id)).toThrow(/removed/);
+    }
+    await w.pass();
+    expect(w.state.typed).toHaveLength(0);
+    expect(w.team.store.awaited(a.main)).toHaveLength(0);
+    expect((await w.team.findAsAgent(remote, 'question')).found).toHaveLength(0);
+  });
+
+  it('leaves received work alone but a replacement link cannot return its answer', async () => {
+    const { w, a, main, from, save, send } = await pair();
+    const remote = await w.up(main);
+    w.team.setRules(w.projectId, { ...DEFAULT_RULES, mayRead: true, context: 'recent' });
+    const teammate = w.add('Scout');
+    const local = await w.up(teammate.main);
+    save();
+    const id = send();
+    await w.pass();
+    await w.pass(1000);
+    expect(w.status(id)).toBe('running');
+    save([]);
+    save();
+    expect(() => w.team.replyAsAgent(remote, id, 'Too late')).toThrow();
+    await w.answers(remote, 'Also too late');
+    expect(w.team.checkAsAgent(from).answers).toHaveLength(0);
+    expect(w.team.store.message(id)).toMatchObject({
+      status: 'completed',
+      answer: 'Also too late',
+    });
+    expect(w.team.readAsAgent(local, 'Atlas').text).not.toContain('Also too late');
+    const sent = w.team.sendAsAgent(from, ask('Scout')).sent[0]!;
+    expect(w.team.store.message(sent.messageId)?.context).not.toContain('Also too late');
+    expect(w.team.history(a.main).find((m) => m.id === id)?.answer).toBeNull();
+  });
+
+  it('names the destination project on approvals and separates recent local context in a mixed send', async () => {
+    const { w, a, b, other, from, save } = await pair();
+    const local = w.add('Scout');
+    w.team.setRules(w.projectId, { ...DEFAULT_RULES, context: 'recent' });
+    w.team.setRules(other, { ...DEFAULT_RULES, confirm: true });
+    save();
+    w.team.sendAsOwner(a.main, 'Details for my team');
+    const request = w.team.sendAsAgent(from, {
+      to: ['Scout', `/bot/${b.id}`],
+      text: 'Review a short note',
+      expectsReply: true,
+    });
+    const outgoing = w.team.history(a.main).filter((m) => m.from.kind === 'agent');
+    expect(outgoing[0]).toMatchObject({ to: { agentId: local.id, name: 'Scout' }, held: false });
+    expect(outgoing[0]?.context).toContain('Details for my team');
+    expect(outgoing[1]).toMatchObject({
+      to: { agentId: b.id, name: 'Atlas (Studio.v2)' },
+      held: true,
+      context: null,
+    });
+    w.team.release(request.sent[1]!.messageId, true);
+    expect(w.team.history(a.main).at(-1)?.held).toBe(false);
+  });
+
+  it('does not send a private continuation after a linked bot already replied', async () => {
+    const { w, a, main, from, save, send } = await pair();
+    const remote = await w.up(main);
+    const local = await w.up(w.add('Scout', { rules: { ...DEFAULT_RULES, mayRead: true } }).main);
+    save();
+    const id = send();
+    await w.pass();
+    w.team.replyAsAgent(remote, id, 'The public answer');
+    expect(w.team.checkAsAgent(from).answers[0]?.text).toBe('The public answer');
+    await w.answers(remote, 'Separate work in the studio');
+    const result = w.team.history(a.main).find((m) => m.kind === 'result');
+    expect(result?.body).toBe('The public answer');
+    expect(w.team.readAsAgent(local, 'Atlas').text).toContain('The public answer');
+    expect(w.team.readAsAgent(local, 'Atlas').text).not.toContain('Separate work in the studio');
+    expect(w.team.checkAsAgent(from).answers).toHaveLength(0);
+  });
+
+  it('cancels an unread result and a message pending a slow session launch', async () => {
+    const { w, from, main, save, send } = await pair();
+    save();
+    const create = w.port.create;
+    let release!: () => void;
+    const wait = new Promise<void>((done) => {
+      release = done;
+    });
+    w.port.create = async (input) => {
+      await wait;
+      return create(input);
+    };
+    const id = send();
+    await w.pass();
+    save([]);
+    release();
+    await w.pass();
+    expect(w.status(id)).toBe('cancelled');
+    expect(w.state.typed).toHaveLength(0);
+    save();
+    const again = send();
+    await w.pass();
+    const response = w.team.replyAsAgent(w.sessionOf(main), again, 'Before unlinking');
+    save([]);
+    expect(w.status(response.messageId)).toBe('cancelled');
+    expect(w.team.checkAsAgent(from).answers).toHaveLength(0);
+  });
+
+  it('includes future bots only at an all-bots end, and cleans up bots and reused project numbers', async () => {
+    const { w, a, b, other, main, link, from, save } = await pair();
+    save([{ ...link, otherAgentId: null }]);
+    const fresh = w.team.createAgent(other, who('New'));
+    const spare = w.add('Spare');
+    expect(w.team.rosterAsAgent(from).linked).toHaveLength(2);
+    expect(w.team.rosterAsAgent(await w.up(spare.main)).linked).toBeUndefined();
+    const address = `/bot/${fresh.id}`;
+    const send = () => w.team.sendAsAgent(from, ask(address)).sent[0]!.messageId;
+    const first = send();
+    const row = w.team.store.message(first)!;
+    save([
+      { ...link, otherAgentId: null },
+      { ...link, agentId: spare.id },
+    ]);
+    expect(w.team.store.message(first)?.project_link).toBe(row.project_link);
+    expect(w.status(first)).toBe('queued');
+    w.team.deleteAgent(b.id);
+    expect(w.team.store.thread(main)).toBeNull();
+    expect(w.team.links.choices(other).links).toHaveLength(1);
+    expect(() => w.team.sendAsAgent(from, ask(`/bot/${b.id}`))).toThrow();
+    save([{ ...link, agentId: null, otherAgentId: null }]);
+    const next = send();
+    w.team.deleteAgent(a.id);
+    expect(w.status(next)).toBe('cancelled');
+    const stale = w.team.links.choices(w.projectId);
+    w.db.prepare('DELETE FROM projects WHERE id = ?').run(other);
+    expect(insertProject(w.db, 'Studio.v2', 'C:/new')).toBe(other);
+    expect(w.team.links.choices(w.projectId).links).toHaveLength(0);
+    expect(() => w.team.setRules(w.projectId, DEFAULT_RULES, stale)).toThrow(/Reopen/);
+  });
+});
+
 describe('limits between agents', () => {
   it('stops a chain that goes on without the owner', async () => {
     const w = world();
@@ -905,7 +1227,100 @@ describe('agents and threads', () => {
     expect(w.team.sharedBrowsers(w.projectId)[0]!.usedBy).toEqual([]);
     w.team.deleteAgent(forge.id);
     await new Promise((r) => setTimeout(r, 10));
-    expect(done).toEqual([`close ${forge.main}`, `remove bot-${forge.id}`]);
+    expect(done).toEqual([
+      `close ${atlas.main}`,
+      `close ${forge.main}`,
+      `remove bot-${forge.id}`,
+      `remove temporary-${forge.id}`,
+    ]);
+  });
+
+  it('removes temporary browsers with the project and keeps copied bots out of shared sign-ins', () => {
+    const w = world();
+    const other = insertProject(w.db, 'Other', 'C:/other');
+    const a = w.add('Atlas');
+    const b = w.add('Forge');
+    const shop = w.team.addBrowserProfile(w.projectId, 'Shop').id!;
+    w.team.changeBrowser(a.main, w.team.browserChoice(a.main), 'temporary');
+    w.team.changeBrowser(b.main, w.team.browserChoice(b.main), shop);
+    w.team.copyAgent(a.id, [other]);
+    w.team.copyAgent(b.id, [other]);
+    const copies = w.team.team(other);
+    expect(copies.map((bot) => bot.browserOverride)).toEqual(['temporary', 'own']);
+    expect(copies.every((bot) => bot.rules === null)).toBe(true);
+    const removed: string[] = [];
+    w.team.browsers = {
+      state: () => null,
+      dropAsk: () => undefined,
+      closeThread: async () => undefined,
+      remove: async (home) => void removed.push(home),
+    };
+    w.team.forgetProject(w.projectId, [a.id, b.id], [shop]);
+    expect(removed).toContain(`temporary-${a.id}`);
+    expect(removed).toContain(`profile-${shop}`);
+    expect(removed).not.toContain(`temporary-${copies[0]!.id}`);
+  });
+
+  it('offers only sign-in shortcuts allowed by the browser rules', () => {
+    const w = world();
+    const a = w.add('Atlas');
+    const pages = () => w.team.browserChoice(a.main).signInPages;
+    expect(pages().map(({ name }) => name)).toEqual(['Google', 'GitHub', 'Microsoft']);
+    w.team.setRules(w.projectId, { ...DEFAULT_RULES, browser: 'listed', sites: ['github.com'] });
+    expect(pages()).toEqual([{ name: 'GitHub', url: 'https://github.com/login' }]);
+    w.team.setRules(w.projectId, { ...DEFAULT_RULES, browser: 'off' });
+    expect(pages()).toEqual([]);
+  });
+
+  it('switches only the browser and keeps following new project permissions across edits and restarts', async () => {
+    const w = world();
+    const a = w.add('Atlas');
+    const b = w.add('Forge');
+    const shop = w.team.addBrowserProfile(w.projectId, 'Shop').id!;
+    const before = w.team.browserChoice(a.main);
+    expect(before).toMatchObject({ current: 'project', source: 'project' });
+    const changed = w.team.changeBrowser(a.main, before, shop);
+    expect(changed).toMatchObject({ current: shop, name: 'Shop', source: 'override' });
+    expect(() => w.team.changeBrowser(a.main, before, 'own')).toThrow('changed');
+    await expect(w.team.removeBrowserProfile(w.projectId, shop)).rejects.toThrow('Atlas');
+    w.team.setRules(w.projectId, { ...DEFAULT_RULES, work: 'read', signIns: 'own' });
+    w.team.updateAgent(a.id, who('Atlas', { title: 'New title' }));
+    w.restart();
+    expect(w.team.browserThread(a.main).home).toBe(`profile-${shop}`);
+    expect(w.team.browserThread(b.main).home).toBe(`bot-${b.id}`);
+    expect(w.team.browserRules(a.main)).toMatchObject({ work: 'read', signIns: shop });
+    expect(w.team.view(w.team.store.agent(a.id)!)).toMatchObject({
+      rules: null,
+      browserOverride: shop,
+    });
+    const choice = w.team.browserChoice(a.main);
+    expect(w.team.changeBrowser(a.main, choice, null)).toMatchObject({
+      current: 'own',
+      source: 'project',
+    });
+    expect(w.team.browserThread(a.main).home).toBe(`bot-${a.id}`);
+    await w.team.removeBrowserProfile(w.projectId, shop);
+    expect(() => w.team.changeBrowser(a.main, w.team.browserChoice(a.main), shop)).toThrow('gone');
+    expect(w.team.browserThread(a.main).home).toBe(`bot-${a.id}`);
+  });
+
+  it('keeps custom rules and refuses a profile switch from any settings while a bot works', async () => {
+    const w = world();
+    const a = w.add('Atlas', { rules: { ...DEFAULT_RULES, work: 'read' } });
+    const b = w.add('Forge');
+    const chosen = w.team.changeBrowser(a.main, w.team.browserChoice(a.main), 'own');
+    expect(w.team.browserRules(a.main)).toMatchObject({ work: 'read', signIns: 'own' });
+    expect(() => w.team.changeBrowser(a.main, chosen, null)).toThrow('own rules');
+    w.team.sendAsOwner(a.main, 'Continue');
+    w.team.sendAsOwner(b.main, 'Look');
+    await w.pass();
+    expect(() => w.team.changeBrowser(a.main, chosen, 'project')).toThrow('stop');
+    expect(() => w.team.setRules(w.projectId, { ...DEFAULT_RULES, signIns: 'own' })).toThrow(
+      'stop',
+    );
+    expect(() => w.team.updateAgent(a.id, who('Atlas'))).toThrow('stop');
+    expect(w.team.browserThread(a.main).home).toBe(`bot-${a.id}`);
+    expect(w.team.browserThread(b.main).home).toBe(`project-${w.projectId}`);
   });
 
   it('gives chosen bots one browser together, which stays while one of them has it', async () => {
@@ -1153,7 +1568,7 @@ describe('main and backup models', () => {
     });
   });
 
-  it('keeps a running chat on its current login when login order changes, while a new chat takes the new first login', async () => {
+  it('leaves an active turn alone while a new chat takes the new first login', async () => {
     const w = world();
     w.state.logins.set('claude', [null, 7]);
     const atlas = w.add('Atlas', { targets: [on('claude')] });
@@ -1181,6 +1596,319 @@ describe('main and backup models', () => {
       providerId: 'claude',
       accountId: 7,
     });
+  });
+
+  function pooled() {
+    const w = world();
+    w.state.now = Date.now();
+    const accounts = new AccountService(w.db, 'unused', { uses: () => w.team.loginUses() });
+    accounts.poolChanged = (provider) => w.team.poolChanged(provider);
+    accounts.usageChanged = (provider, id) => w.team.usageChanged(provider, id);
+    w.port.logins = (providerId, turn) => accounts.inTurn(providerId, turn);
+    w.port.usage = (providerId, id) => accounts.usage.get(providerId, id);
+    w.restart();
+    w.db.exec(`INSERT INTO cli_accounts (id, provider_id, label, status, created_at, plan)
+      VALUES (7, 'codex', 'Second', 'ready', '', 'Plus')`);
+    accounts.setPool('codex', true);
+    const report = (id: number | null, usedPercent: number, hours: number, plan?: string) =>
+      accounts.usage.report(id, {
+        providerId: 'codex',
+        asOf: new Date().toISOString(),
+        accountPlan: plan,
+        source: 'test',
+        windows: [
+          {
+            label: '5-hour',
+            usedPercent,
+            windowMinutes: 300,
+            resetsAt: new Date(Date.now() + hours * 3_600_000).toISOString(),
+          },
+        ],
+      });
+    const login = (thread: number) =>
+      w.team.threadView(w.team.store.thread(thread)!).target?.accountId;
+    return { w, accounts, report, login };
+  }
+
+  it('rechecks Fill first on the next message and sends it once on the new login', async () => {
+    const { w, report, login } = pooled();
+    report(null, 5, 1);
+    report(7, 5, 3);
+    const atlas = w.add('Atlas', { targets: [on('codex')] });
+    w.team.sendAsOwner(atlas.main, 'First');
+    await w.pass();
+    const session = w.sessionOf(atlas.main);
+    expect(login(atlas.main)).toBeNull();
+    report(null, 85, 1);
+    await w.answers(session, 'Done');
+    expect(w.sessionOf(atlas.main)).toBe(session);
+    w.team.sendAsOwner(atlas.main, 'Second');
+    await settle(w);
+    expect(login(atlas.main)).toBe(7);
+    expect(w.sessionOf(atlas.main)).not.toBe(session);
+    expect(w.state.typed).toHaveLength(2);
+    expect(w.lastTyped().text).toContain('Second');
+  });
+
+  it('uses a backup when the pool is empty and never opens an excluded login by default', async () => {
+    const { w, accounts, login } = pooled();
+    accounts.setPoolMember('codex', null, false);
+    accounts.setPoolMember('codex', 7, false);
+    const atlas = w.add('Atlas', { targets: [on('codex')] });
+    const other = w.add('Other', { targets: [on('codex'), on('claude')] });
+    const named = w.add('Named', { targets: [{ ...on('codex'), accountId: 7 }] });
+    await expect(w.team.openSession(atlas.main)).rejects.toThrow('No account in the pool');
+    const waiting = w.team.sendAsOwner(atlas.main, 'Wait');
+    w.team.sendAsOwner(other.main, 'Use backup');
+    w.team.sendAsOwner(named.main, 'Pinned');
+    await w.pass();
+    expect(w.status(waiting.id)).toBe('queued');
+    expect(w.sessionOf(atlas.main)).toBeNull();
+    expect(w.team.threadView(w.team.store.thread(other.main)!).target?.providerId).toBe('claude');
+    expect(login(named.main)).toBe(7);
+    w.team.models.hold(on('codex'), 'usage_limit', null);
+    accounts.setPoolMember('codex', null, true);
+    await w.pass();
+    expect(w.sessionOf(atlas.main)).toBeNull();
+    accounts.setPoolMember('codex', 7, true);
+    await w.pass();
+    expect(login(atlas.main)).toBe(7);
+    expect(w.team.models.held(on('codex'))).toBeTruthy();
+  });
+
+  it('does not mark a pooled bot on backup while another pool login is available', async () => {
+    const { w, report, login } = pooled();
+    report(null, 100, 1);
+    report(7, 10, 3);
+    const atlas = w.add('Atlas', { targets: [on('codex')] });
+    w.team.sendAsOwner(atlas.main, 'Run');
+    await w.pass();
+    expect(login(atlas.main)).toBe(7);
+    const view = w.team.threadView(w.team.store.thread(atlas.main)!);
+    expect(view.onBackup).toBeNull();
+  });
+
+  it('pools Antigravity logins and picks one with remaining allowance', async () => {
+    const { w, accounts, login } = pooled();
+    w.db.exec(`INSERT INTO cli_accounts (id, provider_id, label, status, created_at)
+      VALUES (18, 'antigravity', 'Alt', 'ready', '')`);
+    accounts.setPool('antigravity', true);
+    const reportAgy = (id: number | null, usedPercent: number) =>
+      accounts.usage.report(id, {
+        providerId: 'antigravity',
+        asOf: new Date().toISOString(),
+        source: 'test',
+        windows: [
+          {
+            label: 'Weekly',
+            usedPercent,
+            windowMinutes: 10_080,
+            resetsAt: new Date(Date.now() + 24 * 3_600_000).toISOString(),
+          },
+        ],
+      });
+    reportAgy(null, 100);
+    reportAgy(18, 25);
+    const forge = w.add('Forge', { targets: [on('antigravity')] });
+    w.team.sendAsOwner(forge.main, 'Run');
+    await w.pass();
+    expect(login(forge.main)).toBe(18);
+  });
+
+  it('Spread counts the other bots, keeps an equal share and moves only between turns', async () => {
+    const { w, accounts, report, login } = pooled();
+    accounts.setPoolMode('codex', 'spread');
+    report(null, 45, 1);
+    report(7, 45, 3);
+    const atlas = w.add('Atlas', { targets: [on('codex')] });
+    w.team.sendAsOwner(atlas.main, 'First');
+    await w.pass();
+    const session = w.sessionOf(atlas.main);
+    await w.answers(session, 'One');
+    expect(login(atlas.main)).toBeNull();
+    expect(accounts.pick('codex')).toBe(7);
+    report(7, 35, 3);
+    w.team.sendAsOwner(atlas.main, 'Second');
+    await settle(w);
+    expect(w.sessionOf(atlas.main)).toBe(session);
+    await w.answers(session, 'Two');
+    report(7, 34, 3);
+    w.team.sendAsOwner(atlas.main, 'Third');
+    await settle(w);
+    expect(login(atlas.main)).toBe(7);
+    expect(w.state.typed).toHaveLength(3);
+  });
+
+  it('counts a login while a concurrent bot session is still starting', async () => {
+    const { w, accounts, login } = pooled();
+    accounts.setPoolMode('codex', 'spread');
+    const starting: (number | null)[] = [];
+    const create = w.port.create;
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    w.port.create = async (input) => {
+      starting.push(input.target.accountId);
+      await slow;
+      return create(input);
+    };
+    const bots = ['First', 'Second'].map((name) => w.add(name, { targets: [on('codex')] }));
+    for (const bot of bots) w.team.sendAsOwner(bot.main, 'Start');
+    await w.pass();
+    release();
+    await settle(w);
+    expect(starting).toEqual([null, 7]);
+    expect(new Set(bots.map((bot) => login(bot.main)))).toEqual(new Set([null, 7]));
+    expect(w.team.loginUses()).toHaveLength(2);
+  });
+
+  it('wakes queued messages immediately when one of nine pooled logins reports quota', async () => {
+    const { w, report, login } = pooled();
+    const extra = [8, 9, 10, 11, 12, 13, 14];
+    for (const id of extra) {
+      w.db.exec(`INSERT INTO cli_accounts (id, provider_id, label, status, created_at, plan)
+        VALUES (${id}, 'codex', 'Login ${id}', 'ready', '', 'Plus')`);
+    }
+    const all: (number | null)[] = [null, 7, ...extra];
+    for (const id of all) report(id, 100, 4);
+    const atlas = w.add('Atlas', {
+      targets: [{ ...on('codex'), model: 'gpt-6.3-astra' }],
+    });
+    const first = w.team.sendAsOwner(atlas.main, 'Build feedback flow');
+    w.team.sendAsOwner(atlas.main, 'do commit atomically');
+    w.team.sendAsOwner(atlas.main, 'continue');
+    w.team.sendAsOwner(atlas.main, 'continue');
+    await w.pass();
+    await w.pass();
+    expect(w.status(first.id)).toBe('queued');
+    expect(w.team.reasonFor(w.team.store.message(first.id)!)).toBe(
+      'Its model and all backups are held',
+    );
+    // One login reports 70% left: queued work must start immediately without waiting for the old reset.
+    report(14, 30, 4);
+    await settle(w);
+    expect(w.status(first.id)).not.toBe('queued');
+    expect(login(atlas.main)).toBe(14);
+  });
+
+  it('starts on a pooled login whose quota and model list are unknown when others are full', async () => {
+    const { w, accounts, report, login } = pooled();
+    w.db.exec(`INSERT INTO cli_accounts (id, provider_id, label, status, created_at, plan)
+      VALUES (8, 'codex', 'Unknown', 'ready', '', 'Plus')`);
+    // Populate fresh model lists for null and 7 only; leave 8 unread and without a usage reading.
+    w.db.prepare(`INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)`).run(
+      'tool_models:codex',
+      JSON.stringify({
+        models: [
+          {
+            id: 'gpt-6.3-astra',
+            label: 'GPT-6.3-Astra',
+            description: null,
+            efforts: [],
+            isDefault: true,
+          },
+        ],
+        asOf: new Date().toISOString(),
+        error: null,
+      }),
+    );
+    w.db.prepare(`INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)`).run(
+      'tool_models:codex#7',
+      JSON.stringify({
+        models: [
+          {
+            id: 'gpt-6.3-astra',
+            label: 'GPT-6.3-Astra',
+            description: null,
+            efforts: [],
+            isDefault: true,
+          },
+        ],
+        asOf: new Date().toISOString(),
+        error: null,
+      }),
+    );
+    report(null, 100, 4);
+    report(7, 100, 4);
+    const atlas = w.add('Atlas', {
+      targets: [{ ...on('codex'), model: 'gpt-6.3-astra' }],
+    });
+    const sent = w.team.sendAsOwner(atlas.main, 'Run now');
+    await settle(w);
+    expect(w.status(sent.id)).not.toBe('queued');
+    expect(login(atlas.main)).toBe(8);
+    expect(accounts.usage.get('codex', 8)).toBeNull();
+  });
+
+  it('wakes queued messages immediately when bot models or shared defaults change', async () => {
+    const w = world();
+    const at = (hours: number) => new Date(w.state.now + hours * 3_600_000).toISOString();
+    w.state.usage.set('codex', { ...limits(100, at(4)), providerId: 'codex' });
+    const forge = w.add('Forge', { targets: [on('codex')] });
+    const first = w.team.sendAsOwner(forge.main, 'Continue work');
+    w.team.sendAsOwner(forge.main, 'continue');
+    await w.pass();
+    await w.pass();
+    expect(w.status(first.id)).toBe('queued');
+    // Updating the bot's model list (e.g. adding a backup or switching to an available provider) wakes it immediately.
+    w.team.updateAgent(forge.id, {
+      name: 'Forge',
+      targets: [on('codex'), on('antigravity')],
+      switchAtPercent: null,
+      title: '',
+      instructions: '',
+      rules: null,
+    });
+    await settle(w);
+    expect(w.status(first.id)).not.toBe('queued');
+    expect(w.state.sessions.get(w.sessionOf(forge.main))!.providerId).toBe('antigravity');
+
+    // Changing shared defaults via modelsChanged also wakes queued threads immediately.
+    w.state.usage.set('antigravity', { ...limits(100, at(4)), providerId: 'antigravity' });
+    await w.answers(w.sessionOf(forge.main), 'Done first');
+    await w.pass();
+    await w.pass();
+    const head = w.team.store.queue(forge.main)[0]!;
+    expect(head.body).toBe('continue');
+    w.db
+      .prepare('UPDATE team_agents SET targets_json = ? WHERE id = ?')
+      .run(JSON.stringify([on('claude')]), forge.id);
+    w.team.modelsChanged();
+    await settle(w);
+    expect(w.status(head.id)).not.toBe('queued');
+    expect(w.state.sessions.get(w.sessionOf(forge.main))!.providerId).toBe('claude');
+  });
+
+  it('releases a Spread reservation when a session fails to launch', async () => {
+    const { w, accounts } = pooled();
+    accounts.setPoolMode('codex', 'spread');
+    const atlas = w.add('Atlas', { targets: [on('codex')] });
+    w.port.create = async () => {
+      throw Object.assign(new Error('busy'), { status: 409 });
+    };
+    w.team.sendAsOwner(atlas.main, 'First');
+    await w.pass();
+    expect(w.team.loginUses()).toEqual([]);
+    expect(accounts.pick('codex')).toBeNull();
+  });
+
+  it('prefers a paid Codex login, keeps explicit pins and uses Free when the paid login is held', async () => {
+    const { w, report, login } = pooled();
+    report(null, 0, 1, 'Free');
+    report(7, 75, 3);
+    const atlas = w.add('Atlas', { targets: [on('codex')] });
+    const pinned = w.add('Pinned', { targets: [{ ...on('codex'), accountId: OWN_LOGIN }] });
+    w.team.sendAsOwner(atlas.main, 'First');
+    w.team.sendAsOwner(pinned.main, 'Stay here');
+    await w.pass();
+    expect(login(atlas.main)).toBe(7);
+    expect(login(pinned.main)).toBeNull();
+    w.team.models.hold({ ...on('codex'), accountId: 7 }, 'usage_limit', null);
+    const next = w.team.createThread(atlas.id, 'Side').id;
+    w.team.sendAsOwner(next, 'Next');
+    await w.pass();
+    expect(login(next)).toBeNull();
   });
 
   it('runs one thread on a model of its own, with the bot’s models behind it', async () => {
@@ -1368,6 +2096,8 @@ describe('context', () => {
     };
     expect(w.team.compactAt('claude')).toEqual({ at: null, usual: null });
     expect(w.team.compactAt('codex')).toEqual({ at: null, usual: 80 });
+    expect(w.team.compactAt('opencode')).toEqual({ at: null, usual: 80 });
+    expect(w.team.compactAt('antigravity')).toEqual({ at: null, usual: 80 });
     await say(95_000);
     expect(compactions()).toBe(0);
     expect(w.team.setCompactAt('claude', 50)).toEqual({ at: 50, usual: null });
@@ -1392,6 +2122,35 @@ describe('context', () => {
     }
     expect(w.state.typed.filter((t) => t.text === '/compact')).toHaveLength(2);
     expect(w.state.typed.some((t) => t.text.includes('Two'))).toBe(true);
+  });
+
+  it('auto-compacts OpenCode at 80% right after an answer', async () => {
+    const w = world();
+    const atlas = w.add('Atlas', { targets: [on('opencode')] });
+    w.team.sendAsOwner(atlas.main, 'One');
+    await w.pass();
+    const s = w.sessionOf(atlas.main);
+    w.state.fill.set(s, { used: 84_000, window: 100_000 });
+    await w.answers(s, 'ok');
+    expect(w.lastTyped().text).toBe('/compact');
+  });
+
+  it('rotates Antigravity to a fresh session with a handoff at 80% instead of sending /compact', async () => {
+    const w = world();
+    const forge = w.add('Forge', { targets: [on('antigravity')] });
+    w.team.sendAsOwner(forge.main, 'The code word is osprey');
+    await w.pass();
+    const first = w.sessionOf(forge.main);
+    w.state.fill.set(first, { used: 84_000, window: 100_000 });
+    await w.answers(first, 'Remembered osprey.');
+    expect(w.state.typed.some((t) => t.text === '/compact')).toBe(false);
+    expect(w.team.store.thread(forge.main)!.session_id).toBeNull();
+    expect(w.team.store.thread(forge.main)!.handoff).toContain('osprey');
+    w.team.sendAsOwner(forge.main, 'What is the code word?');
+    await w.pass();
+    const second = w.sessionOf(forge.main);
+    expect(second).not.toBe(first);
+    expect(w.lastTyped().text).toContain('osprey');
   });
 
   it('starts fresh with an extract of the conversation, and not while it works', async () => {

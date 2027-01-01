@@ -2,6 +2,8 @@
 
 import type { Context, Env, Hono } from 'hono';
 import { z } from 'zod';
+import { VALID_EFFORT, VALID_MODEL_ID } from '../agents/providers.js';
+import { installedTools } from '../team/newBots.js';
 import {
   SPECIALIST_INSTRUCTIONS_MAX,
   SPECIALIST_MAX_TARGETS,
@@ -27,13 +29,14 @@ const target = z
   .object({
     providerId: z.enum(SPECIALIST_PROVIDERS, { message: 'Unknown CLI' }),
     // The patterns providers.ts accepts; anything else it would drop without saying.
-    model: optional(/^[A-Za-z0-9][A-Za-z0-9._:/[\],=-]{0,159}$/, 'Invalid model ID'),
-    reasoningEffort: optional(/^[a-z0-9_-]{1,32}$/, 'Invalid effort'),
+    model: optional(VALID_MODEL_ID, 'Invalid model ID'),
+    reasoningEffort: optional(VALID_EFFORT, 'Invalid effort'),
     accountId: optional(/^[A-Za-z0-9][A-Za-z0-9._@:-]{0,159}$/, 'Invalid account'),
   })
   .strict();
 
 const fields = {
+  inheritModels: z.boolean().optional(),
   projectId: z.number().int().positive().nullable(),
   name: z
     .string()
@@ -107,7 +110,12 @@ export function registerSpecialistRoutes<E extends Env>(
   );
   app.post(
     '/specialists',
-    handle(async (c) => service.view(service.create(await body(c, createBody))), 201),
+    handle(async (c) => {
+      const input = await body(c, createBody);
+      return service.view(
+        service.create(input, input.inheritModels ? await installedTools() : undefined),
+      );
+    }, 201),
   );
   app.get(
     '/specialists/runs',
@@ -126,9 +134,14 @@ export function registerSpecialistRoutes<E extends Env>(
   );
   app.patch(
     '/specialists/:id',
-    handle(async (c) =>
-      service.view(service.update(param(c.req.param('id')), await body(c, updateBody))),
-    ),
+    handle(async (c) => {
+      const input = await body(c, updateBody);
+      const id = param(c.req.param('id'));
+      const inherited = input.inheritModels ?? service.get(id).inheritModels;
+      return service.view(
+        service.update(id, input, inherited ? await installedTools() : undefined),
+      );
+    }),
   );
   app.delete(
     '/specialists/:id',

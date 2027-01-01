@@ -69,6 +69,7 @@ export async function startProxy(
   const find = options.lookup ?? systemLookup;
   const allow = options.allow ?? ((address) => isPublic(address));
   const sockets = new Set<Socket>();
+  let closed = false;
 
   /** The checked address to connect to. One bad address refuses the name as a whole. */
   const resolve = async (host: string, port: number): Promise<string> => {
@@ -89,6 +90,7 @@ export async function startProxy(
       if (url.protocol !== 'http:') throw new Refused('Only web pages');
       const port = Number(url.port || 80);
       const host = await resolve(url.hostname, port);
+      if (closed || res.destroyed || req.socket.destroyed) return;
       const headers = { ...req.headers };
       delete headers['proxy-connection'];
       delete headers['proxy-authorization'];
@@ -123,6 +125,9 @@ export async function startProxy(
     const [, host, port] = /^(.+):(\d+)$/.exec(req.url ?? '') ?? [];
     void resolve(host ?? '', Number(port))
       .then((address) => {
+        // DNS may finish after the tab or the whole browser has closed. A new
+        // tunnel then misses both close handlers and outlives its profile.
+        if (closed || client.destroyed) return;
         const upstream = net.connect(Number(port), address, () => {
           client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
           if (head.length) upstream.write(head);
@@ -154,6 +159,7 @@ export async function startProxy(
   return {
     port: (server.address() as AddressInfo).port,
     close() {
+      closed = true;
       server.close();
       for (const socket of sockets) socket.destroy();
     },

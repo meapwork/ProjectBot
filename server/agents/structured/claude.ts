@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import type { UsageWindow } from '../../../shared/limits.js';
 import { claudeTokens } from '../../usage/tokens.js';
 import type { AskQuestion, BotAsk } from '../../../shared/team.js';
+import type { PermissionLevel } from '../../../shared/types.js';
 import {
   type PictureFile,
   type AskAnswer,
@@ -89,6 +90,9 @@ const imageBlock = ({ path, type }: PictureFile) => ({
 
 export class ClaudeProtocol implements Protocol {
   private count = 0;
+  private thoughtSeq = 0;
+  private thoughtId: string | null = null;
+  private streamedThoughts: string[] = [];
   private readonly inputs = new Map<string, Record<string, unknown>>();
   private readonly asked = new Map<string, string>();
   private readonly partial = new Map<string, string>();
@@ -96,6 +100,7 @@ export class ClaudeProtocol implements Protocol {
   constructor(
     private readonly channel: Channel,
     private readonly write: (message: object) => void,
+    private fullAccess = false,
   ) {}
 
   start(): void {
@@ -116,6 +121,17 @@ export class ClaudeProtocol implements Protocol {
       parent_tool_use_id: null,
       message: { role: 'user', content: [{ type: 'text', text }, ...pictures.map(imageBlock)] },
     });
+  }
+
+  steer(
+    wire: string,
+    text: string,
+    pictures: PictureFile[],
+    done: (accepted: boolean) => void,
+  ): void {
+    if (!this.channel.busy || this.channel.ended) return done(false);
+    this.send(wire, text, pictures);
+    done(true);
   }
 
   interrupt(): void {
@@ -150,6 +166,14 @@ export class ClaudeProtocol implements Protocol {
     });
   }
 
+  refreshPermissions(level: PermissionLevel): void {
+    this.fullAccess = level === 'full';
+    if (!this.fullAccess) return;
+    for (const ask of this.channel.asks) {
+      if (ask.kind === 'approval') this.channel.answer(ask.id, { allow: true });
+    }
+  }
+
   receive(m: Record<string, unknown>): void {
     const channel = this.channel;
     // A subagent's own steps are not this conversation's.
@@ -173,14 +197,43 @@ export class ClaudeProtocol implements Protocol {
       case 'stream_event': {
         if (nested) return;
         const event = record(m.event);
-        if (event.type === 'content_block_start') channel.live = '';
+        if (event.type === 'content_block_start') {
+          const block = record(event.content_block);
+          if (block.type === 'thinking') {
+            this.thoughtId = `claude-thought-${++this.thoughtSeq}`;
+            this.streamedThoughts.push(this.thoughtId);
+            channel.thought(this.thoughtId, str(block.thinking), false);
+          } else {
+            channel.live = '';
+          }
+        }
+        if (event.type === 'content_block_stop' && this.thoughtId) {
+          channel.thoughtDone(this.thoughtId);
+          this.thoughtId = null;
+        }
         const delta = record(event.delta);
         if (delta.type === 'text_delta') channel.live += str(delta.text);
+        if (delta.type === 'thinking_delta') {
+          if (!this.thoughtId) {
+            this.thoughtId = `claude-thought-${++this.thoughtSeq}`;
+            this.streamedThoughts.push(this.thoughtId);
+          }
+          channel.thought(this.thoughtId, str(delta.thinking), true);
+        }
         return;
       }
       case 'assistant': {
         if (nested) return;
         const blocks = list(record(m.message).content);
+        const streamed = this.streamedThoughts.splice(0);
+        this.thoughtId = null;
+        for (const b of blocks) {
+          if (b.type !== 'thinking') continue;
+          const id = streamed.shift() ?? `claude-thought-${++this.thoughtSeq}`;
+          channel.thought(id, str(b.thinking), false);
+          channel.thoughtDone(id);
+        }
+        for (const id of streamed) channel.thoughtDone(id);
         const text = blocks
           .filter((b) => b.type === 'text')
           .map((b) => str(b.text))
@@ -190,7 +243,8 @@ export class ClaudeProtocol implements Protocol {
         if (kind) channel.failed(kind, text || kind);
         else if (text) channel.wrote(text);
         for (const b of blocks)
-          if (b.type === 'tool_use')
+          if (b.type === 'tool_use') {
+            if (b.name === 'TodoWrite') channel.plan(record(b.input).todos, 'content');
             channel.used(
               str(b.name),
               /^(Bash|PowerShell)$/.test(str(b.name)),
@@ -201,6 +255,7 @@ export class ClaudeProtocol implements Protocol {
                   : str(b.name).toLowerCase(),
               { id: str(b.id), label: labelOf(str(b.name), record(b.input)) },
             );
+          }
         return;
       }
       case 'rate_limit_event': {
@@ -210,13 +265,18 @@ export class ClaudeProtocol implements Protocol {
         return;
       }
       case 'control_request':
-        return this.asks(str(m.request_id), record(m.request));
+        return this.asks(str(m.request_id), record(m.request), nested);
       case 'control_cancel_request':
         this.inputs.delete(str(m.request_id));
         return channel.withdrawn(str(m.request_id));
       case 'control_response':
         return this.reply(record(m.response));
       case 'result': {
+        if (this.thoughtId) {
+          channel.thoughtDone(this.thoughtId);
+          this.thoughtId = null;
+        }
+        for (const id of this.streamedThoughts.splice(0)) channel.thoughtDone(id);
         // An error with no message of its own, e.g. a turn that hit its own limits.
         const open = channel.open();
         const [why] = Array.isArray(m.errors) ? m.errors.map(str) : [];
@@ -275,7 +335,7 @@ export class ClaudeProtocol implements Protocol {
     }
   }
 
-  private asks(id: string, request: Record<string, unknown>): void {
+  private asks(id: string, request: Record<string, unknown>, nested: boolean): void {
     if (request.subtype !== 'can_use_tool') {
       // Nothing else is offered to the CLI, so anything else is refused rather than left waiting.
       this.write({
@@ -318,8 +378,17 @@ export class ClaudeProtocol implements Protocol {
       ...(files.length ? { files } : {}),
       questions,
     };
+    if (this.fullAccess && !questions.length) return this.answer(ask, { allow: true });
     if (tool === 'Read' && this.channel.wasGiven(str(input.file_path)))
       return this.answer(ask, { allow: true });
-    this.channel.ask(ask);
+    const command =
+      !nested &&
+      !request.agent_id &&
+      !request.parent_tool_use_id &&
+      (tool === 'Bash' || tool === 'PowerShell') &&
+      !!str(input.command).trim() &&
+      !input.dangerouslyDisableSandbox &&
+      !request.blocked_path;
+    this.channel.ask(ask, command);
   }
 }

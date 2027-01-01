@@ -472,7 +472,7 @@ export function renderPracticesBody({ data, today, evidence }) {
           old.has(s.id) ? chip('warn', 'Look again') : chip('ok', 'Looked at lately')
         }${chip('muted', s.use === 'ideas' ? 'Ideas only' : 'Code with its notice')}</p><p>${inline(s.note)}</p><p class="sub">${
           s.kind === 'github'
-            ? inline(`https://github.com/${s.where}`)
+            ? inline(`https://github.com/${s.where}${s.branch ? `/tree/${s.branch}` : ''}`)
             : 'Installed on this computer'
         }<br>Licence: ${esc(s.licence)}<br>Looked at ${esc(s.seen.date)}, version <code>${esc(s.seen.version.slice(0, 14))}</code></p></article>`,
     )

@@ -1,6 +1,6 @@
 import type { TrainingLogin } from '../../../shared/aiTraining';
 import type { Library } from '../../../shared/library';
-import { ask } from '../lib/ask';
+import { ask, isNoAnswer } from '../lib/ask';
 import type { FileUpload } from '../../../shared/messageFiles';
 import type {
   ToolServer,
@@ -14,21 +14,29 @@ import type {
 import type { AppConnection, ConnectedApp } from '../../../shared/apps';
 import type { LendableSite, LendRequest, LentSignIn, LentText } from '../../../shared/lending';
 import type { Skill, SkillCopied, SkillDraft, SkillInput } from '../../../shared/skills';
-import type { BrowserState } from '../../../shared/browser';
+import type { BrowserChoice, BrowserMove, BrowserState } from '../../../shared/browser';
 import type { VaultEntry, VaultInput, VaultKeyEntry, VaultKeyInput } from '../../../shared/vault';
 import type { LookBack, Memory } from '../../../shared/memory';
 import type { Routine, RoutineHook, RoutineInput } from '../../../shared/routines';
 import type {
   Past,
+  MessagePart,
+  ChatReference,
+  Reaction,
+  MessagePins,
   DidStep,
   SaidMatch,
   BotCopied,
   BotDraft,
   BotRules,
   BrowserProfile,
+  CommandScope,
   CompactAt,
   ModelTarget,
+  ModelDefaultsPatch,
+  ProjectDefaultsView,
   ProjectTeam,
+  TeamDefaultsView,
   BotPlace,
   TeamAgent,
   TeamAgentInput,
@@ -40,6 +48,7 @@ import type {
 import type { CraftProgram } from '../../../shared/craftAnything';
 import type { FollowUpList } from '../../../shared/followUps';
 import type { Room, RoomInput, RoomPost } from '../../../shared/rooms';
+import type { LinkChanges, LinkChoices } from '../../../shared/teamLinks';
 
 async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
   const res = await ask(`/api${url}`, {
@@ -58,15 +67,20 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
 
 const thread = (id: number) => `/team/threads/${id}`;
 
-export type BrowserMove =
-  | { action: 'go'; url: string }
-  | { action: 'back' | 'forward' | 'reload' | 'new' }
-  | { action: 'show' | 'close'; tab: string };
-
 const some = (files?: FileUpload[]) => (files?.length ? files : undefined);
 const pastQuery = (past?: Past | null) => (past ? `?from=${past.from}&more=${past.more}` : '');
 
 export const teamApi = {
+  commandSettings: (patch?: {
+    project?: number;
+    bot?: number;
+    rule: import('../../../shared/team').CommandRule;
+  }) =>
+    request<import('../../../shared/team').CommandSettings>(
+      patch ? 'PUT' : 'GET',
+      '/team/command-settings',
+      patch,
+    ),
   followUps: (projectId: number, threadId?: number) =>
     request<FollowUpList>(
       'GET',
@@ -81,6 +95,10 @@ export const teamApi = {
   rules: (projectId: number) => request<BotRules>('GET', `/projects/${projectId}/team/rules`),
   setRules: (projectId: number, rules: BotRules) =>
     request<BotRules>('PUT', `/projects/${projectId}/team/rules`, rules),
+  projectLinks: (projectId: number) =>
+    request<LinkChoices>('GET', `/projects/${projectId}/team/links`),
+  setProjectLinks: (projectId: number, rules: BotRules, changes: LinkChanges) =>
+    request<LinkChoices>('PUT', `/projects/${projectId}/team/links`, { ...changes, rules }),
   /** Lets a message between bots go out, or not. */
   release: (messageId: number, allow: boolean) =>
     request<TeamDelivery>('POST', `/team/messages/${messageId}/release`, { allow }),
@@ -118,13 +136,35 @@ export const teamApi = {
   messages: (id: number, past?: Past | null) =>
     request<TeamDelivery[]>('GET', `${thread(id)}/messages${pastQuery(past)}`),
   /** `now`: instead of what the bot is doing. */
-  send: (id: number, text: string, files?: FileUpload[], now = false) =>
-    request<TeamDelivery>('POST', `${thread(id)}/messages`, {
-      text,
-      files: some(files),
-      ...(now ? { now } : {}),
-    }),
+  send: async (
+    id: number,
+    text: string,
+    files?: FileUpload[],
+    now = false,
+    requestId: string = crypto.randomUUID(),
+    quote?: ChatReference,
+  ) => {
+    const post = () =>
+      request<TeamDelivery>('POST', `${thread(id)}/messages`, {
+        requestId,
+        text,
+        files: some(files),
+        ...(now ? { now } : {}),
+        ...(quote && { quote }),
+      });
+    try {
+      return await post();
+    } catch (error) {
+      // The server may have accepted this send. Only retry a lost response, with the same receipt.
+      if (!isNoAnswer(error) && !(error instanceof TypeError)) throw error;
+      return post();
+    }
+  },
   now: (messageId: number) => request<unknown>('POST', `/team/messages/${messageId}/now`),
+  react: (threadId: number, ref: ChatReference, reaction: Reaction | null) =>
+    request<void>('PUT', `${thread(threadId)}/reaction`, { ...ref, reaction }),
+  markUnread: (threadId: number, messageId: number) =>
+    request<void>('POST', `${thread(threadId)}/unread`, { messageId }),
   /** What waits for the owner, in every project. */
   /** The browser saves it: an address that sends a file leaves the page as it is. */
   save: (kind: 'threads' | 'rooms', id: number) => {
@@ -147,6 +187,18 @@ export const teamApi = {
   start: (id: number) => request<TeamThread>('POST', `${thread(id)}/start`),
   compact: (id: number) => request<TeamThread>('POST', `${thread(id)}/compact`),
   browserFeed: (id: number, viewer: string) => `/api${thread(id)}/browser/feed?viewer=${viewer}`,
+  browserProfile: (id: number) => request<BrowserChoice>('GET', `${thread(id)}/browser/profile`),
+  changeBrowser: (
+    id: number,
+    { current, source, projectDefault }: BrowserChoice,
+    choice: BotRules['signIns'] | null,
+  ) =>
+    request<BrowserChoice>('PUT', `${thread(id)}/browser/profile`, {
+      current,
+      source,
+      projectDefault,
+      choice,
+    }),
   browserShown: (id: number, viewer: string) =>
     request<unknown>('POST', `${thread(id)}/browser/shown`, { viewer }),
   browserControl: (
@@ -156,11 +208,11 @@ export const teamApi = {
   ) => request<BrowserState>('POST', `${thread(id)}/browser/control`, { control, size }),
   browserGo: (id: number, move: BrowserMove) =>
     request<BrowserState>('POST', `${thread(id)}/browser/go`, move),
-  browserInput: (id: number, events: unknown[]) =>
-    request<{ editable: boolean | null }>('POST', `${thread(id)}/browser/input`, { events }),
+  browserInput: (id: number, events: unknown[], view: string) =>
+    request<{ editable: boolean | null }>('POST', `${thread(id)}/browser/input`, { events, view }),
   /** A click or a key while the bot still has the page. It pauses, and looks again after a quiet. */
-  browserYield: (id: number, events: unknown[]) =>
-    request<{ editable: boolean | null }>('POST', `${thread(id)}/browser/yield`, { events }),
+  browserYield: (id: number, events: unknown[], view: string) =>
+    request<{ editable: boolean | null }>('POST', `${thread(id)}/browser/yield`, { events, view }),
   /** The owner is done with the page, sooner than the quiet. */
   browserGoOn: (id: number) => request<BrowserState>('POST', `${thread(id)}/browser/go-on`),
   /** The owner's answer when a bot wants to use a saved sign-in. */
@@ -188,17 +240,30 @@ export const teamApi = {
   skillDraft: (id: number) => request<SkillDraft>('GET', `${thread(id)}/skill-draft`),
   dropSkillDraft: (id: number) => request<unknown>('DELETE', `${thread(id)}/skill-draft`),
   botDraft: (id: number) => request<BotDraft>('GET', `${thread(id)}/bot-draft`),
+  dropKeyAsk: (id: number) => request<unknown>('DELETE', `${thread(id)}/key-ask`),
+  keyAskSaved: (id: number) => request<unknown>('POST', `${thread(id)}/key-ask/saved`),
   dropBotDraft: (id: number) => request<unknown>('DELETE', `${thread(id)}/bot-draft`),
   /** What a new bot starts with. Null: no AI tool is installed. */
   newBotModel: () => request<ModelTarget | null>('GET', '/team/new-bot-model'),
   setNewBotModel: (target: ModelTarget) =>
     request<ModelTarget | null>('PUT', '/team/new-bot-model', target),
+  defaults: () => request<TeamDefaultsView>('GET', '/team/defaults'),
+  setDefaults: (patch: ModelDefaultsPatch & { applyToAll?: boolean }) =>
+    request<TeamDefaultsView>('PUT', '/team/defaults', patch),
+  projectDefaults: (projectId: number) =>
+    request<ProjectDefaultsView>('GET', `/projects/${projectId}/team/defaults`),
+  setProjectDefaults: (projectId: number, patch: ModelDefaultsPatch) =>
+    request<ProjectDefaultsView>('PUT', `/projects/${projectId}/team/defaults`, patch),
   compactAt: (providerId: string) => request<CompactAt>('GET', `/team/tools/${providerId}/compact`),
   setCompactAt: (providerId: string, at: number | null) =>
     request<CompactAt>('PUT', `/team/tools/${providerId}/compact`, { at }),
   restartTool: (providerId: string) =>
     request<{ restarted: number; left: number }>('POST', `/team/tools/${providerId}/restart`),
   library: (agentId: number) => request<Library>('GET', `/team/agents/${agentId}/library`),
+  pins: (agentId: number, before: number | null = null) =>
+    request<MessagePins>('GET', `/team/agents/${agentId}/pins${before ? `?before=${before}` : ''}`),
+  setPin: (agentId: number, messageId: number, part: MessagePart, pinned: boolean) =>
+    request<void>('PUT', `/team/agents/${agentId}/pins`, { messageId, part, pinned }),
   memories: (agentId: number) => request<Memory[]>('GET', `/team/agents/${agentId}/memories`),
   lookBack: (agentId: number) => request<LookBack>('GET', `/team/agents/${agentId}/look-back`),
   setLookBack: (agentId: number, every: number | null) =>
@@ -257,6 +322,20 @@ export const teamApi = {
     id === null
       ? request<ToolServer>('POST', `/projects/${projectId}/tool-servers`, input)
       : request<ToolServer>('PUT', `/projects/${projectId}/tool-servers/${id}`, input),
+  setToolServerProjects: (
+    projectId: number,
+    server: number,
+    projects: number[],
+    allProjects?: boolean,
+  ) =>
+    request<{ projects: number[] }>(
+      'PUT',
+      `/projects/${projectId}/tool-servers/${server}/projects`,
+      {
+        projects,
+        ...(allProjects !== undefined ? { allProjects } : {}),
+      },
+    ),
   saveSubagentTools: (projectId: number, server: number, subagent: number, tools: string[]) =>
     request<ToolServer>(
       'PUT',
@@ -299,6 +378,8 @@ export const teamApi = {
   dismissToolSuggestion: (id: number) => request<unknown>('DELETE', `/tool-suggestions/${id}`),
   deleteToolServer: (id: number) => request<unknown>('DELETE', `/tool-servers/${id}`),
   browserClose: (id: number) => request<unknown>('POST', `${thread(id)}/browser/close`, {}),
+  commandApproval: (id: number, token: string, allow: boolean, remember?: CommandScope) =>
+    request<TeamThread>('POST', `${thread(id)}/command-approval`, { token, allow, remember }),
   answerAsk: (id: number, ask: string, allow: boolean, answers?: Record<string, string>) =>
     request<TeamThread>('POST', `${thread(id)}/asks`, {
       ask,
@@ -314,7 +395,8 @@ export const teamApi = {
     request<TeamThread>('POST', `${thread(id)}/terminal`, { on }),
   fresh: (id: number) => request<TeamThread>('POST', `${thread(id)}/fresh`),
   cancel: (messageId: number) => request<unknown>('POST', `/team/messages/${messageId}/cancel`),
-  retry: (messageId: number) => request<unknown>('POST', `/team/messages/${messageId}/retry`),
+  retry: (messageId: number, together?: number) =>
+    request<unknown>('POST', `/team/messages/${messageId}/retry`, { together }),
   routines: (projectId: number) => request<Routine[]>('GET', `/projects/${projectId}/routines`),
   routineScripts: (projectId: number) =>
     request<string[]>('GET', `/projects/${projectId}/routine-scripts`),

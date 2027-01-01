@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
 import type { ProviderEnvEntry } from '../../../shared/providerEnv';
 import { isRemoteClient } from '../remote';
 import { ConfirmDelete } from './ConfirmDelete';
+import { ProviderIcon } from './icons';
 import { providerEnvApi } from './providerEnvApi';
 
 const LOOKS_SECRET = /(KEY|TOKEN|SECRET|PASS|AUTH)/i;
@@ -24,7 +25,10 @@ export function ProviderEnvPanel({
     return (
       <section className="panel" aria-label="Environment variables">
         <div className="panel-header">
-          <h2>Environment variables</h2>
+          <h2>
+            <ProviderIcon id={providerId} size={16} className="panel-title-icon" />
+            <span>Environment variables</span>
+          </h2>
           <span className="meta">managed on the computer</span>
         </div>
         <p className="faint" style={{ margin: 0, fontSize: 12.5 }}>
@@ -82,7 +86,10 @@ function LocalProviderEnvPanel({
   return (
     <section className="panel" aria-label="Environment variables">
       <div className="panel-header">
-        <h2>Environment variables</h2>
+        <h2>
+          <ProviderIcon id={providerId} size={16} className="panel-title-icon" />
+          <span>Environment variables</span>
+        </h2>
         <span className="meta">next start</span>
       </div>
       <p className="muted" style={{ margin: '0 0 12px' }}>

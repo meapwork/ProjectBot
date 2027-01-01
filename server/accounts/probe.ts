@@ -5,12 +5,14 @@ import type { UsageWindow } from '../../shared/limits.js';
 import { parseAgyUsageOutput } from '../agents/antigravityCliUsage.js';
 import { list, num, record, str } from '../agents/structured/channel.js';
 import { CLAUDE_ARGS, claudeWindows } from '../agents/structured/claude.js';
-import { codexWindows } from '../agents/structured/codex.js';
+import { codexUsage } from '../agents/structured/codex.js';
 import { agyUsageHome } from './antigravityHome.js';
+import { GOOGLE_VERIFICATION } from './usage.js';
 import { claudeWhy, type Why } from './whyNot.js';
 
 export type Answer =
-  { windows: UsageWindow[] } | { error: string; soon?: boolean; waitMs?: number };
+  | { windows: UsageWindow[]; creditsAvailable?: boolean; accountPlan?: string }
+  | { error: string; soon?: boolean; waitMs?: number };
 
 export interface Probe {
   args: string[];
@@ -57,6 +59,42 @@ export function grokWindows(billing: unknown): UsageWindow[] {
   ];
 }
 
+/** Muse prints one JSON object with rolling 5-hour (`window`) and `weekly` allowances. */
+export function museUsage(output: string): {
+  windows: UsageWindow[];
+  accountPlan?: string;
+} {
+  let parsed: unknown = null;
+  for (const line of output.split(/\r?\n/).reverse()) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) continue;
+    try {
+      parsed = JSON.parse(trimmed);
+      break;
+    } catch {
+      continue;
+    }
+  }
+  const allowance = record(record(parsed).allowance);
+  const windows: UsageWindow[] = [];
+  const push = (raw: unknown, label: string, windowMinutes: number) => {
+    const w = record(raw);
+    const used = num(w.usedPercent);
+    if (used === null) return;
+    const resetsMs = num(w.resetsAtMs);
+    windows.push({
+      label,
+      windowMinutes,
+      usedPercent: Math.min(100, Math.max(0, used)),
+      resetsAt: resetsMs && Number.isFinite(resetsMs) ? new Date(resetsMs).toISOString() : null,
+    });
+  };
+  push(allowance.window, '5-hour', 300);
+  push(allowance.weekly, 'Weekly', 10_080);
+  const tier = str(allowance.tier);
+  return { windows, ...(tier ? { accountPlan: tier } : {}) };
+}
+
 const request = (id: string, subtype: string) => ({
   type: 'control_request',
   request_id: id,
@@ -93,8 +131,10 @@ export const PROBES: Record<string, Probe> = {
         write({ id: 2, method: 'account/rateLimits/read', params: {} });
         return null;
       }
-      const windows = codexWindows(record(message.result).rateLimits);
-      return windows.length ? { windows } : { error: 'Codex gave no plan usage for this login' };
+      const reading = codexUsage(record(message.result).rateLimits);
+      return reading.windows.length
+        ? reading
+        : { error: 'Codex gave no plan usage for this login' };
     },
   },
   grok: {
@@ -134,15 +174,31 @@ export const PROBES: Record<string, Probe> = {
         : { error: 'Antigravity gave no plan usage this time', soon: true };
     },
     stop: (output) =>
-      /Eligibility check failed|Verify your account/.test(output)
-        ? 'Google wants to verify this account first'
-        : /Authentication required|Please sign in/.test(output)
+      /Eligibility check failed|Verify your account|not eligible for Antigravity/i.test(output)
+        ? GOOGLE_VERIFICATION
+        : /Authentication required|Please sign in/i.test(output)
           ? 'Not logged in'
           : null,
     // As over SSH it prints a sign-in link and does not open a browser.
     timeoutMs: 25_000,
     inHome: agyUsageHome,
     env: { SSH_CONNECTION: '127.0.0.1 0 127.0.0.1 0', AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
+  },
+  muse: {
+    args: ['usage', '--json'],
+    hello: [],
+    read: () => null,
+    whole(output) {
+      const reading = museUsage(output);
+      return reading.windows.length
+        ? reading
+        : { error: 'Muse gave no plan usage for this login', soon: true };
+    },
+    stop: (output) =>
+      /not logged in|run `muse login`|authentication required|please sign in/i.test(output)
+        ? 'Not logged in'
+        : null,
+    timeoutMs: 25_000,
   },
 };
 

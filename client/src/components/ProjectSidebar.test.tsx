@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { projectsAdded } from '../lib/projectAdditions';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LocalApp, ProjectSummary } from '../../../shared/types';
@@ -48,7 +49,50 @@ const app = (port: number, projectId: number | null, web: boolean): LocalApp => 
   web,
 });
 
+it('keeps new projects visible when an earlier list arrives late', async () => {
+  let finish!: (rows: ProjectSummary[]) => void;
+  vi.mocked(api.listProjects)
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    )
+    .mockReturnValueOnce(new Promise(() => undefined));
+  vi.mocked(api.localApps).mockResolvedValue({ apps: [] });
+  render(
+    <MemoryRouter>
+      <ProjectSidebar />
+    </MemoryRouter>,
+  );
+  act(() => projectsAdded([project(2, 'New')]));
+  expect(screen.getByRole('link', { name: /New/ })).toBeTruthy();
+  await act(async () => finish([]));
+  expect(screen.getByRole('link', { name: /New/ })).toBeTruthy();
+  act(() => projectsAdded([project(2, 'New'), project(3, 'Second')]));
+  expect(screen.getAllByRole('link', { name: /New/ })).toHaveLength(1);
+  expect(screen.getByRole('link', { name: /Second/ })).toBeTruthy();
+});
+
 describe('running app indicator', () => {
+  it('keeps a gray dot before idle project names and the working dot before active ones', async () => {
+    vi.mocked(api.listProjects).mockResolvedValue([
+      { ...project(1, 'Quiet'), cardCounts: { ...counts, todo: 2 } },
+      { ...project(2, 'Busy'), cardCounts: { ...counts, review: 1 } },
+    ]);
+    vi.mocked(api.localApps).mockResolvedValue({ apps: [] });
+    render(
+      <MemoryRouter>
+        <ProjectSidebar />
+      </MemoryRouter>,
+    );
+    const idle = await screen.findByRole('img', { name: 'No tasks in progress or review' });
+    const working = screen.getByRole('img', { name: 'Tasks being worked on' });
+    expect(idle.style.background).toBe('var(--border-control)');
+    expect(working.style.background).toBe('var(--good)');
+    expect(idle.nextElementSibling?.textContent).toBe('Quiet');
+    expect(working.nextElementSibling?.textContent).toBe('Busy');
+  });
+
   it('retains the selected project highlight while another section is open', async () => {
     localStorage.setItem('pm-home-selection', '/projects/2?tab=files');
     vi.mocked(api.listProjects).mockResolvedValue([project(1, 'Probe'), project(2, 'Quiet')]);

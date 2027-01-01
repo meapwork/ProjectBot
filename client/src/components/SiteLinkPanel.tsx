@@ -5,7 +5,7 @@ import { serialPoll } from '../lib/serialPoll';
 import { askSitePage, isRemoteClient, isSiteClient } from '../remote';
 import { ConfirmDelete } from './ConfirmDelete';
 import { KeyIcon } from './icons';
-import { siteLinkApi, siteOpenApi } from './siteLinkApi';
+import { siteLinkApi } from './siteLinkApi';
 import { SiteOpenPanel } from './SiteOpenPanel';
 
 const box = {
@@ -16,8 +16,8 @@ const box = {
 } as const;
 
 /**
- * Settings, Access, Your account (docs/WEB-APP.md): this computer in the owner's list at projectbot.me. Linking
- * starts here and ends here, with a yes to the address that typed the code. Answered on this computer only.
+ * Settings, Access, Your account (docs/WEB-APP.md): sign in with your projectbot.me account to add this computer
+ * and open it from any browser. No pairing codes. Answered on this computer only.
  */
 export function SiteLinkPanel({ onError }: { onError: (message: string) => void }) {
   if (isSiteClient()) {
@@ -31,8 +31,8 @@ export function SiteLinkPanel({ onError }: { onError: (message: string) => void 
           <span className="panel-status-pill is-on">opened from the site</span>
         </div>
         <p className="faint" style={{ margin: '0 0 12px', fontSize: 12.5 }}>
-          You opened this computer from your account at projectbot.me. Linking it, and who may open
-          it, are managed in Settings on the computer running ProjectBot.
+          You opened this computer from your account at projectbot.me. Account sign-in and remote
+          access are managed in Settings on the computer running ProjectBot.
         </p>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
           <button type="button" className="btn" onClick={() => askSitePage('account')}>
@@ -62,8 +62,8 @@ export function SiteLinkPanel({ onError }: { onError: (message: string) => void 
           <span className="panel-status-pill">managed on the computer</span>
         </div>
         <p className="faint" style={{ margin: 0, fontSize: 12.5 }}>
-          Linking this computer to an account at projectbot.me is done in Settings on the computer
-          running ProjectBot.
+          Signing this computer in to an account at projectbot.me is done in Settings on the
+          computer running ProjectBot.
         </p>
       </section>
     );
@@ -75,8 +75,6 @@ function LocalSiteLinkPanel({ onError }: { onError: (message: string) => void })
   const [status, setStatus] = useState<SiteLinkStatus | null>(null);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
-  // Whether the yes that links this computer also lets it be opened from the site.
-  const [opens, setOpens] = useState(true);
   const id = useId();
   const state = status?.state;
 
@@ -87,10 +85,10 @@ function LocalSiteLinkPanel({ onError }: { onError: (message: string) => void })
       onError((e as Error).message);
     }
   }, [onError]);
-  // While a code is out, the site's answer shows within seconds.
+  // While signing in, pick up the completed connection right away.
   const quick = state === 'waiting' || state === 'approved';
   useEffect(
-    () => serialPoll(load, quick ? 2000 : 30_000, { pauseWhenHidden: true }),
+    () => serialPoll(load, quick ? 1500 : 30_000, { pauseWhenHidden: true }),
     [load, quick],
   );
 
@@ -106,13 +104,12 @@ function LocalSiteLinkPanel({ onError }: { onError: (message: string) => void })
   }
   function begin(event: FormEvent) {
     event.preventDefault();
-    // The tab is opened in the press itself, or the browser would hold it back. It gets its address once the
-    // site has given a code, which travels after the #, where no server sees it.
+    // Open the tab inside the click handler so the browser allows it, then point it to the one-time connect URL.
     const tab = window.open('', '_blank');
     void act(async () => {
       try {
         const next = await siteLinkApi.begin(name.trim());
-        if (tab && next.page && next.code) tab.location.replace(`${next.page}#${next.code}`);
+        if (tab && next.connectUrl) tab.location.replace(next.connectUrl);
         else tab?.close();
         return next;
       } catch (e) {
@@ -121,15 +118,16 @@ function LocalSiteLinkPanel({ onError }: { onError: (message: string) => void })
       }
     });
   }
-  /** The last yes. With the box ticked it also lets this computer be opened, which is one step fewer. */
-  async function link(): Promise<SiteLinkStatus> {
-    const next = await siteLinkApi.confirm();
-    if (opens && next.state === 'linked')
-      await siteOpenApi.turnOn().catch((e: Error) => onError(e.message));
-    return next;
-  }
 
   const host = status ? new URL(status.site).host : 'projectbot.me';
+  const pill = !status
+    ? 'loading…'
+    : state === 'linked'
+      ? 'signed in'
+      : state === 'waiting' || state === 'approved'
+        ? 'signing in…'
+        : 'signed out';
+
   return (
     <section className="panel" aria-label="Your account">
       <div className="panel-header">
@@ -137,15 +135,15 @@ function LocalSiteLinkPanel({ onError }: { onError: (message: string) => void })
           <KeyIcon size={16} className="panel-title-icon" />
           <span>Your account</span>
         </h2>
-        <span className={`panel-status-pill${state === 'linked' ? ' is-on' : ''}`}>
-          {!status ? 'loading…' : state === 'linked' ? 'linked' : 'not linked'}
-        </span>
+        <span className={`panel-status-pill${state === 'linked' ? ' is-on' : ''}`}>{pill}</span>
       </div>
-      <p className="muted" style={{ margin: '0 0 12px' }}>
-        Sign in at {host} with Google or a code by email, and this computer stands in a list with
-        your others, where you can open it from any browser. This computer only connects out to the
-        site. Nothing here is opened to the internet.
-      </p>
+      {state !== 'linked' && (
+        <p className="muted" style={{ margin: '0 0 12px' }}>
+          Sign in with your account at {host} to add this computer and open it from any browser.
+          ProjectBot only connects out to {host}; nothing on this computer is opened to the
+          internet.
+        </p>
+      )}
       {status?.problem && (
         <div className="error-banner" role="alert" style={{ marginBottom: 12 }}>
           {status.problem}
@@ -173,23 +171,45 @@ function LocalSiteLinkPanel({ onError }: { onError: (message: string) => void })
         </form>
       )}
 
-      {state === 'waiting' && status?.code && status.page && (
+      {state === 'waiting' && status?.connectUrl && (
         <div role="status" style={{ ...box, display: 'grid', gap: 8 }}>
           <span>
-            Sign in in the tab that opened, and say yes there. No tab? Open{' '}
-            <a href={`${status.page}#${status.code}`} target="_blank" rel="noreferrer">
-              {host}/link
-            </a>{' '}
-            and type this code:
+            Finish signing in with your account in the browser tab that opened, then confirm this
+            computer.
           </span>
-          <strong style={{ fontSize: 24, letterSpacing: 3 }}>{status.code}</strong>
           <span className="faint">
-            It works until{' '}
+            Works until{' '}
             {new Date(status.expiresAt ?? 0).toLocaleTimeString([], {
               hour: '2-digit',
               minute: '2-digit',
             })}
-            . This computer asks you once more before it joins the account.
+            . This computer connects automatically as soon as you confirm on {host}.
+          </span>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            <a
+              className="btn btn-primary"
+              href={status.connectUrl}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Open sign-in page
+            </a>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() => void act(() => siteLinkApi.cancel())}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {state === 'approved' && (
+        <div role="status" style={{ ...box, display: 'grid', gap: 8 }}>
+          <span>
+            Signed in as <strong>{status?.email ?? host}</strong>. Connecting this computer…
           </span>
           <div>
             <button
@@ -204,80 +224,33 @@ function LocalSiteLinkPanel({ onError }: { onError: (message: string) => void })
         </div>
       )}
 
-      {state === 'approved' && (
-        <div
-          role="alertdialog"
-          aria-label="Link this computer?"
-          style={{ ...box, display: 'grid', gap: 8 }}
-        >
-          <span>
-            <strong>{status?.email}</strong> signed in. Link this computer to that account?
-          </span>
-          <span className="faint">
-            Say yes only if this is your own address. Whoever signs in with it sees this computer in
-            their list.
-          </span>
-          <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
-            <input
-              type="checkbox"
-              checked={opens}
-              onChange={(e) => setOpens(e.target.checked)}
-              style={{ marginTop: 4 }}
-            />
-            <span>
-              Let me open this computer from the site.{' '}
-              <span className="faint">
-                Then signing in to that account is all it takes to use this computer as you do here.
-                Protect that mailbox with a second step of its own.
-              </span>
-            </span>
-          </label>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={busy}
-              onClick={() => void act(link)}
-            >
-              Yes, link it
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={busy}
-              onClick={() => void act(() => siteLinkApi.cancel())}
-            >
-              No
-            </button>
-          </div>
-        </div>
-      )}
-
       {state === 'linked' && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
           <span style={{ flex: '1 1 240px', minWidth: 0, overflowWrap: 'anywhere' }}>
-            Linked to <strong>{status?.email}</strong>
+            Signed in as <strong>{status?.email}</strong>
             {status?.name ? (
               <>
                 {' '}
-                as <strong>{status.name}</strong>
+                · <strong>{status.name}</strong>
               </>
-            ) : null}
-            .{' '}
+            ) : null}{' '}
             <span className="faint">
               {status?.lastSeen
-                ? `The site heard from it ${formatRelative(status.lastSeen)}.`
-                : 'The site has not heard from it since ProjectBot started.'}
+                ? `Synced ${formatRelative(status.lastSeen)}.`
+                : 'Connecting to your account…'}
             </span>
           </span>
-          <a className="btn" href={`${status?.site}/app`} target="_blank" rel="noreferrer">
-            Open your account
+          <a className="btn btn-sm" href={`${status?.site}/app`} target="_blank" rel="noreferrer">
+            Your computers
           </a>
           <ConfirmDelete
-            label="Unlink"
-            heading="Unlink this computer?"
-            message={`It leaves your list at ${host}. Nothing else on this computer changes.`}
-            confirmLabel="Unlink"
+            label="Sign out"
+            text="Sign out"
+            icon={null}
+            small
+            heading="Sign out of your account?"
+            message={`This computer leaves your list at ${host} and stops remote access. Nothing else on this computer changes.`}
+            confirmLabel="Sign out"
             onConfirm={() => act(() => siteLinkApi.unlink())}
           />
         </div>

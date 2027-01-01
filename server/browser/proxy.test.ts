@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { once } from 'node:events';
 import net, { type AddressInfo } from 'node:net';
 import { afterEach, expect, it } from 'vitest';
 import { isPublic, startProxy, type EgressProxy } from './proxy.js';
@@ -99,4 +100,33 @@ it('connects to the address it checked, and passes the page on', async () => {
   expect(await tunnel(p, `shop.example:${local.port}`)).toContain('200');
   expect(asked).toBe(2);
   expect(local.hits).toEqual(['/a?b=1']);
+});
+
+it('does not start a tunnel if the browser closed during the lookup', async () => {
+  const reached: net.Socket[] = [];
+  const server = net.createServer((socket) => {
+    reached.push(socket);
+    socket.destroy();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  closers.push(() => server.close());
+  const { port } = server.address() as AddressInfo;
+  const asked = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<string[]>();
+  const p = await proxy({
+    lookup: () => {
+      asked.resolve();
+      return reply.promise;
+    },
+    allow: () => true,
+  });
+  const client = net.connect(p.port, '127.0.0.1');
+  client.write(`CONNECT shop.test:${port} HTTP/1.1\r\n\r\n`);
+  await asked.promise;
+  p.close();
+  reply.resolve(['127.0.0.1']);
+  await once(client, 'close');
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(reached).toHaveLength(0);
 });

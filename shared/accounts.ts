@@ -6,9 +6,35 @@ import type { ProviderLimits } from './limits.js';
 export type AccountStatus = 'new' | 'signing-in' | 'ready' | 'signed-out';
 export type SignInMethod = 'browser' | 'code';
 export type PoolMode = 'order' | 'spread';
+export const MAX_PROVIDER_ACCOUNTS = 100;
+export type SignInTarget = number | `computer-${string}`;
+export const signInTarget = (provider: string, id: number | null): SignInTarget =>
+  id ?? `computer-${provider}`;
+
+/** How much to keep in reserve. A zero duration means the provider did not name a window. */
+export const poolBuffer = (minutes: number) => (minutes <= 0 ? 10 : minutes <= 1440 ? 15 : 5);
+
+/** Other providers' models in OpenCode do not use the Go plan. */
+export const planCounts = (providerId: string, model: string | null | undefined): boolean =>
+  providerId !== 'opencode' || !!model?.startsWith('opencode-go/');
+
+export const isCodexFree = (providerId: string, plan: string | null | undefined) =>
+  providerId === 'codex' && plan?.trim().toLowerCase() === 'free';
+
+export const isSharedPlan = (plan?: string | null) =>
+  !!plan && /team|business|enterprise|edu|workspace/i.test(plan);
+export const isFallbackTeam = (team?: string | null) =>
+  !!team && /^Workspace [^\s]{1,8}$/i.test(team);
+export const needsCodexWorkspace = (a: CliAccount) =>
+  a.providerId === 'codex' &&
+  !a.apiKey &&
+  !a.removal &&
+  a.status === 'ready' &&
+  (!a.team || isFallbackTeam(a.team)) &&
+  (!a.plan || isSharedPlan(a.plan));
 
 export interface CliAccount {
-  /** null is the computer's own login, which ProjectBot only reads. */
+  /** null is this computer's CLI login, shared with the terminal. */
   id: number | null;
   providerId: string;
   label: string;
@@ -31,10 +57,20 @@ export interface CliAccount {
   usage: ProviderLimits | null;
   /** Why the provider could not be asked last time. */
   usageError: string | null;
+  /** A plan reading is in progress, possibly behind another login's check. */
+  usagePending?: boolean;
+  /** Google accepted the sign-in but still needs the owner to verify the account. */
+  verificationRequired?: boolean;
   /** New work goes to this one now. Only in the list of a tool's logins. */
   inUse?: boolean;
+  /** The owner kept this login for explicit choices only. */
+  leftOut?: boolean;
+  /** The owner picked Use this one first until its next limit. */
+  preferred?: boolean;
   /** The bots that it is chosen for or that run on it. */
   usedBy?: string[];
+  /** A local owner has confirmed removal. Waiting can still be cancelled. */
+  removal?: 'waiting' | 'removing';
 }
 
 /** Logins ProjectManager keeps on this computer that are not used here yet. */
@@ -46,9 +82,13 @@ export interface FoundLogins {
 export interface ProviderAccounts {
   providerId: string;
   name: string;
+  /** Pool choices can be changed from the signed-in site. Credentials stay local. */
+  canManagePool?: boolean;
+  /** A background check for a missing workspace name is still running. */
+  refreshingWorkspaces?: boolean;
   /** Move to the next account when one is at its limit. */
   pool: boolean;
-  /** `order`: fill one login, then the one whose limit starts anew first. `spread`: the one with the most room left. */
+  /** Fill first uses the earliest long-window reset. Spread compares room per bot. */
   poolMode: PoolMode;
   /** How many bots have this tool as a model or a backup. */
   bots?: number;
@@ -60,6 +100,8 @@ export interface ProviderAccounts {
   byKey?: boolean;
   /** One can also be an API key. */
   takesKey?: boolean;
+  /** True when the provider has no free key-check endpoint and checks the key at runtime. */
+  keyLocalOnly?: boolean;
   /** The ways to sign in to one more. */
   methods: SignInMethod[];
   /** The computer's own login first, then added accounts in saved order. */
@@ -67,7 +109,12 @@ export interface ProviderAccounts {
 }
 
 export interface SignInState {
-  accountId: number;
+  /** A delayed cancel or pasted code must only affect this attempt. */
+  attempt: string;
+  accountId: number | null;
+  /** A failed first sign-in discards the new account. Retry with a fresh one. */
+  adding: boolean;
+  submitted: boolean;
   method: SignInMethod;
   url: string | null;
   /** The one-time code to type on the sign-in page. */

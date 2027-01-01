@@ -1,7 +1,11 @@
-import type { ProviderLimits, UsageWindow } from '../../shared/limits.js';
+import type { ProviderLimits } from '../../shared/limits.js';
+import type { Answer } from './probe.js';
+
+export const GOOGLE_VERIFICATION = 'Google wants to verify this account first';
 
 /** A window of this login is used up and has not reset. */
 export function usedUp(limits: ProviderLimits | null, now = Date.now()): boolean {
+  if (limits?.creditsAvailable) return false;
   return (limits?.windows ?? []).some(
     (w) =>
       w.usedPercent >= 100 && !w.resetSinceReport && !!w.resetsAt && Date.parse(w.resetsAt) > now,
@@ -20,6 +24,8 @@ export const RESET_GRACE_MS = 30_000;
 
 export interface UsageNote {
   limits: ProviderLimits | null;
+  /** A network error cannot clear an eligibility refusal. */
+  verificationRequired?: boolean;
   /** Why the last reading failed. */
   error: string | null;
   failures: number;
@@ -28,10 +34,7 @@ export interface UsageNote {
   nextAt: number;
 }
 
-type Ask = (
-  providerId: string,
-  accountId: number | null,
-) => Promise<{ windows: UsageWindow[] } | { error: string; soon?: boolean; waitMs?: number }>;
+type Ask = (providerId: string, accountId: number | null) => Promise<Answer>;
 
 const NOTHING: UsageNote = { limits: null, error: null, failures: 0, triedAt: 0, nextAt: 0 };
 
@@ -43,6 +46,7 @@ const NOTHING: UsageNote = { limits: null, error: null, failures: 0, triedAt: 0,
 export class UsageBook {
   private readonly notes: Map<string, UsageNote>;
   private readonly waiting = new Map<string, Promise<UsageNote>>();
+  private readonly generations = new Map<string, number>();
   private line: Promise<unknown> = Promise.resolve();
   private started = false;
 
@@ -54,8 +58,9 @@ export class UsageBook {
       save(notes: Record<string, UsageNote>): void;
     },
     private readonly clock: () => number = Date.now,
+    private readonly onChange?: (providerId: string, accountId: number | null) => void,
   ) {
-    this.notes = new Map(Object.entries(saved.load()));
+    this.notes = new Map(Object.entries(saved.load()).filter(([k]) => !k.endsWith('#0')));
   }
 
   /** From here it asks by itself when a reading is old. */
@@ -91,6 +96,16 @@ export class UsageBook {
     return this.notes.get(keyOf(providerId, accountId)) ?? NOTHING;
   }
 
+  pending(providerId: string, accountId: number | null): boolean {
+    return this.waiting.has(keyOf(providerId, accountId));
+  }
+
+  needsVerification(providerId: string, accountId: number | null): boolean {
+    if (providerId !== 'antigravity') return false;
+    const note = this.note(providerId, accountId);
+    return !!note.verificationRequired || note.error === GOOGLE_VERIFICATION;
+  }
+
   /** A CLI at work said it. */
   report(accountId: number | null, limits: ProviderLimits): void {
     const now = this.clock();
@@ -101,30 +116,45 @@ export class UsageBook {
       triedAt: this.note(limits.providerId, accountId).triedAt,
       nextAt: now + FRESH_MS,
     });
+    this.onChange?.(limits.providerId, accountId);
   }
 
-  /** The owner asks. */
+  /** The owner may have just verified with Google. Keep the one-minute limit on that check. */
   refresh(providerId: string, accountId: number | null): Promise<UsageNote> {
     const note = this.note(providerId, accountId);
-    if (this.clock() - note.triedAt < REFRESH_MS) return Promise.resolve(note);
+    const now = this.clock();
+    if (note.failures > 0 && now < note.nextAt && note.error !== GOOGLE_VERIFICATION)
+      return Promise.resolve(note);
+    if (now - note.triedAt < REFRESH_MS) return Promise.resolve(note);
     return this.read(providerId, accountId);
   }
 
-  forget(providerId: string, accountId: number): void {
-    this.notes.delete(keyOf(providerId, accountId));
+  /** Clears kept usage and ignores any in-flight read started before the login changed. */
+  reset(providerId: string, accountId: number | null, verificationRequired = false): void {
+    const key = keyOf(providerId, accountId);
+    this.generations.set(key, (this.generations.get(key) ?? 0) + 1);
+    if (verificationRequired) this.notes.set(key, { ...NOTHING, verificationRequired });
+    else this.notes.delete(key);
+    this.waiting.delete(key);
     this.saved.save(Object.fromEntries(this.notes));
+  }
+
+  forget(providerId: string, accountId: number): void {
+    this.reset(providerId, accountId);
   }
 
   private read(providerId: string, accountId: number | null): Promise<UsageNote> {
     const key = keyOf(providerId, accountId);
     const waiting = this.waiting.get(key);
     if (waiting) return waiting;
+    const gen = this.generations.get(key) ?? 0;
     const reading = this.line.then(async () => {
       const answer = await this.ask(providerId, accountId).catch((e: Error) => ({
         error: e.message,
         soon: false,
         waitMs: 0,
       }));
+      if ((this.generations.get(key) ?? 0) !== gen) return this.note(providerId, accountId);
       const now = this.clock();
       const before = this.note(providerId, accountId);
       const failures = 'error' in answer ? before.failures + 1 : 0;
@@ -132,6 +162,11 @@ export class UsageBook {
         'error' in answer
           ? {
               ...before,
+              ...((answer.error === GOOGLE_VERIFICATION ||
+                this.needsVerification(providerId, accountId)) && {
+                verificationRequired: true,
+                limits: null,
+              }),
               error: answer.error,
               failures,
               triedAt: now,
@@ -148,6 +183,10 @@ export class UsageBook {
               limits: {
                 providerId,
                 windows: answer.windows,
+                ...(answer.accountPlan && { accountPlan: answer.accountPlan }),
+                ...(answer.creditsAvailable !== undefined
+                  ? { creditsAvailable: answer.creditsAvailable }
+                  : {}),
                 asOf: new Date(now).toISOString(),
                 source: 'Asked the provider',
               },
@@ -158,6 +197,7 @@ export class UsageBook {
             };
       this.waiting.delete(key);
       this.set(key, note);
+      if (!('error' in answer)) this.onChange?.(providerId, accountId);
       return note;
     });
     this.waiting.set(key, reading);

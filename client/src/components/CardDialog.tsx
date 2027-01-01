@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from 'react';
-import { ProviderIcon } from './icons';
+import { KeyboardIcon, ProviderIcon } from './icons';
 import { Link, useNavigate } from 'react-router';
 import {
   CARD_STATUSES,
@@ -611,7 +611,9 @@ export function CardDialog({
               <label id="hand-label">Get it done</label>
               {liveSessionId !== null && (
                 <p style={{ margin: 0 }}>
-                  <Link to={`/workspace?open=${liveSessionId}`}>⌨ Open live terminal</Link>{' '}
+                  <Link to={`/workspace?open=${liveSessionId}`}>
+                    <KeyboardIcon size={14} /> Open live terminal
+                  </Link>{' '}
                   <span className="faint" style={{ fontSize: 12.5 }}>
                     · a session is already working on this card
                   </span>
@@ -655,6 +657,7 @@ export function CardDialog({
                       return {
                         value: x.id,
                         label: x.name,
+                        icon: <ProviderIcon id={x.providerId} size={14} />,
                         hint: [
                           cli !== x.name ? cli : null,
                           cards.length ? `on ${cards.join(', ')}` : null,
@@ -673,6 +676,9 @@ export function CardDialog({
                       ...projectBots.map((b) => ({
                         value: b.id as number | string,
                         label: b.name,
+                        icon: b.targets[0] ? (
+                          <ProviderIcon id={b.targets[0].providerId} size={14} />
+                        ) : undefined,
                         hint: b.title,
                       })),
                       ...projectRooms.map((r) => ({

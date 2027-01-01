@@ -1,6 +1,6 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import type { ProviderLimits } from '../../shared/limits.js';
-import type { ModelTarget } from '../../shared/team.js';
+import { OWN_LOGIN, type ModelTarget } from '../../shared/team.js';
 import { ModelChooser } from './models.js';
 
 const target: ModelTarget = {
@@ -10,6 +10,47 @@ const target: ModelTarget = {
   accountId: null,
 };
 const MINUTE = 60_000;
+
+it('clears only the renewed default login and its wait count', () => {
+  const now = Date.now();
+  const chooser = new ModelChooser(
+    () => null,
+    () => now,
+  );
+  const added = { ...target, accountId: 3 };
+  for (const login of [target, added]) chooser.hold(login, 'usage_limit', null);
+  const first = chooser.held(target)!.until;
+  chooser.renewed('claude', null);
+  expect(chooser.held(target)).toBeNull();
+  expect(chooser.held(added)).not.toBeNull();
+  chooser.hold(target, 'usage_limit', null);
+  expect(chooser.held(target)!.until).toBe(first);
+});
+
+it('allows remaining credits past a full window but still respects a refusal from the provider', () => {
+  const now = Date.now();
+  const codex = { ...target, providerId: 'codex' };
+  const chooser = new ModelChooser(
+    () => ({
+      providerId: 'codex',
+      windows: [
+        {
+          label: 'Weekly',
+          windowMinutes: 10_080,
+          usedPercent: 100,
+          resetsAt: new Date(now + MINUTE).toISOString(),
+        },
+      ],
+      asOf: new Date(now).toISOString(),
+      source: 'test',
+      creditsAvailable: true,
+    }),
+    () => now,
+  );
+  expect(chooser.choose([codex], 15)).toBe(codex);
+  chooser.hold(codex, 'usage_limit', null);
+  expect(chooser.choose([codex], null)).toBeNull();
+});
 
 it('waits longer for each limit in a row that states no end, until one works', () => {
   let now = Date.parse('2026-12-25T10:00:00Z');
@@ -176,4 +217,73 @@ it('waits for the login that is free first, and not at all for one that only fai
   // With a moment for the provider to start the next window.
   const wait = Date.parse(chooser.blocked([target, other]).until!) - now;
   expect(Math.floor(wait / MINUTE)).toBe(60);
+});
+
+it('normalizes OWN_LOGIN to null for usage lookups, holds, and clears', () => {
+  const read = vi.fn(() => null);
+  const chooser = new ModelChooser(read);
+  const pinnedOwn = { ...target, providerId: 'codex', accountId: OWN_LOGIN };
+  const plainOwn = { ...target, providerId: 'codex', accountId: null };
+  chooser.hold(plainOwn, 'usage_limit', null);
+  expect(chooser.held(pinnedOwn)).not.toBeNull();
+  expect(read).not.toHaveBeenCalledWith('codex', OWN_LOGIN);
+  chooser.clear(pinnedOwn);
+  expect(chooser.held(plainOwn)).toBeNull();
+});
+
+it('clears a stated limit when the full window was already recorded at hold time and later recovers', () => {
+  let now = Date.parse('2026-12-25T10:00:00Z');
+  const until = new Date(now + 5 * 60 * MINUTE).toISOString();
+  let used = 100;
+  let asOf = now;
+  const chooser = new ModelChooser(
+    () => ({
+      providerId: 'codex',
+      asOf: new Date(asOf).toISOString(),
+      source: '',
+      windows: [{ label: '5-hour', windowMinutes: 300, usedPercent: used, resetsAt: until }],
+    }),
+    () => now,
+  );
+  const codex = { ...target, providerId: 'codex' };
+  chooser.hold(codex, 'usage_limit', until);
+  now += 2 * MINUTE;
+  asOf = now;
+  used = 30;
+  expect(chooser.held(codex)).toBeNull();
+});
+
+it('ignores windows marked resetSinceReport and releases holds once credits appear', () => {
+  let now = Date.parse('2026-12-25T10:00:00Z');
+  const until = new Date(now + 2 * 60 * MINUTE).toISOString();
+  let creditsAvailable = false;
+  let resetSinceReport = true;
+  let asOf = now;
+  const chooser = new ModelChooser(
+    () => ({
+      providerId: 'codex',
+      asOf: new Date(asOf).toISOString(),
+      source: '',
+      creditsAvailable,
+      windows: [
+        {
+          label: '5-hour',
+          windowMinutes: 300,
+          usedPercent: 100,
+          resetsAt: until,
+          resetSinceReport,
+        },
+      ],
+    }),
+    () => now,
+  );
+  const codex = { ...target, providerId: 'codex' };
+  expect(chooser.held(codex)).toBeNull();
+  resetSinceReport = false;
+  chooser.hold(codex, 'usage_limit', until);
+  expect(chooser.held(codex)).not.toBeNull();
+  now += 2 * MINUTE;
+  asOf = now;
+  creditsAvailable = true;
+  expect(chooser.held(codex)).toBeNull();
 });

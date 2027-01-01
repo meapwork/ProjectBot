@@ -1,9 +1,11 @@
 import type { ProviderAccounts } from '../../../shared/accounts';
 import { OWN_LOGIN, type ModelTarget } from '../../../shared/team';
-import type { ToolModels } from '../../../shared/models';
+import { namedModels, type ToolModels } from '../../../shared/models';
+import { ModelMenu } from '../team/ModelMenu';
 import { Dropdown, type DropdownOption } from './Dropdown';
-import { PROVIDER_LABELS, ProviderIcon } from './icons';
-import { loginFrom, loginOptions, loginValue, OWN_LABEL } from './useAccounts';
+import { ArrowDownIcon, ArrowUpIcon, PROVIDER_LABELS, ProviderIcon, TrashIcon } from './icons';
+import { readyMember } from './useAccounts';
+import { loginText } from './loginLabel';
 import { defaultModel, effortWords, modelLabel, useModels } from './useModels';
 import './target-list.css';
 
@@ -31,7 +33,8 @@ export function ModelDropdown({
     <Dropdown
       label={label}
       value={value ?? ''}
-      options={modelOptions(useModels(providerId), value)}
+      placeholder="Choose a model"
+      options={modelOptions(useModels(providerId), value, providerId)}
       searchPlaceholder="Search models…"
       onChange={(model) => onChange(model || null)}
     />
@@ -41,23 +44,31 @@ export function ModelDropdown({
 export function modelOptions(
   list: ToolModels | null,
   value: string | null,
+  providerId?: string,
 ): DropdownOption<string>[] {
-  const models = list?.models.filter((m) => m.id !== 'default') ?? [];
-  const usual = defaultModel(list);
+  const models = namedModels(list?.models ?? []);
+  const icon = providerId ? <ProviderIcon id={providerId} size={14} /> : undefined;
   return [
-    {
-      value: '',
-      label: usual ? `Default (${usual.label})` : 'Default model',
-      sub: list?.error && !models.length ? `No list: ${list.error}` : undefined,
-    },
+    ...(!models.length && !value
+      ? [
+          {
+            value: '',
+            label: !list || list.pending ? 'Loading models…' : 'No models available',
+            title: list?.error ?? undefined,
+            disabled: true,
+            icon,
+          },
+        ]
+      : []),
     ...models.map((m) => ({
       value: m.id,
       label: m.label,
       sub: m.description ?? undefined,
       title: m.id,
+      icon,
     })),
-    ...(value && !models.some((m) => m.id === value)
-      ? [{ value, label: value, hint: models.length ? 'not in its list' : undefined }]
+    ...(value && value !== 'default' && !models.some((m) => m.id === value)
+      ? [{ value, label: value, hint: models.length ? 'not in its list' : undefined, icon }]
       : []),
   ];
 }
@@ -70,44 +81,24 @@ export function effortsOf(list: ToolModels | null, target: ModelTarget): string[
   return now && !known.includes(now) ? [...known, now] : known;
 }
 
-function EffortDropdown({
-  label,
-  target,
-  onChange,
-}: {
-  label: string;
-  target: ModelTarget;
-  onChange: (effort: string | null) => void;
-}) {
-  const efforts = effortsOf(useModels(target.providerId), target);
-  if (!efforts.length) return null;
-  return (
-    <Dropdown
-      label={label}
-      value={target.reasoningEffort ?? ''}
-      searchable={false}
-      options={[
-        { value: '', label: 'Default effort' },
-        ...efforts.map((value) => ({ value, label: `${effortWords(value)} effort` })),
-      ]}
-      onChange={(value) => onChange(value || null)}
-    />
-  );
-}
-
 /** "Claude Code · Haiku 5.5 · low effort · Work" */
 export function targetText(t: ModelTarget, accounts: ProviderAccounts[] = []): string {
+  const provider = accounts.find((p) => p.providerId === t.providerId);
+  const poolCount = (provider?.accounts ?? []).filter(readyMember).length;
+  const pinned = provider?.accounts.find(
+    (a) => a.id === (t.accountId === OWN_LOGIN ? null : t.accountId),
+  );
   const account =
     t.accountId === null
-      ? null
-      : t.accountId === OWN_LOGIN
-        ? OWN_LABEL.toLowerCase()
-        : (accounts
-            .find((p) => p.providerId === t.providerId)
-            ?.accounts.find((a) => a.id === t.accountId)?.label ?? `account ${t.accountId}`);
+      ? provider?.pool && poolCount > 1
+        ? 'pool'
+        : null
+      : pinned
+        ? loginText(pinned)
+        : `Account ${t.accountId || 1}`;
   return [
     PROVIDER_LABELS[t.providerId] ?? t.providerId,
-    t.model && modelLabel(t.providerId, t.model),
+    t.model && modelLabel(t.providerId, t.model, t.accountId),
     t.reasoningEffort && `${effortWords(t.reasoningEffort).toLowerCase()} effort`,
     account,
   ]
@@ -126,15 +117,19 @@ export function TargetList({
   targets,
   providers,
   accounts,
+  shared = false,
   max,
   legend = 'Models, first choice first',
+  hideLegend = false,
   onChange,
 }: {
   targets: ModelTarget[];
   providers: readonly string[];
-  accounts: ProviderAccounts[];
+  accounts?: ProviderAccounts[];
+  shared?: boolean;
   max: number;
   legend?: string;
+  hideLegend?: boolean;
   onChange: (targets: ModelTarget[]) => void;
 }) {
   const set = (index: number, patch: Partial<ModelTarget>) =>
@@ -146,105 +141,93 @@ export function TargetList({
   };
   return (
     <fieldset className="target-list">
-      <legend>{legend}</legend>
-      {targets.map((t, i) => {
-        const place = i === 0 ? 'the first choice' : `backup ${i}`;
-        const which = i === 0 ? '' : `, backup ${i}`;
-        const logins = loginOptions(accounts, t.providerId, t.accountId);
-        return (
-          <div className="target-row" key={i}>
-            {targets.length > 1 && (
-              <span className="target-rank">{i === 0 ? 'First choice' : `Backup ${i}`}</span>
-            )}
-            <div className="target-fields">
-              <Dropdown
-                label={`AI tool${which}`}
-                value={t.providerId}
-                options={toolOptions(providers)}
-                // Another CLI has its own models, efforts and accounts.
-                onChange={(providerId) =>
-                  set(i, { providerId, model: null, reasoningEffort: null, accountId: null })
-                }
-              />
-              <ModelDropdown
-                label={`Model${which}`}
-                providerId={t.providerId}
-                value={t.model}
-                // Another model has its own effort levels.
-                onChange={(model) => set(i, { model, reasoningEffort: null })}
-              />
-              <EffortDropdown
-                label={`Effort${which}`}
-                target={t}
-                onChange={(reasoningEffort) => set(i, { reasoningEffort })}
-              />
-              {logins && (
-                <Dropdown
-                  label={`Login${which}`}
-                  value={loginValue(t.accountId)}
-                  options={logins}
-                  onChange={(value) => set(i, { accountId: loginFrom(value) })}
-                />
+      <legend className={hideLegend ? 'sr-only' : 'target-legend'}>{legend}</legend>
+      <div className="target-group">
+        {targets.map((t, i) => {
+          const place = i === 0 ? 'the first choice' : `backup ${i}`;
+          const which = i === 0 ? '' : `, backup ${i}`;
+          return (
+            <div
+              className={`target-row${i === 0 && targets.length > 1 ? ' is-primary' : ''}`}
+              key={i}
+            >
+              {targets.length > 1 && (
+                <div className="target-head">
+                  <span className="target-rank">
+                    <span className="target-step" aria-hidden="true">
+                      {i + 1}
+                    </span>
+                    <span>{i === 0 ? 'First choice' : `Backup ${i}`}</span>
+                  </span>
+                  <div className="target-actions">
+                    <button
+                      type="button"
+                      className="target-action"
+                      aria-label={`Move ${place} up`}
+                      title={`Move ${place} up`}
+                      disabled={i === 0}
+                      onClick={() => swap(i, i - 1)}
+                    >
+                      <ArrowUpIcon size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="target-action"
+                      aria-label={`Move ${place} down`}
+                      title={`Move ${place} down`}
+                      disabled={i === targets.length - 1}
+                      onClick={() => swap(i, i + 1)}
+                    >
+                      <ArrowDownIcon size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="target-action is-remove"
+                      aria-label={`Remove ${place}`}
+                      title={`Remove ${place}`}
+                      disabled={targets.length === 1}
+                      onClick={() => onChange(targets.filter((_, x) => x !== i))}
+                    >
+                      <TrashIcon size={14} />
+                    </button>
+                  </div>
+                </div>
               )}
+              <ModelMenu
+                variant="field"
+                name={place}
+                ariaLabel={`Model${which}`}
+                target={t}
+                providers={providers}
+                accounts={accounts}
+                showAccounts={!shared}
+                onChoose={(next) => set(i, next)}
+              />
             </div>
-            {targets.length > 1 && (
-              <div className="target-actions">
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  aria-label={`Move ${place} up`}
-                  disabled={i === 0}
-                  onClick={() => swap(i, i - 1)}
-                >
-                  Up
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  aria-label={`Move ${place} down`}
-                  disabled={i === targets.length - 1}
-                  onClick={() => swap(i, i + 1)}
-                >
-                  Down
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  aria-label={`Remove ${place}`}
-                  disabled={targets.length === 1}
-                  onClick={() => onChange(targets.filter((_, x) => x !== i))}
-                >
-                  Remove
-                </button>
-              </div>
-            )}
-          </div>
-        );
-      })}
-      {/* The same tool twice is fine: another model, or another login. */}
-      {max > 1 && (
-        <button
-          type="button"
-          className="btn btn-sm"
-          disabled={targets.length >= max}
-          onClick={() =>
-            onChange([
-              ...targets,
-              {
-                // The next tool in the owner's order that is not in the list yet.
-                providerId:
-                  providers.find((id) => !targets.some((t) => t.providerId === id)) ??
-                  targets.at(-1)!.providerId,
-                model: null,
-                reasoningEffort: null,
-                accountId: null,
-              },
-            ])
-          }
-        >
-          Add a backup
-        </button>
-      )}
+          );
+        })}
+        {/* The same tool twice is fine: another model, or another login. */}
+        {max > 1 && (
+          <ModelMenu
+            variant="add"
+            name="a backup"
+            ariaLabel="Add a backup"
+            disabled={targets.length >= max}
+            target={{
+              providerId:
+                providers.find((id) => !targets.some((t) => t.providerId === id)) ??
+                targets.at(-1)!.providerId,
+              model: null,
+              reasoningEffort: null,
+              accountId: null,
+            }}
+            providers={providers}
+            accounts={accounts}
+            showAccounts={!shared}
+            onChoose={(next) => onChange([...targets, next])}
+          />
+        )}
+      </div>
     </fieldset>
   );
 }

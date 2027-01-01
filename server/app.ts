@@ -2,6 +2,9 @@ import { MAX_NAMED_FILES } from '../shared/types.js';
 import { MessageFiles } from './team/messageFiles.js';
 import { registerAccountRoutes } from './accounts/routes.js';
 import { AccountService } from './accounts/service.js';
+import { loginInUse, releaseLoginPins } from './accounts/removal.js';
+import { OpenCodeProvidersStore } from './accounts/openCodeProviders.js';
+import { registerOpenCodeProvidersRoutes } from './accounts/openCodeProvidersRoutes.js';
 import { ProviderEnvStore } from './accounts/providerEnv.js';
 import { registerProviderEnvRoutes } from './accounts/providerEnvRoutes.js';
 import type { SpecialistTarget } from '../shared/specialists.js';
@@ -15,6 +18,7 @@ import { registerDesktopRoutes, registerScreenUseRoutes } from './desktop/routes
 import { Voice } from './desktop/voice.js';
 import { BotDesktops } from './desktop/service.js';
 import { VaultKey } from './vault/key.js';
+import { registerKeyAskRoutes } from './vault/asks.js';
 import { VaultKeys } from './vault/keys.js';
 import { registerToolProxy } from './toolServers/proxy.js';
 import { SignInFlow, SignInStore } from './toolServers/signIns.js';
@@ -40,6 +44,7 @@ import { registerSpecialistRoutes } from './specialists/routes.js';
 import { SpecialistService } from './specialists/service.js';
 import { supervisorPort } from './team/port.js';
 import { restIdleBots } from './team/rest.js';
+import { DiskWatch } from './diskWatch.js';
 import { FollowUps } from './team/followUps.js';
 import { FollowUpNotes } from './team/notes.js';
 import { registerMemoryRoutes } from './team/memory.js';
@@ -54,6 +59,7 @@ import { decodeMediaPath, streamMedia } from './mediaPreview.js';
 import { VideoThumbs } from './videoThumbs.js';
 import { streamDownload } from './fileDownload.js';
 import { projectBranches } from './branches.js';
+import { ModelBook } from './agents/models.js';
 import { AntigravityBusy } from './agents/antigravityNative.js';
 import { GrokAccountError } from './agents/grokAccounts.js';
 import { createCardIssue, GitHubIssueError } from './githubIssues.js';
@@ -98,7 +104,8 @@ import {
 } from './projectFiles.js';
 import { PreviewError, parsePreviewPort, proxyPreview } from './preview.js';
 import { PreviewCapture, normaliseCapture, type CaptureRequest } from './previewCapture.js';
-import { PreviewStreams, STREAM_BROWSER_ARGS } from './previewStream.js';
+import { BrowserInputError } from './browser/input.js';
+import { PreviewStreams } from './previewStream.js';
 import { SopFileError, SopStore, checkProject, sopCardText, sopInfo, sopReport } from './sops.js';
 import { config } from './config.js';
 import { detectLocalApps, stopLocalApp } from './localPorts.js';
@@ -255,6 +262,7 @@ export type AppWithAgents = Hono & {
   siteOpen: SiteOpen;
   servers: Servers;
   browsers: BotBrowsers;
+  closePreviews: () => Promise<void>;
   desktops: BotDesktops;
   screenIcon: ScreenIcon;
   goalVerifier: { start(): void; stop(): void };
@@ -325,6 +333,7 @@ export function createApp(
       return c.json({ error: error.issues[0]?.message ?? 'Invalid request' }, 400);
     if (error instanceof AgentError) return c.json({ error: error.message }, error.status);
     if (error instanceof ServerError) return c.json({ error: error.message }, error.status);
+    if (error instanceof BrowserInputError) return c.json({ error: error.message }, 400);
     if (error instanceof PreviewError) return c.json({ error: error.message }, error.status);
     console.error('[api]', error);
     return c.json({ error: 'Internal server error' }, 500);
@@ -388,16 +397,16 @@ export function createApp(
   });
   // The element picker's screenshot (PM-311): a headless browser retakes the page the owner picked
   // from, at the same size and scroll. Read-only like the preview, so every listener may ask.
-  const capture = new PreviewCapture(
-    options.dataDir ?? path.join(os.tmpdir(), 'projectbot-capture'),
-  );
+  const previewDir = options.dataDir ?? path.join(os.tmpdir(), 'projectbot-capture');
+  const capture = new PreviewCapture(previewDir);
   // Starting to mark up a page warms the capture browser, so the screenshot is quick (PM-311).
   app.post('/preview-capture/warm', (c) => {
     capture.warm();
     return c.body(null, 204);
   });
   app.post('/preview-capture', async (c) => {
-    if (!capture.available) throw new PreviewError(502, 'No Chrome or Edge on this computer');
+    if (!capture.available)
+      throw new PreviewError(502, 'No Chrome, Edge or Brave on this computer');
     const body = (await c.req.json().catch(() => null)) as CaptureRequest | null;
     if (!body || typeof body !== 'object')
       throw new PreviewError(400, 'Expected a capture request');
@@ -413,20 +422,7 @@ export function createApp(
   // computer instead of the path mode, which cannot load most apps there (see previewStream.ts).
   // Every listener may use it: the gates have already signed the viewer in.
   // A browser of its own (PM-730): it renders at 2x for sharp frames on high-density screens.
-  // Streams refuse the element picker's browser's DevTools port as well as their own.
-  const streamBlocked = () => {
-    const blocked = ownPorts();
-    const picker = capture.devtoolsPort;
-    if (picker) blocked.add(picker);
-    return blocked;
-  };
-  const streams = new PreviewStreams(
-    new PreviewCapture(options.dataDir ?? path.join(os.tmpdir(), 'projectbot-capture'), undefined, {
-      folder: 'stream-browser',
-      args: STREAM_BROWSER_ARGS,
-    }),
-    streamBlocked,
-  );
+  const streams = new PreviewStreams(new PreviewCapture(previewDir, undefined, 'stream'), ownPorts);
   app.get('/preview-stream', (c) => c.json({ available: streams.available }));
   app.post('/preview-stream', async (c) =>
     c.json(await streams.open(await c.req.json().catch(() => null))),
@@ -481,7 +477,6 @@ export function createApp(
   app.get('/preview/:port', previewHandler);
   app.get('/preview/:port/*', previewHandler);
 
-  registerAgentRoutes(app, db, supervisor, options.dataDir ?? process.cwd());
   const cardLinkWriteBack = new CardLinkWriteBack(db);
   app.get('/projects/:id/card-linking', (c) => {
     const id = parseId(c);
@@ -565,20 +560,17 @@ export function createApp(
   const accounts: AccountService | undefined = options.dataDir
     ? new AccountService(db, options.dataDir, {
         key: vaultKey,
-        inUse: (id) =>
-          db
-            .prepare(
-              `SELECT 1 FROM agent_sessions
-               WHERE status = 'running' AND json_extract(command_json, '$.accountId') = ?1
-               UNION ALL SELECT 1 FROM specialist_runs, json_each(attempts)
-               WHERE status = 'running' AND json_extract(value, '$.target.accountId') = CAST(?1 AS TEXT)
-                 AND json_extract(value, '$.outcome') = 'running'`,
-            )
-            .get(id) !== undefined,
+        inUse: (id, provider): boolean =>
+          loginInUse(db, id, provider) ||
+          lookBacks.usingLogin(provider, id) ||
+          team.startingLogin(provider, id),
+        releaseIdle: (id) => team.releaseIdleLogin(id),
+        releasePins: (id, provider) => releaseLoginPins(db, id, provider),
         uses: () => team.loginUses(),
         bots: (providerId) => team.botsOn(providerId),
       })
     : undefined;
+  registerAgentRoutes(app, db, supervisor, options.dataDir ?? process.cwd(), accounts);
   if (accounts) {
     supervisor.useAccounts(accounts);
     registerAccountRoutes(app, accounts);
@@ -589,6 +581,12 @@ export function createApp(
   supervisor.botKeys = (projectId, bot) => vaultKeys.env(projectId, bot);
   const providerEnv = new ProviderEnvStore(db, vaultKey);
   registerProviderEnvRoutes(app, providerEnv);
+  const openCodeProviders = new OpenCodeProvidersStore(db, vaultKey);
+  registerOpenCodeProvidersRoutes(app, openCodeProviders);
+  providerEnv.extraEnv = (providerId, env) =>
+    providerId === 'opencode' ? openCodeProviders.mergeEnv(env) : Promise.resolve(env);
+  providerEnv.extraMark = (providerId) =>
+    providerId === 'opencode' ? openCodeProviders.mark() : '';
   supervisor.providerEnv = (providerId) => providerEnv.envFor(providerId);
   // MCP servers that chosen bots get (docs/TOOL-SERVERS.md).
   const toolSignIns = new SignInStore(db, vaultKey);
@@ -616,15 +614,23 @@ export function createApp(
     ),
   );
   providerEnv.changed = (providerId) => team.loginRenewed(providerId);
+  openCodeProviders.changed = () => team.loginRenewed('opencode');
   // Only to take them out of what is kept of its steps.
-  team.secretsOf = async (projectId, agentId) =>
-    (
-      await Promise.all([
+  team.secretsOf = async (projectId, agentId) => {
+    const [envs, customKeys] = await Promise.all([
+      Promise.all([
         vaultKeys.env(projectId, agentId),
         ...TOOL_ORDER.map((id) => providerEnv.envFor(id)),
-      ])
-    ).flatMap((env) => Object.values(env));
-  if (accounts) accounts.renewed = (providerId, id) => team.loginRenewed(providerId, id);
+      ]),
+      openCodeProviders.secrets(),
+    ]);
+    return [...envs.flatMap((env) => Object.values(env)), ...customKeys];
+  };
+  if (accounts) {
+    accounts.renewed = (providerId, id) => team.loginRenewed(providerId, id);
+    accounts.poolChanged = (providerId, restored) => team.poolChanged(providerId, restored);
+    accounts.usageChanged = (providerId, id) => team.usageChanged(providerId, id);
+  }
   const subagentTools = new SubagentTools(db, toolServers);
   const suggestions = new ToolSuggestions(
     db,
@@ -658,6 +664,8 @@ export function createApp(
   registerToolProxy(app, db, team, toolServers, toolSignIns, subagentTools, training);
   supervisor.onStructured = () => team.poke();
   const notes = new FollowUpNotes(db, team);
+  team.onTurnCompleted = (thread, m, answer) =>
+    notes.reviewCompletedTurn(thread, m.started_at ?? m.created_at, answer);
   const followUps = new FollowUps(
     db,
     async (id, folder) => {
@@ -683,6 +691,7 @@ export function createApp(
   }
   registerSkillRoutes(app, db, team);
   registerBotDraftRoutes(app, db, team);
+  registerKeyAskRoutes(app, db, team, vaultKeys);
   registerMemoryRoutes(app, db, team);
   // PROJECTBOT_SSH_CONFIG: another file than ~/.ssh/config.
   const servers = new Servers(db, { config: process.env.PROJECTBOT_SSH_CONFIG || undefined });
@@ -725,18 +734,27 @@ export function createApp(
   // How long each part of a request at the robot takes. It is for whoever works on ProjectBot.
   const screenTimes =
     process.env.NODE_ENV === 'production' ? undefined : new ScreenLatency(iconData);
+  const realtime = new RealtimeService(db, vaultKey, {
+    stopScreenUse: () => desktops.stopDirect(),
+  });
+  registerRealtimeRoutes(app, realtime);
+  const speech = {
+    source: siblingScript('desktop-voice.cs'),
+    built: path.join(iconData, 'desktop-helper'),
+    dir: path.join(iconData, 'voice'),
+  };
   const icon: ScreenIcon = new ScreenIcon(db, {
     times: screenTimes,
     source: siblingScript('desktop-icon.cs'),
     dir: path.join(iconData, 'desktop-helper'),
     // The icon opens nothing but this computer's own address.
     address: pageAddress,
-    team: iconTeam(team, desktops),
-    voice: new Voice({
-      source: siblingScript('desktop-voice.cs'),
-      built: path.join(iconData, 'desktop-helper'),
-      dir: path.join(iconData, 'voice'),
-    }),
+    team: iconTeam(team, desktops, realtime),
+    voices: {
+      en: new Voice(speech),
+      vi: new Voice(speech, 'vi'),
+      auto: new Voice(speech, 'auto'),
+    },
   });
   registerScreenUseRoutes(app, icon, screenTimes);
   const lending = new SignInLending(db, browsers);
@@ -759,6 +777,18 @@ export function createApp(
   // This computer in the owner's account at projectbot.me (docs/WEB-APP.md).
   const siteLink = new SiteLink(db, vaultKey);
   const siteOpen = new SiteOpen(db, siteLink);
+  siteLink.onLinked = async (open) => {
+    if (open) await siteOpen.turnOn().catch((e) => console.warn('[site]', (e as Error).message));
+  };
+  if (options.dataDir) {
+    const disks = new DiskWatch([
+      { folder: options.dataDir, holds: "ProjectBot's data" },
+      // The AI tools keep their logins and conversations there.
+      { folder: os.homedir(), holds: 'your home folder' },
+    ]);
+    team.diskTrouble = () => disks.trouble();
+    routines.onHold = () => (disks.full() ? 'A drive of this computer was nearly full' : null);
+  }
   team.newBrowsers = () => siteOpen.newBrowsers();
   siteOpen.hooks = {
     wanted: () => routineHooks.fromInternet(),
@@ -774,9 +804,11 @@ export function createApp(
   };
   routineHooks.onInternet = () => void siteOpen.sync();
   registerSiteLinkRoutes(app, siteLink, siteOpen);
-  const realtime = new RealtimeService(db, vaultKey);
-  registerRealtimeRoutes(app, realtime);
+  const modelBook = accounts?.models ?? new ModelBook(db);
   const specialists = new SpecialistService(db, {
+    prepareModels: async (targets) => accounts?.prepareModels(targets),
+    fullModel: (providerId, name, id) =>
+      modelBook.fullName(providerId, name, id === null ? null : Number(id)),
     dataDir: options.dataDir ?? path.dirname(logDir),
     projectPath: (id) => store.getProjectRow(db, id)?.path ?? null,
     accountEnv: (id) => accounts?.env(Number(id)) ?? {},
@@ -784,15 +816,25 @@ export function createApp(
     accountHome: (id) => accounts?.homeOf(Number(id)).home ?? '',
     withKey: async (id, env) => (await accounts?.withKey(Number(id), env)) ?? env,
     accountOverrides: (id) => accounts?.overrides(Number(id)) ?? [],
-    logins: (id) => (accounts?.inTurn(id) ?? [null]).map((a) => (a === null ? null : String(a))),
-    held: (t) => team.models.held(model(t)),
+    logins: (id, model, reasoningEffort) =>
+      (accounts?.inTurn(id, { model, reasoningEffort }) ?? [null]).map((a) =>
+        a === null ? null : String(a),
+      ),
+    held: (t) =>
+      t.accountId && accounts?.leaving(Number(t.accountId))
+        ? 'This account is waiting for removal.'
+        : team.models.held(model(t)),
     low: (t, percent) => team.models.low(model(t), percent),
     hold: (t, kind, resetsAt) => team.models.hold(model(t), kind, resetsAt ?? null),
     tools: subagentTools,
   });
   registerSpecialistRoutes(app, specialists);
-  const lookBacks = new LookBacks(db, team, {
-    login: (providerId) => accounts?.inTurn(providerId)[0] ?? null,
+  const lookBacks: LookBacks = new LookBacks(db, team, {
+    fullModel: (providerId, name, id) => modelBook.fullName(providerId, name, id),
+    login: async (providerId, model) => {
+      await accounts?.prepareModels([{ providerId, model }]);
+      return accounts ? accounts.pick(providerId, { model }) : null;
+    },
     way: async ({ providerId, accountId: id }) => ({
       accountEnv: {
         ...(id === null ? {} : accounts?.env(id)),
@@ -821,6 +863,7 @@ export function createApp(
     notes,
     desktops,
     realtime,
+    vaultKeys,
   );
 
   // ---- Projects -------------------------------------------------------------------------------
@@ -1520,6 +1563,9 @@ export function createApp(
     siteOpen,
     servers,
     browsers,
+    closePreviews: async () => {
+      await Promise.all([streams.closeAll(), capture.close()]);
+    },
     desktops,
     screenIcon: icon,
     goalVerifier,

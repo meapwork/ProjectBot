@@ -1,3 +1,4 @@
+import { useProjectChoices } from '../lib/projectAdditions';
 import { ProjectOfChat } from '../components/namedFiles';
 import { usePageTitle } from '../components/usePageTitle';
 import './agents-toolbar.css';
@@ -199,7 +200,7 @@ export function WorkspacePage() {
   const [sessions, setSessions] = useState<AgentSession[] | null>(
     () => cachedSessions?.filter((s) => !s.orchestratorId) ?? null,
   );
-  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const projects = useProjectChoices();
   const [providers, setProviders] = useState<AgentProviderStatus[]>([]);
   const [error, setError] = useState<string | null>(null);
 
@@ -259,10 +260,6 @@ export function WorkspacePage() {
         setLayout(saved);
       },
       (e: Error) => active && setError(e.message),
-    );
-    api.listProjects().then(
-      (p) => active && setProjects(p),
-      () => undefined,
     );
     api.listProviders().then(
       (p) => active && setProviders(p),

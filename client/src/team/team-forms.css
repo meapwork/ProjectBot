@@ -1,0 +1,473 @@
+/* Grouped collapsible disclosure cards, multi-step routine cards, and weekday pills. */
+
+.team-more {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+.team-more > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 8px 12px;
+  border-radius: var(--radius-lg);
+  color: var(--text);
+  font-size: var(--text-base);
+  line-height: var(--leading-base);
+  font-weight: var(--weight-ui);
+  letter-spacing: var(--tracking-snug);
+  list-style: none;
+  cursor: pointer;
+  transition: background var(--motion-fast);
+}
+.team-more > summary::-webkit-details-marker {
+  display: none;
+}
+.team-more > summary:hover {
+  background: var(--fill);
+}
+.team-more > summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.team-more[open] {
+  display: block;
+  gap: 0;
+}
+.team-more[open] > summary {
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+.team-more-chevron {
+  flex: none;
+  color: var(--text-2);
+  transition: transform var(--motion-fast);
+}
+.team-more[open] > summary > .team-more-chevron {
+  transform: rotate(90deg);
+}
+.team-more-meta {
+  flex: none;
+  max-width: 50%;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-more-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding: 12px;
+  border-top: 1px solid var(--border);
+}
+.team-more .team-more {
+  background: var(--surface);
+}
+.team-more .bot-rules {
+  margin-top: 0;
+}
+.team-more .bot-rules-words {
+  margin: 0;
+}
+.team-more-body .input,
+.team-more-body .textarea,
+.team-more-body .dropdown-trigger {
+  background: var(--surface-raised);
+}
+.project-links {
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.project-links > p {
+  margin: 0;
+}
+.project-links > .btn {
+  align-self: flex-start;
+}
+.project-link-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.project-link-row > :is(span, .field) {
+  min-width: 0;
+  flex: 1;
+}
+.project-link-row > svg {
+  flex: none;
+  color: var(--text-2);
+}
+.project-link-edit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.project-link-edit .icon-round {
+  align-self: end;
+}
+.project-link-ends {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(148px, 100%), 1fr));
+  gap: 8px;
+  align-items: end;
+}
+
+/* Routine multi-step cards */
+.routine-sequence.is-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+  padding-left: 0;
+  border-left: 0;
+}
+.routine-step-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+.routine-step-card .textarea,
+.routine-step-card .dropdown-trigger {
+  background: var(--surface-raised);
+}
+.routine-step-card .target-rank label {
+  cursor: pointer;
+}
+.routine-add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  margin-top: 8px;
+}
+
+/* Branch connection remove icon aligns nicely on desktop and phone */
+.routine-link-row .target-action {
+  justify-self: end;
+}
+
+/* Weekday pill chips */
+.routine-days.is-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.routine-day {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--fill);
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  font-weight: var(--weight-ui);
+  user-select: none;
+  cursor: pointer;
+  transition:
+    background var(--motion-fast),
+    color var(--motion-fast),
+    border-color var(--motion-fast);
+}
+.routine-day:hover {
+  background: var(--fill-hover);
+  color: var(--text);
+}
+.routine-day:has(input:checked) {
+  border-color: var(--inverse);
+  background: var(--inverse);
+  color: var(--on-inverse);
+}
+.routine-day:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.routine-day input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (pointer: coarse) {
+  .team-more > summary {
+    min-height: 46px;
+  }
+  .routine-day {
+    min-height: 40px;
+  }
+}
+
+.bot-appearance {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+.bot-appearance-trigger {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+}
+.bot-appearance-trigger:hover .btn {
+  background: var(--fill-hover);
+}
+.bot-appearance-summary {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.bot-appearance-summary .muted {
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.bot-appearance-panel,
+.bot-appearance-section {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.bot-appearance-panel {
+  margin: 0 14px;
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+  gap: 20px;
+}
+.bot-appearance-row,
+.bot-appearance-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.bot-appearance-row {
+  justify-content: space-between;
+}
+.bot-avatar-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  justify-items: center;
+  row-gap: 14px;
+}
+.bot-avatar-pick {
+  position: relative;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+.bot-avatar-pick:hover {
+  box-shadow: 0 0 0 4px var(--fill-hover);
+}
+.bot-avatar-pick[aria-pressed='true'],
+.bot-color-swatch[aria-pressed='true'] > span,
+.bot-color-swatch > .is-selected {
+  box-shadow:
+    0 0 0 2px var(--surface),
+    0 0 0 4px var(--text);
+}
+.bot-avatar-pick:focus-visible {
+  outline-offset: 5px;
+}
+.bot-avatar-check {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  display: grid;
+  place-items: center;
+  width: 21px;
+  height: 21px;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  background: var(--inverse);
+  color: var(--on-inverse);
+}
+.bot-color-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+}
+.bot-color-swatch {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  cursor: pointer;
+}
+.bot-color-swatch > span {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+}
+.bot-color-swatch:hover > span {
+  outline: 2px solid var(--border-strong);
+  outline-offset: 1px;
+}
+.bot-color-swatch.is-auto > span {
+  border: 1px solid var(--border-control);
+}
+.bot-color-swatch.is-auto > span::before {
+  content: '';
+  width: 100%;
+  height: 1px;
+  background: var(--text-2);
+  transform: rotate(-45deg);
+}
+.bot-color-swatch.is-custom > span:not(.is-selected) {
+  border: 1px dashed var(--border-control);
+}
+.bot-color-swatch.is-custom input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.bot-color-swatch.is-custom:has(:focus-visible) {
+  outline: 2px solid var(--focus);
+}
+@media (max-width: 768px), (any-pointer: coarse) {
+  .bot-appearance-actions .btn,
+  .bot-color-swatch {
+    min-height: 44px;
+  }
+}
+@media (max-width: 373px) {
+  .bot-appearance-trigger {
+    gap: 8px;
+    padding: 10px;
+  }
+  .bot-appearance-panel {
+    margin: 0 10px;
+    padding: 8px 0;
+    gap: 12px;
+  }
+  .bot-appearance-section {
+    gap: 8px;
+  }
+  .bot-avatar-grid {
+    row-gap: 12px;
+  }
+  .bot-avatar-pick > .agent-avatar {
+    max-width: 48px;
+    max-height: 48px;
+  }
+  .bot-color-grid {
+    grid-template-columns: repeat(5, 1fr);
+  }
+}
+
+dialog.team-dialog.is-bot-drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  width: min(440px, 100vw);
+  height: 100dvh;
+  max-height: 100dvh;
+  border: 0;
+  border-left: 1px solid var(--border);
+  border-radius: 0;
+  box-shadow: var(--shadow-lg);
+  padding: 0;
+  overflow: hidden;
+}
+dialog.team-dialog.is-bot-drawer::backdrop {
+  /* Keep the chat readable while the owner checks the bot's settings. */
+  background: transparent;
+  backdrop-filter: none;
+}
+dialog.team-dialog.is-bot-drawer > form {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.bot-drawer-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 52px;
+  padding: 8px 10px 8px 18px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.bot-drawer-head h2 {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15.5px;
+  line-height: 22px;
+  min-width: 0;
+}
+.bot-drawer-head > .icon-round {
+  width: 32px;
+  height: 32px;
+}
+dialog.team-dialog.is-bot-drawer .dialog-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+dialog.team-dialog.is-bot-drawer .dialog-footer {
+  flex: none;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+@media (max-width: 768px) {
+  dialog.team-dialog.is-bot-drawer {
+    width: 100vw;
+    border-left: 0;
+  }
+  .bot-drawer-head > .icon-round {
+    width: 40px;
+    height: 40px;
+  }
+}

@@ -2,14 +2,15 @@ import { onBack } from '../lib/ask';
 import { serialPoll } from '../lib/serialPoll';
 import { usePageTitle } from '../components/usePageTitle';
 import {
-  ActivityIcon,
   ArchiveIcon,
   BoardIcon,
   KeyIcon,
   KeyboardIcon,
+  SettingsIcon,
   ShieldIcon,
   TerminalIcon,
 } from '../components/icons';
+import { GeneralSettingsPanel } from '../components/GeneralSettingsPanel';
 import {
   Suspense,
   lazy,
@@ -20,7 +21,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { Link, useLocation, useSearchParams } from 'react-router';
 import { sectionHref } from '../sectionMemory';
 import {
   BOARD_PRESETS,
@@ -37,7 +38,7 @@ import { AgentPermissionsPanel } from '../components/AgentPermissionsPanel';
 import { ConfirmDelete } from '../components/ConfirmDelete';
 import { NewBotsModel } from '../components/NewBotsModel';
 import { ToolInstall } from '../components/ToolInstall';
-import { ToolList, updateOf } from '../components/ToolList';
+import { updateOf } from '../components/ToolList';
 import { ToolPage } from '../components/ToolPage';
 import { BackupsPanel } from '../components/BackupsPanel';
 import { CpuBudgetPanel } from '../components/CpuBudgetPanel';
@@ -55,37 +56,53 @@ const TerminalView = lazy(() =>
   import('../components/TerminalView').then((m) => ({ default: m.TerminalView })),
 );
 
-const TABS = ['agents', 'usage', 'access', 'backups', 'boards', 'sops', 'shortcuts'] as const;
+const TABS = ['general', 'agents', 'access', 'boards', 'sops', 'backups', 'shortcuts'] as const;
 type Tab = (typeof TABS)[number];
 const TAB_LABELS: Record<Tab, string> = {
-  agents: 'AI tools',
-  usage: 'Usage',
+  general: 'General',
+  agents: 'AI providers & usage',
   access: 'Access',
-  backups: 'Backups',
   boards: 'Boards',
   sops: 'Project checks',
+  backups: 'Backups',
   shortcuts: 'Shortcuts',
 };
 const TAB_ICONS: Record<Tab, ReactNode> = {
+  general: <SettingsIcon />,
   agents: <TerminalIcon />,
-  usage: <ActivityIcon />,
   access: <KeyIcon />,
-  backups: <ArchiveIcon />,
   boards: <BoardIcon />,
   sops: <ShieldIcon />,
+  backups: <ArchiveIcon />,
   shortcuts: <KeyboardIcon />,
 };
 
 /**
- * Settings: sections grouped into tabs: Agents (CLIs, permissions, CPU budget, installs), Usage,
- * Access (the account, servers, Telegram), Boards and Shortcuts. The tab lives in `?tab=` so it survives reloads.
+ * Settings: sections grouped into tabs in logical order: General (appearance and chat input),
+ * AI tools & usage (defaults, tools, live limits, usage, permissions, CPU budget, installs),
+ * Access (the account, servers, Telegram), Boards, Project checks, Backups, and Shortcuts.
+ * The tab lives in `?tab=` so it survives reloads.
  */
 export function SettingsPage() {
   usePageTitle('Settings');
+  const { hash } = useLocation();
   const [params, setParams] = useSearchParams();
   const requested = params.get('tab');
-  const tab: Tab = TABS.find((t) => t === requested) ?? 'agents';
-  const selectTab = (t: Tab) => setParams(t === 'agents' ? {} : { tab: t }, { replace: true });
+  const tab: Tab =
+    TABS.find((t) => t === requested) ??
+    (params.has('tool') ||
+    requested === 'usage' ||
+    hash === '#usage' ||
+    params.has('days') ||
+    params.has('by')
+      ? 'agents'
+      : hash === '#keyboard-shortcuts'
+        ? 'shortcuts'
+        : 'general');
+  const selectTab = (t: Tab) => setParams(t === 'general' ? {} : { tab: t }, { replace: true });
+  // Keep visited tabs mounted while hidden so switching back never refetches or flashes skeletons.
+  const [visited, setVisited] = useState<ReadonlySet<Tab>>(() => new Set([tab]));
+  if (!visited.has(tab)) setVisited(new Set(visited).add(tab));
   function onTabKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
     const next =
@@ -199,11 +216,13 @@ export function SettingsPage() {
 
   const clis = (providers ?? []).filter((p) => p.id !== 'shell' && p.id !== 'custom');
   const tool = tab === 'agents' ? clis.find((p) => p.id === params.get('tool')) : undefined;
+  const openingTool = tab === 'agents' && providers === null && params.has('tool');
+  const showOverview = visited.has('agents') && !tool && !openingTool;
   const running = (installs ?? []).filter((i) => i.status === 'running').map((i) => i.providerId);
   const old = clis.filter((p) => p.install && updateOf(p, versions[p.id]));
 
   return (
-    <main className="page">
+    <main className="page settings-page">
       <div className="sticky-head one-row phone-tabs-only">
         <div className="page-header">
           <div>
@@ -249,6 +268,16 @@ export function SettingsPage() {
       <div
         className="tab-panel"
         role="tabpanel"
+        id="settings-panel-general"
+        aria-labelledby="settings-tab-general"
+        hidden={tab !== 'general'}
+      >
+        {visited.has('general') && <GeneralSettingsPanel />}
+      </div>
+
+      <div
+        className="tab-panel"
+        role="tabpanel"
         id="settings-panel-agents"
         aria-labelledby="settings-tab-agents"
         hidden={tab !== 'agents'}
@@ -275,57 +304,53 @@ export function SettingsPage() {
           >
             {confirmId === tool.id && <InstallConfirm provider={tool} />}
           </ToolPage>
-        ) : (
+        ) : showOverview ? (
           <>
             <NewBotsModel onError={setError} />
-            <section className="panel" aria-label="AI tools">
-              <div className="panel-header">
-                <h2>
-                  <TerminalIcon size={16} className="panel-title-icon" />
-                  <span>AI tools</span>
-                </h2>
-                <span className="tool-actions">
-                  {old.length > 0 && !running.length && (
-                    <ConfirmDelete
-                      small
-                      tone="primary"
-                      icon={null}
-                      text="Update all"
-                      label="Update all"
-                      heading={`Update ${old.map((p) => p.name).join(' and ')}?`}
-                      message="The new versions are downloaded into ProjectBot's own folder. Copies you installed yourself stay as they are."
-                      confirmLabel="Update"
-                      onConfirm={async () => {
-                        for (const p of old) await install(p.id);
-                      }}
-                    />
-                  )}
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={checking}
-                    onClick={checkVersions}
-                  >
-                    {checking ? 'Checking…' : 'Check for updates'}
-                  </button>
-                </span>
-              </div>
-              {providers === null ? (
-                <div className="skeleton" style={{ height: 280 }} />
-              ) : (
-                <ToolList tools={clis} latest={versions} installing={running} onError={setError} />
-              )}
-            </section>
+            <UsagePanel
+              tools={providers === null ? null : clis}
+              latest={versions}
+              installing={running}
+            >
+              <span className="tool-actions">
+                {old.length > 0 && !running.length && (
+                  <ConfirmDelete
+                    small
+                    tone="primary"
+                    icon={null}
+                    text="Update all"
+                    label="Update all"
+                    heading={`Update ${old.map((p) => p.name).join(' and ')}?`}
+                    message="The new versions are downloaded into ProjectBot's own folder. Copies you installed yourself stay as they are."
+                    confirmLabel="Update"
+                    onConfirm={async () => {
+                      for (const p of old) await install(p.id);
+                    }}
+                  />
+                )}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={checking}
+                  onClick={checkVersions}
+                >
+                  {checking ? 'Checking…' : 'Check for updates'}
+                </button>
+              </span>
+            </UsagePanel>
 
             <AgentPermissionsPanel providers={providers} onError={setError} />
 
             <CpuBudgetPanel onError={setError} />
 
-            <ScreenUsePanel onError={setError} />
-
-            <RealtimePanel onError={setError} />
+            <div className="settings-pair">
+              <ScreenUsePanel onError={setError} />
+              <RealtimePanel onError={setError} />
+            </div>
           </>
-        )}
+        ) : openingTool ? (
+          <div className="skeleton" style={{ height: 220 }} />
+        ) : null}
 
         {installs !== null && installs.length > 0 && (
           <section className="panel" aria-label="Install history">
@@ -354,22 +379,12 @@ export function SettingsPage() {
       <div
         className="tab-panel"
         role="tabpanel"
-        id="settings-panel-usage"
-        aria-labelledby="settings-tab-usage"
-        hidden={tab !== 'usage'}
-      >
-        {tab === 'usage' && <UsagePanel />}
-      </div>
-
-      <div
-        className="tab-panel"
-        role="tabpanel"
         id="settings-panel-access"
         aria-labelledby="settings-tab-access"
         hidden={tab !== 'access'}
       >
-        {tab === 'access' && <SiteLinkPanel onError={setError} />}
-        {tab === 'access' && <ServersPanel />}
+        {visited.has('access') && <SiteLinkPanel onError={setError} />}
+        {visited.has('access') && <ServersPanel />}
         <TelegramPanel onError={setError} />
       </div>
 
@@ -380,7 +395,7 @@ export function SettingsPage() {
         aria-labelledby="settings-tab-backups"
         hidden={tab !== 'backups'}
       >
-        {tab === 'backups' && <BackupsPanel />}
+        {visited.has('backups') && <BackupsPanel />}
       </div>
 
       <div
@@ -390,7 +405,7 @@ export function SettingsPage() {
         aria-labelledby="settings-tab-sops"
         hidden={tab !== 'sops'}
       >
-        {tab === 'sops' && <SopsPanel onError={setError} />}
+        {visited.has('sops') && <SopsPanel onError={setError} />}
       </div>
 
       <div
@@ -420,7 +435,7 @@ export function SettingsPage() {
           </div>
           <p className="faint" style={{ margin: '0 0 12px', fontSize: 12.5 }}>
             Fewer columns for focused work. Cards in hidden columns keep their status everywhere
-            else — counts, commit auto-moves and validation still see them.
+            else: counts, commit auto-moves and validation still see them.
           </p>
           {projects === null ? (
             <div className="skeleton" style={{ height: 80 }} />

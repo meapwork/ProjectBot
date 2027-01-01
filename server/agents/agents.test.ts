@@ -218,6 +218,26 @@ describe('providers', () => {
     await call('DELETE', `/agent-sessions/${session.id}`);
   });
 
+  it('remembers the conversation that Claude names on its connection, without a hook', async () => {
+    const created = await call('POST', `/projects/${projectId}/agent-sessions`, {
+      command: [NODE, '-e', LONG],
+      terminal: 'pipe',
+    });
+    const { id } = (await created.json()) as AgentSession;
+    const row = () =>
+      testDb.prepare('SELECT * FROM agent_sessions WHERE id = ?').get(id) as {
+        resume_json: string;
+      };
+    const before = row().resume_json;
+    app.supervisor['noteConversation'](row() as never, 'abc');
+    expect(row().resume_json).toBe(before);
+    testDb.prepare("UPDATE agent_sessions SET provider_id = 'claude' WHERE id = ?").run(id);
+    app.supervisor['noteConversation'](row() as never, 'abc');
+    expect(JSON.parse(row().resume_json)).toEqual(['claude', '--resume', 'abc']);
+    testDb.prepare("UPDATE agent_sessions SET provider_id = 'custom' WHERE id = ?").run(id);
+    await call('DELETE', `/agent-sessions/${id}`);
+  });
+
   it('keeps the saved conversation when a manual restart fails to resume', async () => {
     const created = await call('POST', `/projects/${projectId}/agent-sessions`, {
       command: [NODE, '-e', LONG],

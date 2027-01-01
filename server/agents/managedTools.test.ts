@@ -154,6 +154,51 @@ describe('install-tool', () => {
       /cannot be verified/,
     );
   });
+
+  it('resolves Muse stable channel manifests and Devin release manifests with SHA-256 hashes', async () => {
+    const sha = 'a'.repeat(64);
+    const museFetch = async (url: string) =>
+      url.includes('/channels/muse-stable')
+        ? Response.json({
+            channel: 'muse-stable',
+            version: '1.5.5-R11585.1',
+            manifest_url:
+              'https://lookaside.facebook.com/lookaside/muse/download/?file=manifest.json',
+          })
+        : Response.json({
+            version: '1.5.5-R11585.1',
+            checksum_algorithm: 'sha256',
+            artifacts: {
+              x86_windows: {
+                url: 'https://lookaside.facebook.com/lookaside/muse/download/?file=muse-x86-windows.exe',
+                checksum: sha,
+              },
+            },
+          });
+    const muse = await findRelease('muse', { fetchFn: museFetch, os: 'win32', arch: 'x64' });
+    expect(muse).toMatchObject({
+      version: '1.5.5-R11585.1',
+      algorithm: 'sha256',
+      hash: sha,
+    });
+
+    const devinFetch = async () =>
+      Response.json({
+        version: '3000.18.13',
+        platforms: {
+          'x86_64-pc-windows': {
+            url: 'https://static.devin.ai/cli/3000.18.13/devin-3000.18.13-x86_64-pc-windows.zip',
+            sha256: sha,
+          },
+        },
+      });
+    const devin = await findRelease('devin', { fetchFn: devinFetch, os: 'win32', arch: 'x64' });
+    expect(devin).toMatchObject({
+      version: '3000.18.13',
+      algorithm: 'sha256',
+      hash: sha,
+    });
+  });
 });
 
 describe('removing a copy', () => {

@@ -552,15 +552,15 @@ const icon = {
 export function SelectIcon() {
   return (
     <svg {...icon}>
-      <path d="M12.034 12.681a.498.498 0 0 1 .647-.647l9 3.5a.5.5 0 0 1-.033.943l-3.444 1.068a1 1 0 0 0-.66.66l-1.067 3.443a.5.5 0 0 1-.943.033z" />
-      <path d="M5 3a2 2 0 0 0-2 2M19 3a2 2 0 0 1 2 2M5 21a2 2 0 0 1-2-2M9 3h1M9 21h2M14 3h1M3 9v1M21 9v2M3 14v1" />
+      <path d="M6.2 3.4 20 11l-6.2 1.4-2.4 6z" />
+      <path d="M5.5 3.5h2M16.5 3.5h2M5.5 20.5h2M16.5 20.5h2M3.5 5.5v2M20.5 5.5v2M3.5 16.5v2M20.5 16.5v2" />
     </svg>
   );
 }
 function PenIcon() {
   return (
     <svg {...icon}>
-      <path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+      <path d="M16.8 3.4a2.4 2.4 0 0 1 3.6 3.6L7.8 19.6l-4.9 1.5 1.4-4.9z" />
     </svg>
   );
 }
@@ -574,15 +574,15 @@ function BoxIcon() {
 function TextIcon() {
   return (
     <svg {...icon}>
-      <path d="M4 7V4h16v3M9 20h6M12 4v16" />
+      <path d="M5 6.5V4h14v2.5M12 4v16M8.8 20h6.4" />
     </svg>
   );
 }
 function UndoIcon() {
   return (
     <svg {...icon}>
-      <path d="M9 14 4 9l5-5" />
-      <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+      <path d="m8.6 13.8-4.4-4.4 4.4-4.4" />
+      <path d="M4.4 9.4h10.3a5.6 5.6 0 0 1-1.8 10.9H9.4" />
     </svg>
   );
 }

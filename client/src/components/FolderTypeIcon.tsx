@@ -6,38 +6,38 @@ const SYMBOLS: Record<Exclude<TypeGroup, 'folder'>, ReactNode> = {
     <>
       <rect x="2" y="2" width="12" height="12" rx="2" />
       <circle cx="5.5" cy="5.5" r="1" />
-      <path d="m2 11 3.5-3.5 3 3L11 8l3 3" />
+      <path d="m2.2 11.3 3.1-3.1 2.7 2.7 2.8-2.7 2.9 2.9" />
     </>
   ),
   video: (
     <>
       <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
-      <path d="M5 2.5v11M11 2.5v11M2 6h3M2 10h3M11 6h3M11 10h3" />
+      <path d="M5.2 2.5v11M10.8 2.5v11M2 6.3h3.2M2 9.7h3.2M10.8 6.3H14M10.8 9.7H14" />
     </>
   ),
   audio: (
     <>
-      <path d="M6 11V4l7-1.5v7" />
+      <path d="M6.2 11.2V4.4l6.6-1.4v6.8" />
       <ellipse cx="4" cy="11.5" rx="2" ry="1.5" />
       <ellipse cx="11" cy="10" rx="2" ry="1.5" />
     </>
   ),
   document: (
     <>
-      <path d="M4 1.5h5l3 3v10H4zM9 1.5v3h3M6 7h4M6 9.5h4M6 12h3" />
+      <path d="M4.4 1.8h4.4l2.8 2.8v9.6H4.4zM8.8 1.8v2.8h2.8M6.2 7.3h3.6M6.2 9.7h3.6M6.2 12.1h2.7" />
     </>
   ),
-  code: <path d="m5 4-4 4 4 4M11 4l4 4-4 4M9 2.5l-2 11" />,
+  code: <path d="m5.3 4.4-3.7 3.6 3.7 3.6m5.4-7.2 3.7 3.6-3.7 3.6M9.3 2.8l-1.9 10.4" />,
   data: (
     <>
       <ellipse cx="8" cy="3.5" rx="5.5" ry="2" />
-      <path d="M2.5 3.5v9c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2v-9M2.5 8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2" />
+      <path d="M2.8 3.8v8.4c0 1 2.3 1.8 5.2 1.8s5.2-.8 5.2-1.8V3.8M2.8 8c0 1 2.3 1.8 5.2 1.8s5.2-.8 5.2-1.8" />
     </>
   ),
   archive: (
     <>
       <rect x="1.5" y="2" width="13" height="3" rx="1" />
-      <path d="M3 5v9h10V5M6 8h4" />
+      <path d="M3.4 5.4v8.2h9.2V5.4M6.3 8.5h3.4" />
     </>
   ),
   other: (

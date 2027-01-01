@@ -2,9 +2,12 @@
 // per process. Checked with Grok 1.0.116, Antigravity 1.6.4 and OpenCode 1.19.0.
 
 import { tokensOf } from '../../usage/tokens.js';
+import { limitSaid, resetsIn } from '../limitSaid.js';
 import { acpEdits, asked, type FileEdit, wantedEdits } from './edits.js';
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import type { BotAsk } from '../../../shared/team.js';
+import type { PermissionLevel } from '../../../shared/types.js';
 import { type AcpRules, decide, describe, filesOf, mcpCall, opensGiven } from './acpPolicy.js';
 import {
   type PictureFile,
@@ -18,6 +21,7 @@ import {
 } from './channel.js';
 
 export interface AcpSettings extends AcpRules {
+  providerId?: string;
   /** The conversation to go on with. */
   resume: string | null;
   /** Set in the protocol; null when the command line does it, or for the CLI's own. */
@@ -34,6 +38,37 @@ export interface AcpSettings extends AcpRules {
   signIn?: string | undefined;
 }
 type Result = Record<string, unknown> | null;
+type PromptReply = (result: Result, error: string, code: number) => void;
+
+/** Antigravity and Devin can have several prompt calls for the same turn. */
+interface Prompts {
+  finish: PromptReply;
+  sequence: number;
+  open: number;
+  active: boolean;
+  latest?: { index: number; reply: Parameters<PromptReply> };
+  taking?: () => void;
+}
+
+function followUps(provider: string | undefined, ready: Record<string, unknown>) {
+  if (provider === 'grok') return 'interject';
+  if (provider === 'opencode' && record(record(ready._meta).steering).supported === true)
+    return 'extension';
+  if (
+    provider === 'devin' &&
+    record(record(ready.agentCapabilities)._meta)['cognition.ai/midTurnPrompts'] === true
+  )
+    return 'prompt';
+  if (provider === 'antigravity') {
+    const version = /^v?(\d+)\.(\d+)\.(\d+)\b/.exec(str(record(ready.agentInfo).version));
+    if (
+      version &&
+      (Number(version[1]) > 1 || (Number(version[1]) === 1 && Number(version[2]) >= 5))
+    )
+      return 'prompt';
+  }
+  return null;
+}
 
 const REFUSED =
   '(ProjectBot: that was not allowed. Do not try another way to do the same. Go on without it, and say in your answer what you could not do.)';
@@ -68,15 +103,21 @@ export class AcpProtocol implements Protocol {
   private readonly calls = new Map<number, (result: Result, error: string, code: number) => void>();
   private readonly requests = new Map<
     string,
-    { id: unknown; options: Record<string, unknown>[] }
+    { id: unknown; options: Record<string, unknown>[]; call: Record<string, unknown> }
   >();
+  private level: PermissionLevel;
   private sessionId: string | null = null;
   private takesPictures = false;
+  private followUp: ReturnType<typeof followUps> = null;
+  private prompts: Prompts | null = null;
+  private injection: { done: (accepted: boolean) => void; taken: boolean } | null = null;
   private failure: { kind: string; text: string } | null = null;
   private early: (() => void)[] = [];
   /** What it writes now, up to the next tool or the end. */
   private text = '';
   private part = '';
+  private thoughtSeq = 0;
+  private thoughtId: string | null = null;
   /** Something was refused, and it has written nothing since. */
   private refused = '';
   private window: number | null = null;
@@ -87,6 +128,9 @@ export class AcpProtocol implements Protocol {
   /** Why the turn under way was given up, until the CLI has let go of it. */
   private gaveUp: { usedUp: boolean; text: string } | null = null;
   private trying: NodeJS.Timeout | null = null;
+  /** When session/cancel was last sent, to absorb a stale cancel hitting the next queued prompt. */
+  private recentlyCancelledAt = 0;
+  private retryTimer: NodeJS.Timeout | null = null;
 
   /** The turn that Grok began by itself. */
   private own = '';
@@ -95,7 +139,9 @@ export class AcpProtocol implements Protocol {
     private readonly channel: Channel,
     private readonly write: (message: object) => void,
     private readonly settings: AcpSettings,
-  ) {}
+  ) {
+    this.level = settings.level;
+  }
 
   private send_(message: object): void {
     this.write({ jsonrpc: '2.0', ...message });
@@ -107,7 +153,12 @@ export class AcpProtocol implements Protocol {
   ): void {
     const id = ++this.count;
     this.calls.set(id, then);
-    this.send_({ id, method, params });
+    try {
+      this.send_({ id, method, params });
+    } catch (error) {
+      this.calls.delete(id);
+      throw error;
+    }
   }
 
   start(): void {
@@ -121,6 +172,7 @@ export class AcpProtocol implements Protocol {
       },
       (ready, error, code) => {
         if (!ready) return this.broken(error, code);
+        this.followUp = followUps(this.settings.providerId, ready);
         this.readWindow(record(record(ready._meta).modelState));
         const can = record(ready.agentCapabilities);
         this.takesPictures = record(can.promptCapabilities).image === true;
@@ -172,8 +224,9 @@ export class AcpProtocol implements Protocol {
   /** Its model and effort, where the command line has no option for them. */
   private choose(sessionId: string, opened: Record<string, unknown>, then: () => void): void {
     const { model, effort, mode } = this.settings;
+    const options = list(opened.configOptions);
     const option = (category: string) =>
-      list(opened.configOptions).find((o) => o.category === category);
+      options.find((o) => o.category === category) ?? options.find((o) => o.id === category);
     const thinking = option('thought_level');
     // A conversation from the terminal comes back in the mode it had there.
     const setMode = () => {
@@ -256,10 +309,7 @@ export class AcpProtocol implements Protocol {
     this.trying = null;
   }
 
-  private prompt(wire: string, text: string, first: boolean, pictures: PictureFile[] = []): void {
-    this.inputs.clear();
-    this.refused = '';
-    this.text = '';
+  private blocks(text: string, pictures: PictureFile[]) {
     // The text names the files, for a tool that takes no pictures.
     const images = this.takesPictures
       ? pictures.map((p) => ({
@@ -268,58 +318,189 @@ export class AcpProtocol implements Protocol {
           data: readFileSync(p.path, 'base64'),
         }))
       : [];
-    this.call(
-      'session/prompt',
-      { sessionId: this.sessionId, prompt: [{ type: 'text', text }, ...images] },
-      (result, error, code) => {
-        // Antigravity ends such a turn as if it were done, with the error as its last words.
-        const broke = result && EXECUTOR.exec(this.text);
-        if (broke) this.text = this.text.slice(0, broke.index);
-        this.flush();
-        this.calm();
-        const channel = this.channel;
-        const { gaveUp } = this;
-        this.gaveUp = null;
-        if (gaveUp && !channel.open()?.interrupted) {
-          if (gaveUp.usedUp) channel.limited = { resetsAt: null };
-          channel.failed('', gaveUp.text);
-          return channel.finished([wire]);
-        }
-        if (broke) {
-          if (USED_UP.test(broke[1]!)) channel.limited = { resetsAt: null };
-          channel.failed('', broke[1]!.trim().slice(0, 500));
-          return channel.finished([wire]);
-        }
-        if (!result) {
-          channel.failed(
-            code === AUTH_REQUIRED ? 'authentication_failed' : '',
-            error || 'It failed',
-          );
-          return channel.finished([wire]);
-        }
-        const meta = record(result._meta);
-        this.channel.counts(tokensOf(result.usage) ?? tokensOf(meta.usage));
-        const used = num(meta.totalTokens);
-        if (used !== null && this.window) channel.context = { used, window: this.window };
-        const stop = str(result.stopReason);
-        const stopped = channel.open()?.interrupted;
-        // After a refusal these CLIs end the turn without a word. Whoever asked needs an answer.
-        if (this.refused && !stopped) {
-          if (first) return this.prompt(wire, REFUSED, false);
-          channel.wrote(`It stopped, because this was not allowed: ${this.refused}`);
-        } else if (stop === 'cancelled' && !stopped) {
-          const open = channel.open();
-          if (open) open.interrupted = true;
-        } else if (stop === 'refusal') channel.failed('', 'Its model declined to go on');
-        else if (stop.startsWith('max_') && !channel.open()?.answer)
-          channel.failed('', 'It reached the limit for one turn');
-        channel.finished([wire]);
-      },
+    return [{ type: 'text', text }, ...images];
+  }
+
+  readyToSteer(): boolean {
+    return (
+      !!this.sessionId &&
+      !!this.followUp &&
+      !!this.prompts?.active &&
+      !this.gaveUp &&
+      !this.requests.size &&
+      !this.injection
     );
+  }
+
+  steer(
+    wire: string,
+    text: string,
+    pictures: PictureFile[],
+    done: (accepted: boolean) => void,
+    received: () => void,
+  ): void {
+    const { prompts, sessionId } = this;
+    if (!prompts || !this.readyToSteer()) return done(false);
+    const prompt = this.blocks(text, pictures);
+    if (this.followUp === 'interject') {
+      return this.call(
+        '_x.ai/interject',
+        { sessionId, text, interjectionId: wire, content: prompt },
+        (result) => done(!!result && result.accepted !== false),
+      );
+    }
+    if (this.followUp === 'extension') {
+      // OpenCode can report "injected" just as it goes idle. Wait for evidence it kept working.
+      this.injection = { done, taken: false };
+      return this.call('_session/steering', { sessionId, prompt }, (result) => {
+        if (this.injection?.done !== done) return;
+        if (!result || result.outcome === 'promptRequired') return this.endInjection(false);
+        if (result.outcome !== 'injected') {
+          this.injection = null;
+          return this.channel.endSteer();
+        }
+        this.injection.taken = true;
+        received();
+      });
+    }
+    this.sendPrompt(prompts, prompt, done);
+  }
+
+  private endInjection(read: boolean): void {
+    const pending = this.injection;
+    this.injection = null;
+    pending?.done(read);
+  }
+
+  private sendPrompt(group: Prompts, prompt: object[], done?: (accepted: boolean) => void): void {
+    const index = group.sequence++;
+    group.open++;
+    // An early refusal leaves the follow-up for the next turn. Otherwise prompt replies
+    // can take as long as the whole turn. Release the sender when the earlier prompt yields.
+    let undecided = !!done;
+    let timer: NodeJS.Timeout | undefined;
+    const decide = (accepted: boolean) => {
+      if (!undecided) return;
+      undecided = false;
+      clearTimeout(timer);
+      delete group.taking;
+      done?.(accepted);
+    };
+    if (done) {
+      group.taking = () => decide(true);
+      timer = setTimeout(group.taking, 3_000).unref();
+    }
+    const reply: PromptReply = (result, error, code) => {
+      if (this.prompts !== group || this.channel.ended) return;
+      group.open--;
+      if (!result && undecided) return decide(false);
+      group.taking?.();
+      // Devin repeats the usage of the whole run with every reply.
+      if (result && this.settings.providerId !== 'devin')
+        this.channel.counts(tokensOf(result.usage) ?? tokensOf(record(result._meta).usage));
+      if (!group.latest || index > group.latest.index)
+        group.latest = { index, reply: [result, error, code] };
+      if (group.open) return;
+      this.prompts = null;
+      // An injected message may still be sitting in the CLI. Only an explicit
+      // refusal is safe to repeat. Channel.finished settles any missing receipt.
+      this.injection = null;
+      group.finish(...group.latest.reply);
+    };
+    try {
+      this.call('session/prompt', { sessionId: this.sessionId, prompt }, reply);
+    } catch (error) {
+      group.open--;
+      decide(false);
+      throw error;
+    }
+  }
+
+  private prompt(wire: string, text: string, first: boolean, pictures: PictureFile[] = []): void {
+    this.inputs.clear();
+    this.refused = '';
+    this.text = '';
+    const finish: PromptReply = (result, error, code) => {
+      // Antigravity ends such a turn as if it were done, with the error as its last words.
+      const broke = result && EXECUTOR.exec(this.text);
+      const limit = result && !broke ? limitSaid(this.text) : null;
+      if (broke) this.text = this.text.slice(0, broke.index);
+      if (limit) this.text = limit.before;
+      this.flush();
+      this.calm();
+      const channel = this.channel;
+      const { gaveUp } = this;
+      this.gaveUp = null;
+      if (gaveUp && !channel.open()?.interrupted) {
+        if (gaveUp.usedUp) channel.limited = { resetsAt: null };
+        channel.failed('', gaveUp.text);
+        return channel.finished([wire]);
+      }
+      if (limit) {
+        channel.limited = { resetsAt: resetsIn(limit.text) };
+        channel.failed('', limit.text);
+        return channel.finished([wire]);
+      }
+      if (broke) {
+        if (USED_UP.test(broke[1]!)) channel.limited = { resetsAt: null };
+        channel.failed('', broke[1]!.trim().slice(0, 500));
+        return channel.finished([wire]);
+      }
+      if (!result) {
+        channel.failed(code === AUTH_REQUIRED ? 'authentication_failed' : '', error || 'It failed');
+        return channel.finished([wire]);
+      }
+      const meta = record(result._meta);
+      if (this.settings.providerId === 'devin')
+        this.channel.counts(tokensOf(result.usage) ?? tokensOf(meta.usage));
+      const used = num(meta.totalTokens);
+      if (used !== null && this.window) channel.context = { used, window: this.window };
+      const stop = str(result.stopReason);
+      const stopped = channel.open()?.interrupted;
+      // After a refusal these CLIs end the turn without a word. Whoever asked needs an answer.
+      if (this.refused && !stopped) {
+        if (first) return this.prompt(wire, REFUSED, false);
+        channel.wrote(`It stopped, because this was not allowed: ${this.refused}`);
+      } else if (stop === 'cancelled' && !stopped) {
+        const open = channel.open();
+        // A queued prompt sent right after an earlier Stop can catch the tail of session/cancel.
+        if (
+          first &&
+          group.sequence === 1 &&
+          !open?.acted &&
+          !open?.answer &&
+          Date.now() - this.recentlyCancelledAt < 5_000
+        ) {
+          this.recentlyCancelledAt = 0;
+          this.retryTimer = setTimeout(() => {
+            this.retryTimer = null;
+            if (!channel.ended && !channel.open()?.interrupted)
+              this.prompt(wire, text, false, pictures);
+          }, 250);
+          this.retryTimer.unref?.();
+          return;
+        }
+        if (open) open.interrupted = true;
+      } else if (stop === 'refusal') channel.failed('', 'Its model declined to go on');
+      else if (stop.startsWith('max_') && !channel.open()?.answer)
+        channel.failed('', 'It reached the limit for one turn');
+      channel.finished([wire]);
+    };
+    const group: Prompts = { finish, sequence: 0, open: 0, active: false };
+    this.prompts = group;
+    this.sendPrompt(group, this.blocks(text, pictures));
+  }
+
+  /** Closes the current streaming thinking step, if any. */
+  private endThought(): void {
+    if (!this.thoughtId) return;
+    this.channel.thoughtDone(this.thoughtId);
+    this.thoughtId = null;
   }
 
   /** What it wrote so far is complete. */
   private flush(): void {
+    this.endThought();
     const text = this.text.trim();
     this.text = '';
     if (!text) return;
@@ -328,6 +509,13 @@ export class AcpProtocol implements Protocol {
   }
 
   interrupt(): void {
+    this.recentlyCancelledAt = Date.now();
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+      this.channel.finished();
+      return;
+    }
     if (this.sessionId)
       this.send_({ method: 'session/cancel', params: { sessionId: this.sessionId } });
   }
@@ -338,6 +526,7 @@ export class AcpProtocol implements Protocol {
         'session/prompt',
         { sessionId: this.sessionId, prompt: [{ type: 'text', text: '/compact' }] },
         (result) => {
+          this.endThought();
           this.text = '';
           this.channel.live = '';
           if (result) this.channel.compacted();
@@ -354,9 +543,20 @@ export class AcpProtocol implements Protocol {
     if (!allow) this.refused = `${ask.title}: ${ask.detail}`.slice(0, 300);
     this.reply(request.id, request.options, allow);
   }
+  refreshPermissions(level: PermissionLevel): void {
+    this.level = level;
+    for (const ask of this.channel.asks) {
+      if (ask.kind !== 'approval') continue;
+      const req = this.requests.get(ask.id);
+      if (req && decide(req.call, { ...this.settings, level: this.level }) === 'allow')
+        this.channel.answer(ask.id, { allow: true });
+    }
+  }
   private reply(id: unknown, options: Record<string, unknown>[], allow: boolean): void {
-    // Only this once: "always" would be a rule of the CLI's own.
-    const option = options.find((o) => o.kind === (allow ? 'allow_once' : 'reject_once'));
+    // Only this once: "always" would be a rule of the CLI's own, used only as fallback if once is absent.
+    const option =
+      options.find((o) => o.kind === (allow ? 'allow_once' : 'reject_once')) ??
+      options.find((o) => o.kind === (allow ? 'allow_always' : 'reject_always'));
     this.send_({
       id,
       result: {
@@ -416,12 +616,37 @@ export class AcpProtocol implements Protocol {
 
   private update(u: Record<string, unknown>): void {
     this.calm();
+    if (this.prompts) {
+      this.prompts.active = true;
+      if (
+        this.injection?.taken &&
+        ['agent_thought_chunk', 'agent_message_chunk', 'tool_call'].includes(str(u.sessionUpdate))
+      )
+        this.endInjection(true);
+    }
     const channel = this.channel;
     switch (u.sessionUpdate) {
+      case 'plan':
+        channel.plan(u.entries, 'content');
+        return;
+      case 'agent_thought_chunk': {
+        const piece = str(record(u.content).text);
+        if (piece && !channel.compacting) {
+          this.thoughtId ??= `acp-thought-${++this.thoughtSeq}`;
+          channel.thought(this.thoughtId, piece, true);
+        }
+        return;
+      }
       case 'agent_message_chunk': {
+        this.endThought();
         const piece = str(record(u.content).text);
         const part = str(u.messageId);
-        if (part !== this.part && this.text.trim()) this.text += '\n\n';
+        const direct = channel.open()?.replies;
+        const next = direct && direct.messageId !== channel.writingFor;
+        if ((part !== this.part || next) && this.text.trim()) {
+          if (direct && (next || (part && this.part))) this.flush();
+          else this.text += '\n\n';
+        }
         this.part = part;
         this.text += piece;
         if (!channel.compacting) channel.live = this.text.trimStart();
@@ -438,21 +663,39 @@ export class AcpProtocol implements Protocol {
         )
           this.inputs.set(id, u.rawInput);
         const failed = u.status === 'failed' || (u.status === 'completed' && !!exitCode(u));
-        channel.toolOutcome(failed ? 'failed' : u.status, id, failed ? outputOf(u) : '');
+        const outcome = () =>
+          channel.toolOutcome(failed ? 'failed' : u.status, id, failed ? outputOf(u) : '');
         if (u.status === 'completed') channel.edited(acpEdits(u, this.inputs.get(id)));
-        if (!u.kind) return;
+        if (!u.kind) return outcome();
         const { title, detail } = describe(u);
         const command = title === 'Run a command';
-        const label = command ? detail : str(u.title) || title;
+        const rawTitle = str(u.title);
+        let label = command ? detail : rawTitle || title;
+        if (u.kind === 'edit' && !command) {
+          const files = filesOf(u).map((f) => f.replace(/^[\\/](?=[a-z]:)/i, ''));
+          if (files.length > 0 && !rawTitle.includes(path.basename(files[0]!))) {
+            const shortFiles = files.map((f) => {
+              const rel = path.relative(this.settings.cwd, f);
+              return rel && !rel.startsWith('..') && !path.isAbsolute(rel)
+                ? rel.replaceAll('\\', '/')
+                : path.basename(f);
+            });
+            label = `Edit ${shortFiles.join(', ')}`.slice(0, 200);
+          }
+        }
         // OpenCode says what the command is only after it said that there is one.
-        if (this.seen.has(id)) return channel.named(id, label);
+        if (this.seen.has(id)) {
+          channel.named(id, label);
+          return outcome();
+        }
         this.seen.add(id);
         channel.used(
-          (command ? detail : str(u.title) || title).slice(0, 200),
+          (command ? detail : label).slice(0, 200),
           command || u.kind === 'execute',
           str(u.kind),
           { id, label },
         );
+        outcome();
         return;
       }
       case 'usage_update': {
@@ -476,7 +719,7 @@ export class AcpProtocol implements Protocol {
       ? 'reject'
       : opensGiven(call, (file) => this.channel.wasGiven(file))
         ? 'allow'
-        : decide(call, this.settings);
+        : decide(call, { ...this.settings, level: this.level });
     if (verdict !== 'ask') {
       if (verdict === 'reject') {
         this.flush();
@@ -485,20 +728,43 @@ export class AcpProtocol implements Protocol {
       }
       return this.reply(id, options, verdict === 'allow');
     }
+    // An MCP tool can also be "execute", or have a command argument. Use only
+    // the native shell fields on this request, never a title or an earlier update.
+    const raw = record(call.rawInput);
+    const command =
+      params.sessionId === this.sessionId &&
+      !this.own &&
+      call.kind === 'execute' &&
+      !mcpCall(call) &&
+      !call.parentToolCallId &&
+      !params.parentToolCallId &&
+      options.some((o) => o.kind === 'allow_once') &&
+      ((this.settings.providerId === 'antigravity' &&
+        call.name === 'run_command' &&
+        !!str(raw.CommandLine).trim()) ||
+        (this.settings.providerId === 'grok' &&
+          raw.variant === 'Bash' &&
+          !!str(raw.command).trim()) ||
+        (this.settings.providerId === 'opencode' &&
+          call.name === 'bash' &&
+          !!str(raw.command).trim()));
     const key = `acp-${String(id)}`;
-    this.requests.set(key, { id, options });
+    this.requests.set(key, { id, options, call });
     const files =
       str(known.kind) === 'edit' && !mcpCall(known)
         ? asked(this.wanted(known), filesOf(known))
         : [];
-    this.channel.ask({
-      id: key,
-      kind: 'approval',
-      title,
-      detail: files.length ? '' : detail.slice(0, 4000),
-      questions: [],
-      ...(files.length ? { files } : {}),
-    });
+    this.channel.ask(
+      {
+        id: key,
+        kind: 'approval',
+        title,
+        detail: files.length ? '' : detail.slice(0, 4000),
+        questions: [],
+        ...(files.length ? { files } : {}),
+      },
+      command,
+    );
   }
 
   private wanted(call: Record<string, unknown>): FileEdit[] {

@@ -1,4 +1,5 @@
 import { opensGiven } from '../agents/structured/acpPolicy.js';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,6 +26,109 @@ const png = (width: number, height: number) => {
   return b.toString('base64');
 };
 const shot = { name: 'shot.png', type: 'image/png', data: png(40, 30) };
+
+it('recognises a direct send after a lost response, even after a restart', async () => {
+  const home = mkdtempSync(path.join(dir, 'receipt-'));
+  const folder = path.join(home, 'project');
+  mkdirSync(folder);
+  let db = openDb(home);
+  let app = createApp(db, { dataDir: home });
+  const post = (url: string, body: unknown) =>
+    app.request('/api' + url, {
+      method: 'POST',
+      headers: { host: 'localhost:5480', 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  try {
+    const project = (await (await post('/projects', { path: folder })).json()) as { id: number };
+    const chat = async (name: string) => {
+      const res = await post(`/projects/${project.id}/team/agents`, {
+        name,
+        targets: [{ providerId: 'claude' }],
+      });
+      const bot = (await res.json()) as TeamAgent;
+      return `/team/threads/${bot.threads[0]!.id}/messages`;
+    };
+    const first = await chat('Atlas');
+    const second = await chat('Forge');
+    const body = { requestId: randomUUID(), text: 'Check', files: [shot], now: true };
+    expect((await post(first, { ...body, requestId: 'invalid' })).status).toBe(400);
+    const results = await Promise.all([post(first, body), post(first, body)]);
+    expect(results.map((r) => r.status)).toEqual([201, 201]);
+    const sent = (await results[0]!.json()) as TeamDelivery;
+    expect(await results[1]!.json()).toEqual(sent);
+    expect(sent.files).toHaveLength(1);
+    db.prepare("UPDATE team_messages SET status = 'completed', answer = 'Done' WHERE id = ?").run(
+      sent.id,
+    );
+    db.close();
+    db = openDb(home);
+    app = createApp(db, { dataDir: home });
+    // A second call to Send now for a finished message would fail or interrupt unrelated work.
+    expect(await (await post(first, body)).json()).toMatchObject({ id: sent.id, answer: 'Done' });
+    for (const change of [
+      { text: 'Different' },
+      { now: false },
+      { files: [{ ...shot, data: png(41, 30) }] },
+    ])
+      expect((await post(first, { ...body, ...change })).status).toBe(409);
+    expect(readdirSync(path.join(home, 'attachments', 'chat'))).toHaveLength(1);
+    expect((await post(second, body)).status).toBe(201);
+    expect((await post(first, { ...body, requestId: randomUUID() })).status).toBe(201);
+    expect(db.prepare('SELECT id FROM team_messages').all()).toHaveLength(3);
+  } finally {
+    db.close();
+  }
+});
+
+it('retries the whole failed turn only when confirmed, reusing its attachments without its send IDs', async () => {
+  const home = mkdtempSync(path.join(dir, 'retry-'));
+  const folder = path.join(home, 'project');
+  mkdirSync(folder);
+  const db = openDb(home);
+  const app = createApp(db, { dataDir: home });
+  const post = (url: string, body?: unknown) =>
+    app.request('/api' + url, {
+      method: 'POST',
+      headers: { host: 'localhost:5480', 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  try {
+    const project = (await (await post('/projects', { path: folder })).json()) as { id: number };
+    const bot = (await (
+      await post(`/projects/${project.id}/team/agents`, {
+        name: 'Atlas',
+        targets: [{ providerId: 'claude' }],
+      })
+    ).json()) as TeamAgent;
+    const id = bot.threads[0]!.id;
+    const pathToSend = `/team/threads/${id}/messages`;
+    const first = { requestId: randomUUID(), text: 'One' };
+    const second = { requestId: randomUUID(), text: 'Two', files: [shot] };
+    const a = (await (await post(pathToSend, first)).json()) as TeamDelivery;
+    const b = (await (await post(pathToSend, second)).json()) as TeamDelivery;
+    db.prepare(
+      "UPDATE team_messages SET status = 'failed', lead_id = CASE WHEN id = ? THEN ? END",
+    ).run(b.id, a.id);
+    const retry = `/team/messages/${b.id}/retry`;
+    expect((await post(retry, { together: 1 })).status).toBe(400);
+    expect((await post(retry, { together: 3 })).status).toBe(409);
+    expect((await post(retry, { together: 2 })).status).toBe(200);
+    expect((await post(retry, { together: 2 })).status).toBe(409);
+    expect(await (await post(pathToSend, second)).json()).toMatchObject({ id: b.id, again: true });
+    const queued = app.team.store.queue(id);
+    expect(queued.map((m) => [m.body, m.send_id])).toEqual([
+      ['One', null],
+      ['Two', null],
+    ]);
+    expect(app.team.delivery(queued[1]!).files).toEqual(b.files);
+    expect(readdirSync(path.join(home, 'attachments', 'chat'))).toHaveLength(1);
+    db.prepare("UPDATE team_messages SET status = 'failed' WHERE id = ?").run(queued[0]!.id);
+    expect((await post(`/team/messages/${queued[0]!.id}/retry`)).status).toBe(200);
+  } finally {
+    db.close();
+  }
+});
 
 it('keeps pictures with their message, refuses bad ones and deletes them with it', async () => {
   const db = openDb(':memory:');

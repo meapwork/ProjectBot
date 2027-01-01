@@ -4,6 +4,7 @@ import {
   MAX_EVERY_MINUTES,
   MIN_EVERY_MINUTES,
   ROUTINE_CHECK_MAX,
+  ROUTINE_LINKS_MAX,
   ROUTINE_TASK_MAX,
   ROUTINE_STEPS_MAX,
   ROUTINE_TITLE_MAX,
@@ -95,6 +96,32 @@ const createBody = z
     stepAgents: z
       .array(z.number().int().positive().nullable())
       .max(ROUTINE_STEPS_MAX - 1)
+      .optional(),
+    stepLinks: z
+      .array(
+        z
+          .object({
+            from: z
+              .number()
+              .int()
+              .min(0)
+              .max(ROUTINE_STEPS_MAX - 1),
+            when: z
+              .string()
+              .trim()
+              .max(100)
+              .regex(/^[^\r\n]*$/)
+              .optional(),
+            to: z
+              .number()
+              .int()
+              .min(1)
+              .max(ROUTINE_STEPS_MAX - 1)
+              .nullable(),
+          })
+          .strict(),
+      )
+      .max(ROUTINE_LINKS_MAX)
       .optional(),
     schedule: scheduleShape,
     active: z.boolean().default(true),

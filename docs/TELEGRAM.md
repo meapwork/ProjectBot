@@ -9,6 +9,8 @@ HTTPS long-polling (`getUpdates`), so nothing on your computer has to open to th
 - The bot token is sealed with the vault key (`server/vault/key.ts`), never returned to the browser, redacted from
   error messages, and excluded from backups (`ACCESS_SETTINGS` in `server/backup/copy.ts`).
 - Settings, pairing, unpairing and disconnecting work on this computer only (other devices get 403).
+- What the chat waits for is kept over a restart of the app, and follows a message that goes on by itself (PM-1935). A
+  bot that was stopped on the computer is told in the chat once.
 - Approvals stay in ProjectBot. When a bot asks a question, Telegram tells you to approve it in ProjectBot.
 - A bot with Screen Use on uses your computer's screen for what you ask over Telegram too (`docs/DESKTOP.md`). Choose
   which bots Telegram may reach with that in mind.

@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type ReactNode,
 } from 'react';
 import { CRAFT_SERVER, isCraftCommand, type CraftProgram } from '../../../shared/craftAnything';
 import { isGoogle } from '../../../shared/aiTraining';
@@ -38,11 +39,15 @@ export function ToolsPanel({
   projectId,
   agents,
   onVault,
+  back,
 }: {
   projectId: number;
   agents: TeamAgent[];
   onVault: () => void;
+  /** The way back to the list on a phone, or to reopen a hidden bot list. */
+  back?: ReactNode;
 }) {
+  const root = useRef<HTMLDivElement>(null);
   const [servers, setServers] = useState<ToolServer[] | null>(null);
   const [suggestions, setSuggestions] = useState<ToolSuggestion[]>([]);
   const [editing, setEditing] = useState<ToolServer | ToolSuggestion | 'new' | null>(null);
@@ -92,12 +97,41 @@ export function ToolsPanel({
             .includes(q),
         )
       : servers;
+  const toTop = () => {
+    const scroller = root.current?.closest('.team-specialists');
+    if (scroller && scroller.scrollTop > 0) scroller.scrollTo({ top: 0 });
+  };
   return (
-    <div className="vault">
+    <div className="vault" ref={root}>
+      <header className="team-sticky-head">
+        <div className="team-sticky-title">
+          {back}
+          <PlugIcon size={16} className="team-head-icon" />
+          <h1>Tools</h1>
+        </div>
+        {servers && servers.length >= 4 && (
+          <div className="vault-toolbar">
+            <div className="vault-search">
+              <SearchIcon size={14} />
+              <input
+                type="search"
+                className="input"
+                aria-label="Filter connected tools"
+                placeholder="Filter connected tools"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  toTop();
+                }}
+              />
+            </div>
+          </div>
+        )}
+      </header>
       <section className="panel" aria-label="Connected tools">
         <div className="panel-header">
           <PlugIcon size={16} className="team-head-icon" />
-          <h1>Connected tools</h1>
+          <h2>Connected tools</h2>
           <button
             type="button"
             className="btn btn-sm btn-primary"
@@ -229,19 +263,6 @@ export function ToolsPanel({
             </button>
           </div>
         )}
-        {servers && servers.length >= 4 && (
-          <div className="vault-search" style={{ marginTop: 12 }}>
-            <SearchIcon size={14} />
-            <input
-              type="search"
-              className="input"
-              aria-label="Filter connected tools"
-              placeholder="Filter connected tools"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
-        )}
         {filteredServers?.length === 0 && !!q && (
           <div className="team-empty-card">
             <SearchIcon size={24} />
@@ -340,6 +361,8 @@ const onItsPage = (s?: KnownService | null) => s?.how === 'page' || s?.how === '
 
 export function ServerDialog({
   projectId,
+  projectIds,
+  allProjects = false,
   agents,
   server,
   from,
@@ -349,6 +372,9 @@ export function ServerDialog({
   onSaved,
 }: {
   projectId: number;
+  /** When connecting across multiple projects from Marketplace (All projects). */
+  projectIds?: number[];
+  allProjects?: boolean;
   agents: TeamAgent[];
   server: ToolServer | null;
   from: ToolSuggestion | null;
@@ -358,6 +384,8 @@ export function ServerDialog({
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
+  const targets =
+    !server && projectIds && (allProjects || projectIds.length > 1) ? projectIds : null;
   const start = server ?? from;
   const first = KNOWN_SERVICES.find((s) => s.name === pick);
   /** A bot suggested Craft Anything, so the form is that program rather than a raw command. */
@@ -383,7 +411,7 @@ export function ServerDialog({
   const [another, setAnother] = useState(false);
   const [signIn, setSignIn] = useState<ToolSignIn | null>(null);
   const [usedBy, setUsedBy] = useState<'all' | number[]>(
-    server?.usedBy ?? (from ? [from.agentId] : craftPick ? 'all' : []),
+    server?.usedBy ?? (from ? [from.agentId] : craftPick || targets ? 'all' : []),
   );
   const [subagents, setSubagents] = useState<SpecialistView[]>([]);
   const [ticks, setTicks] = useState<Ticks>(server ? ticksOf(server) : {});
@@ -487,15 +515,23 @@ export function ServerDialog({
         command,
         url: kind === 'url' ? at : null,
         // One that was deleted from the vault meanwhile goes too.
-        keys: onPage ? [] : keys.filter((k) => vault.some((v) => v.id === k)),
-        keyHeader: ownHeader ? keyHeader.trim() || null : null,
+        keys: onPage || targets ? [] : keys.filter((k) => vault.some((v) => v.id === k)),
+        keyHeader: ownHeader && !targets ? keyHeader.trim() || null : null,
         signIn: kind === 'url' && onPage,
-        usedBy,
+        usedBy: targets ? ('all' as const) : usedBy,
+        ...(allProjects && { allProjects: true }),
       };
+      if (targets && known?.how === 'key')
+        throw new Error('Keys are kept per project. Choose a project above to connect this app.');
       let toPage = signsIn;
       if (!toPage)
         try {
           await teamApi.saveToolServer(projectId, server?.id ?? null, input);
+          if (targets && !allProjects)
+            for (const pid of targets.slice(1))
+              await teamApi.saveToolServer(pid, null, input).catch((err: Error) => {
+                if (!err.message.includes('connected already')) throw err;
+              });
         } catch (e) {
           if (!(e as Error).message.startsWith('It asks for a sign-in')) throw e;
           setOnPage(true);
@@ -506,7 +542,13 @@ export function ServerDialog({
         (setup ? toSetUp : byHand) && client.id
           ? { id: client.id, secret: client.secret || null }
           : null;
-      setSignIn(await teamApi.toolSignIn(projectId, server?.id ?? null, { ...input, client: own }));
+      setSignIn(
+        await teamApi.toolSignIn(projectId, server?.id ?? null, {
+          ...input,
+          client: own,
+          ...(targets ? { alsoProjects: targets.slice(1) } : {}),
+        }),
+      );
     } catch (e) {
       const why = (e as Error).message;
       if (why.includes('client ID')) {
@@ -861,7 +903,15 @@ export function ServerDialog({
               . A bot needs to be allowed the key there too.
             </small>
           </div>
-          {service && craftFrom && !pickBots ? (
+          {service && targets ? (
+            <p className="muted">
+              {known?.how === 'key'
+                ? 'Keys are kept per project. Choose a project above to connect this app.'
+                : allProjects
+                  ? 'Available to all bots in current and future projects.'
+                  : `Available to all bots across ${targets.length} projects.`}
+            </p>
+          ) : service && craftFrom && !pickBots ? (
             <p>
               Only {agents.find((a) => a.id === from?.agentId)?.name ?? 'This bot'} can use it.{' '}
               <button type="button" className="link-button" onClick={() => setPickBots(true)}>
@@ -894,7 +944,12 @@ export function ServerDialog({
               ref={confirm}
               type="submit"
               className="btn btn-primary"
-              disabled={busy || (!!setup && !setups) || (craft && !craftState)}
+              disabled={
+                busy ||
+                (!!setup && !setups) ||
+                (craft && !craftState) ||
+                (!!targets && known?.how === 'key')
+              }
             >
               {busy
                 ? craft && !craftState?.ready

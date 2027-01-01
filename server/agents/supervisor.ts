@@ -170,7 +170,7 @@ import type { ProviderLimits } from '../../shared/limits.js';
 import { TOOL_ORDER } from '../../shared/tools.js';
 import { PROBES } from '../accounts/probe.js';
 import { KEY_LOGIN } from '../accounts/apiKeys.js';
-import { planCounts } from '../accounts/openCodeKey.js';
+import { planCounts } from '../../shared/accounts.js';
 import type { AccountService } from '../accounts/service.js';
 import { usedUp } from '../accounts/usage.js';
 import { noteAutomaticInput, recentAutomaticInput } from './inputGate.js';
@@ -1201,12 +1201,6 @@ export class AgentSupervisor {
     this.accounts = accounts;
   }
 
-  /** The environment to ask a tool for its models with. */
-  async forModels(providerId: string): Promise<Record<string, string>> {
-    const env = processEnv();
-    return this.accounts?.forModels(providerId, env) ?? env;
-  }
-
   /** What each tool's login on this computer has used, as its provider says. Null without added logins. */
   planUsage(): ProviderLimits[] | null {
     const { accounts } = this;
@@ -1272,12 +1266,21 @@ export class AgentSupervisor {
   /** The MCP servers a bot gets (docs/TOOL-SERVERS.md). Set by the app. */
   botTools: ((projectId: number, bot: number) => Promise<Attached[]>) | null = null;
 
-  private nextAccount(providerId: string, model?: string | null): number | null {
+  private nextAccount(
+    providerId: string,
+    model?: string | null,
+    reasoningEffort?: string | null,
+  ): number | null {
     if (!this.accounts || !DRIVERS.some((d) => d.id === providerId)) return null;
     const { usage } = this.accounts;
-    return this.accounts.pick(providerId, {
+    const next = this.accounts.pick(providerId, {
+      model,
+      reasoningEffort,
       avoid: (id) => planCounts(providerId, model) && usedUp(usage.get(providerId, id)),
     });
+    if (next === undefined)
+      throw new AgentError(409, 'No account in this pool is ready. Check Settings, AI tools.');
+    return next;
   }
 
   private withCodexAccounts<T>(run: (accounts: CodexAccounts) => T): T {
@@ -1680,11 +1683,16 @@ export class AgentSupervisor {
     const env = validateEnv(input.env);
     // The login: the one asked for, else the next one of this CLI that has quota left (when the
     // owner let ProjectBot use them in turn), else this computer's own.
+    const terminalAntigravity = !input.structured && providerId === 'antigravity';
+    if (!explicit && input.accountId === undefined && !terminalAntigravity && input.model)
+      await this.accounts?.prepareModels([{ providerId, model: input.model }]);
     const accountId = explicit
       ? null
       : input.accountId !== undefined
         ? input.accountId
-        : this.nextAccount(providerId, input.model);
+        : terminalAntigravity
+          ? null
+          : this.nextAccount(providerId, input.model, input.reasoningEffort);
     if (accountId !== null) {
       if (!this.accounts || this.accounts.homeOf(accountId).providerId !== providerId)
         throw new AgentError(400, 'That account belongs to another CLI');
@@ -1789,6 +1797,8 @@ export class AgentSupervisor {
   }
 
   private readonly channels = new Map<number, Channel>();
+  /** Connected tool servers left out of a session after its model refused their schema. */
+  private readonly omittedTools = new Map<number, Set<string>>();
 
   /** Whether a session talks over a structured connection, running or not. */
   isStructured(id: number): boolean {
@@ -1884,6 +1894,26 @@ export class AgentSupervisor {
       .run(JSON.stringify(work === 'tool' ? rest : { ...rest, work }), id);
   }
 
+  /** Updates a live structured session's permission level without restarting it. */
+  refreshSessionPermissions(id: number, work?: BotWork): void {
+    const row = this.getSessionRow(id);
+    const channel = this.channel(id);
+    if (!row || !channel) return;
+    const effectiveWork = work ?? this.sessionWork(id);
+    const level =
+      effectiveWork && effectiveWork !== 'tool'
+        ? workLevel(row.provider_id, effectiveWork)
+        : effectiveLevel(getPermissions(this.db), row.provider_id);
+    channel.refreshPermissions(level);
+  }
+
+  /** Applies Settings permission changes to all running structured sessions. */
+  refreshAllPermissions(): void {
+    for (const [id, channel] of this.channels) {
+      if (!channel.ended) this.refreshSessionPermissions(id);
+    }
+  }
+
   /** Goes on with a session's conversation in a real terminal, or back out of one. */
   async setStructured(id: number, structured: boolean): Promise<void> {
     const row = this.getSessionRow(id);
@@ -1932,9 +1962,10 @@ export class AgentSupervisor {
     return proc;
   }
 
-  /** Codex, Antigravity and Grok name the conversation themselves; the next start resumes that one. */
+  /** The CLI says which conversation it is in; the next start resumes that one. */
   private noteConversation(row: SessionRow, id: string): void {
-    if (this.closed || (row.provider_id !== 'codex' && !speaksAcp(row.provider_id))) return;
+    const names = ['claude', 'codex'].includes(row.provider_id) || speaksAcp(row.provider_id);
+    if (this.closed || !names) return;
     const current = this.getSessionRow(row.id);
     if (!current || current.log_path !== row.log_path) return;
     const saved = current.resume_json ? (JSON.parse(current.resume_json) as string[]) : null;
@@ -1944,6 +1975,7 @@ export class AgentSupervisor {
       this.saveResume(
         row.id,
         {
+          claude: ['claude', '--resume', id],
           grok: ['grok', '--resume', id],
           antigravity: ['agy', '--conversation', id],
           opencode: ['opencode', '--session', id],
@@ -1951,8 +1983,30 @@ export class AgentSupervisor {
       );
   }
 
+  /** Restarts a session, leaving these connected tool servers out until its model changes. */
+  async restartWithoutTools(id: number, names: string[]): Promise<void> {
+    if (!names.length) return;
+    const before = this.omittedTools.get(id);
+    const leftOut = new Set(before);
+    for (const name of names) leftOut.add(name);
+    this.omittedTools.set(id, leftOut);
+    try {
+      await this.restartSession(id);
+    } catch (e) {
+      if (before) this.omittedTools.set(id, before);
+      else this.omittedTools.delete(id);
+      throw e;
+    }
+  }
+
   /** The model a session's conversation continues on from its next (re)start. */
   setSessionModel(id: number, model: string | null, effort: string | null): void {
+    const before = getSetting<{ model: string | null; effort: string | null }>(
+      this.db,
+      sessionModelKey(id),
+    );
+    if (before && (before.model !== model || before.effort !== effort))
+      this.omittedTools.delete(id);
     setSetting(this.db, sessionModelKey(id), { model, effort });
   }
 
@@ -2970,6 +3024,7 @@ export class AgentSupervisor {
     // must not be mistaken for the old one while the old process is still exiting.
     this.live.delete(`session:${id}`);
     this.logs.delete(`session:${id}`);
+    this.omittedTools.delete(id);
     try {
       removeLog(row.log_path);
     } catch {
@@ -3839,9 +3894,10 @@ export class AgentSupervisor {
         connection.command.includes('resume') &&
         !!binary &&
         (await codexOffersNoDaemon(binary));
-      let level = work
-        ? workLevel(row.provider_id, work)
-        : effectiveLevel(getPermissions(this.db), row.provider_id);
+      let level =
+        work && work !== 'tool'
+          ? workLevel(row.provider_id, work)
+          : effectiveLevel(getPermissions(this.db), row.provider_id);
       // Claude's auto mode needs a Claude Code that has it (PM-326): older ones get accept edits.
       let autoMissing = false;
       if (
@@ -3865,10 +3921,12 @@ export class AgentSupervisor {
       );
       connection.command = permitted.command;
       // Not for one that only reads: a server's tools could write whatever its CLI allows it.
-      const attached =
+      const all =
         bot?.keys && this.botTools && work !== 'read'
           ? await this.botTools(row.project_id, bot.id)
           : [];
+      const leftOut = this.omittedTools.get(row.id);
+      const attached = leftOut ? all.filter((s) => !leftOut.has(s.name)) : all;
       connection.command = withToolServers(
         row.provider_id,
         connection.command,
@@ -4876,6 +4934,7 @@ export class AgentSupervisor {
         finish('killed', code, null);
       } else if (code === 0) {
         forgetProviderHealth(row.provider_id);
+        this.accounts?.toolChanged(row.provider_id);
         finish('succeeded', code, null);
       } else {
         finish('failed', code, `Installer exited with code ${code}`);
@@ -4905,6 +4964,7 @@ export class AgentSupervisor {
     }
     removeManagedTool(providerId);
     forgetProviderHealth(providerId);
+    this.accounts?.toolChanged(providerId);
   }
 
   async cancelInstall(id: number): Promise<AgentInstall | null> {

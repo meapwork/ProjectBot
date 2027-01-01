@@ -93,7 +93,7 @@ export function BackupsPanel() {
       </div>
       <p className="muted">
         Your bots, chats, boards, skills and settings, with the files in them. Your projects&rsquo;
-        own folders and the AI tools&rsquo; sign-ins are not part of it.
+        own folders and the AI providers&rsquo; sign-ins are not part of it.
       </p>
       {error && (
         <div className="error-banner" role="alert">

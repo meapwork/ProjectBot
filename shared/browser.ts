@@ -1,10 +1,26 @@
-/** A bot's browser as the app shows it. Each thread has its own tabs; sign-ins are shared by the project. */
+import type { BotRules } from './team.js';
+
+/** The most pages one bot browser keeps open at once. */
+export const BROWSER_MAX_TABS = 5;
+
+/** Each thread has its own tabs. Sign-ins belong to its selected browser profile. */
 export interface BrowserTab {
   id: string;
   title: string;
   url: string;
   active: boolean;
+  /** The owner can pin a tab at the front for the life of this thread's browser. */
+  pinned: boolean;
 }
+
+/** Actions in the panel while the owner has control. */
+export type BrowserMove =
+  | { action: 'go'; url: string }
+  | { action: 'back' | 'forward' | 'new' }
+  | { action: 'reload'; tab?: string }
+  | { action: 'show' | 'close' | 'clear'; tab: string }
+  | { action: 'pin'; tab: string; pinned: boolean }
+  | { action: 'move'; tab: string; to: number };
 
 /** Something the bot marked on the page for the owner to see, without pressing it. */
 export interface BrowserMark {
@@ -22,6 +38,8 @@ export interface BrowserMark {
 
 export interface BrowserState {
   tabs: BrowserTab[];
+  /** Changes when a different tab or document is shown or control changes hands. */
+  inputId: string;
   url: string;
   title: string;
   loading: boolean;
@@ -53,6 +71,18 @@ export interface BrowserState {
 export interface BrowserFrame {
   v: number;
   state: BrowserState;
+  /** Sent on connecting. A change of browser ends the old feed. */
+  profile?: BrowserChoice;
   image: string | null;
   mime?: string;
+}
+
+export interface BrowserChoice {
+  projectId: number;
+  current: BotRules['signIns'];
+  name: string;
+  source: 'project' | 'override' | 'custom';
+  projectDefault: BotRules['signIns'];
+  enabled: boolean;
+  signInPages: { name: string; url: string }[];
 }

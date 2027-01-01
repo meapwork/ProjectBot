@@ -187,114 +187,114 @@ function Svg({ size, children, ...props }: SVGProps<SVGSVGElement> & { size: num
 
 const PAGE = (
   <>
-    <path d="M4 1.8h5l3 3v9.4H4z" />
-    <path d="M9 1.8v3h3" />
+    <path d="M4.2 2h4.6l3 3v8.8a1 1 0 0 1-1 1H4.2z" />
+    <path d="m8.8 2v3h3" />
   </>
 );
 
 const GLYPHS: Record<FileGlyph, ReactNode> = {
   folder: (
-    <path d="M2 4.2a1 1 0 0 1 1-1h3l1.3 1.5H13a1 1 0 0 1 1 1v6.3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" />
+    <path d="M1.9 4.9a1 1 0 0 1 1-1.1h2.7l1.4 1.7h6a1 1 0 0 1 1 1v5.7a1 1 0 0 1-1 1H2.9a1 1 0 0 1-1-1z" />
   ),
   'folder-open': (
     <>
-      <path d="M2 12.5V4.2a1 1 0 0 1 1-1h3l1.3 1.5H12.5a1 1 0 0 1 1 1V6" />
-      <path d="M2.2 12.6l1.6-5a1 1 0 0 1 1-.7H14a.6.6 0 0 1 .6.8l-1.5 4.9a1 1 0 0 1-1 .7H3a.8.8 0 0 1-.8-.7z" />
+      <path d="M1.9 12.2V4.9a1 1 0 0 1 1-1.1h2.7l1.4 1.7h5.4a1 1 0 0 1 1 1V6.2" />
+      <path d="m2.1 12.4 1.5-4.9a1 1 0 0 1 1-.8h9a.6.6 0 0 1 .6.8l-1.4 4.9a1 1 0 0 1-1 .7H2.9a.8.8 0 0 1-.8-.7z" />
     </>
   ),
   'folder-special': (
     <>
-      <path d="M2 4.2a1 1 0 0 1 1-1h3l1.3 1.5H13a1 1 0 0 1 1 1v6.3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" />
-      <path d="M6 9h4" />
+      <path d="M1.9 4.9a1 1 0 0 1 1-1.1h2.7l1.4 1.7h6a1 1 0 0 1 1 1v5.7a1 1 0 0 1-1 1H2.9a1 1 0 0 1-1-1z" />
+      <path d="m6.2 9.1h3.6" />
     </>
   ),
   file: PAGE,
   code: (
     <>
       {PAGE}
-      <path d="M7 8.2 5.8 9.4 7 10.6M9 8.2l1.2 1.2L9 10.6" />
+      <path d="m7.2 8.4-1.1 1.1 1.1 1.1m1.8-2.2 1.1 1.1-1.1 1.1" />
     </>
   ),
   json: (
     <>
       {PAGE}
-      <path d="M7 7.6c-.7 0-.8.4-.8.9v.6c0 .4-.3.6-.7.6.4 0 .7.2.7.6v.6c0 .5.1.9.8.9M9 7.6c.7 0 .8.4.8.9v.6c0 .4.3.6.7.6-.4 0-.7.2-.7.6v.6c0 .5-.1.9-.8.9" />
+      <path d="M7.1 7.8c-.6 0-.8.3-.8.8v.5c0 .4-.2.6-.6.6.4 0 .6.2.6.6v.5c0 .5.2.8.8.8m1.8-3.8c.6 0 .8.3.8.8v.5c0 .4.2.6.6.6-.4 0-.6.2-.6.6v.5c0 .5-.2.8-.8.8" />
     </>
   ),
   markdown: (
     <>
       {PAGE}
-      <path d="M5.8 11V8.6l1 1.2 1-1.2V11M10 8.6V11M9.2 10.2l.8.9.8-.9" />
+      <path d="M6 11.2V8.8l.9 1.1.9-1.1v2.4m3.2-2.4v2.4m-.7-.7.7.8.7-.8" />
     </>
   ),
   config: (
     <>
       {PAGE}
-      <circle cx="8" cy="9.5" r="1.3" />
-      <path d="M8 7.6v.6M8 10.8v.6M6.1 9.5h.6M9.3 9.5h.6" />
+      <circle cx="8" cy="9.7" r="1.2" />
+      <path d="m8 7.9v.6m0 2.4v.6m-1.8-1.8h.6m2.4 0h.6" />
     </>
   ),
   image: (
     <>
       {PAGE}
-      <path d="m5.6 12 2-2.2 1.2 1.2 1-1.2 1.6 2.2" />
+      <path d="m5.8 11.9 1.9-2 .9 1 1.2-1.3 1.4 2.3" />
     </>
   ),
   lock: (
     <>
       {PAGE}
-      <rect x="6" y="9.2" width="4" height="2.8" rx=".6" />
-      <path d="M6.8 9.2V8.4a1.2 1.2 0 0 1 2.4 0v.8" />
+      <rect x="6.1" y="9.4" width="3.8" height="2.6" rx=".7" />
+      <path d="m6.9 9.4v-.7a1.1 1.1 0 0 1 2.2 0v.7" />
     </>
   ),
   text: (
     <>
       {PAGE}
-      <path d="M5.8 8.2h4.4M5.8 10h4.4M5.8 11.8h2.6" />
+      <path d="M6 8.4h4.2M6 10.1h4.2M6 11.8h2.4" />
     </>
   ),
   shell: (
     <>
       {PAGE}
-      <path d="m5.8 8.4 1.6 1.2-1.6 1.2M8.6 11h1.8" />
+      <path d="m6 8.6 1.5 1.1-1.5 1.1m2.7.3h1.7" />
     </>
   ),
   data: (
     <>
       {PAGE}
-      <path d="M5.8 8.2h4.4M5.8 10h4.4M5.8 11.8h4.4M8 8.2v3.6" />
+      <path d="M6 8.4h4.2M6 10.1h4.2M6 11.8h4.2M8 8.4v3.4" />
     </>
   ),
   style: (
     <>
       {PAGE}
-      <path d="M6.6 8.2 6 11.8M9.6 8.2 9 11.8M5.6 9.2h4.6M5.4 10.8H10" />
+      <path d="m6.8 8.3-.5 3.5m3.5-3.5-.5 3.5M5.7 9.4h4.5m-4.7 1.5h4.6" />
     </>
   ),
   html: (
     <>
       {PAGE}
-      <path d="M6.8 8.4 5.6 9.7l1.2 1.3M9.2 8.4l1.2 1.3-1.2 1.3" />
+      <path d="m6.9 8.5-1 1.2 1 1.2m2.2-2.4 1 1.2-1 1.2" />
     </>
   ),
   git: (
     <>
       {PAGE}
-      <circle cx="6.6" cy="8.6" r=".7" />
-      <circle cx="9.4" cy="11.4" r=".7" />
-      <path d="M6.6 9.3v.6c0 .8.8 1.5 1.6 1.5h.5" />
+      <circle cx="6.7" cy="8.8" r=".65" />
+      <circle cx="9.3" cy="11.3" r=".65" />
+      <path d="m6.7 9.5v.4c0 .8.7 1.4 1.5 1.4h.4" />
     </>
   ),
   archive: (
     <>
       {PAGE}
-      <path d="M8 6.2v1M8 8.2v1M8 10.2v1M7 7.2h2M7 9.2h2" />
+      <path d="M8.1 6.4v.9m0 1.9v.9m0 1.9v.8M7.1 7.4h2m-2 1.9h2" />
     </>
   ),
   audio: (
     <>
       {PAGE}
-      <path d="M7.6 11.4V8.4l2.4-.6V10.6" />
+      <path d="M7.7 11.3V8.6l2.3-.5v2.6" />
       <circle cx="6.9" cy="11.4" r=".7" />
       <circle cx="9.3" cy="10.8" r=".7" />
     </>
@@ -302,13 +302,13 @@ const GLYPHS: Record<FileGlyph, ReactNode> = {
   video: (
     <>
       {PAGE}
-      <path d="m7 8.4 2.6 1.6L7 11.6z" />
+      <path d="m7.2 8.6 2.4 1.4-2.4 1.4z" />
     </>
   ),
   test: (
     <>
       {PAGE}
-      <path d="m5.8 10 1.4 1.4 3-3" />
+      <path d="m6 10.2 1.3 1.3 2.8-2.9" />
     </>
   ),
 };
@@ -326,7 +326,7 @@ export function FileTypeIcon({ spec, size = 14 }: { spec: FileIconSpec; size?: n
 export function ChevronIcon({ size = 12 }: { size?: number }) {
   return (
     <Svg size={size} strokeWidth={1.8}>
-      <path d="m6 3.5 4.5 4.5L6 12.5" />
+      <path d="m5.8 3.2 4.2 4.8-4.2 4.8" />
     </Svg>
   );
 }

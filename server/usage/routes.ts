@@ -12,10 +12,12 @@ export function registerUsageRoutes(app: Hono, db: Db, accounts: AccountService)
     if (!USAGE_DAYS.some((d) => d === days))
       return c.json({ error: `days must be one of ${USAGE_DAYS.join(', ')}` }, 400);
     const next: UsageReport['next'] = {};
-    for (const { id: providerId } of DRIVERS)
-      next[providerId] = accounts.pick(providerId, {
+    for (const { id: providerId } of DRIVERS) {
+      const login = accounts.pick(providerId, {
         avoid: (id) => usedUp(accounts.usage.get(providerId, id)),
       });
+      if (login !== undefined) next[providerId] = login;
+    }
     return c.json({ ...usedIn(db, days), next } satisfies UsageReport);
   });
 }

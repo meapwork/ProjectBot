@@ -14,6 +14,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Automation;
 
@@ -77,6 +78,7 @@ static class Native {
 }
 
 class Listed {
+    public string Id;
     public int N; public AutomationElement El; public string Type, Name, Value, State; public bool Password, Enabled, Focused;
     public int X, Y, W, H, Depth; public bool Usable;
 }
@@ -91,6 +93,7 @@ static class Desk {
     static volatile bool watching;
     static int ownInput;                // when this program last sent input itself (Environment.TickCount)
     [ThreadStatic] static int startedAt;
+    [ThreadStatic] static long ownerMs;
     static void Still() { if (stops != startedAt) throw new Refusal("stopped"); }
 
     // Esc twice, wherever the owner is. Windows hands over each key with its time ("raw input"), so a short tap is not
@@ -133,6 +136,10 @@ static class Desk {
     static void OwnerIsQuiet(IntPtr w, bool hands) {
         if (!hands && !Front(w)) return;
         var clock = Stopwatch.StartNew();
+        try { WaitForOwner(clock); }
+        finally { ownerMs += clock.ElapsedMilliseconds; }
+    }
+    static void WaitForOwner(Stopwatch clock) {
         while (true) {
             Still();
             // They write to a bot at the icon, or answer it (scripts/desktop-icon.cs): a pause there is no invitation.
@@ -208,8 +215,8 @@ static class Desk {
     static readonly CacheRequest Cache = MakeCache();
     static CacheRequest MakeCache() {
         var c = new CacheRequest { TreeScope = TreeScope.Element | TreeScope.Subtree, TreeFilter = Automation.ControlViewCondition, AutomationElementMode = AutomationElementMode.Full };
-        foreach (var p in new[] { AutomationElement.NameProperty, AutomationElement.ControlTypeProperty, AutomationElement.IsEnabledProperty, AutomationElement.IsOffscreenProperty, AutomationElement.IsPasswordProperty, AutomationElement.BoundingRectangleProperty, AutomationElement.HasKeyboardFocusProperty, AutomationElement.RuntimeIdProperty, AutomationElement.IsKeyboardFocusableProperty, AutomationElement.ProcessIdProperty, AutomationElement.HelpTextProperty,
-            AutomationElement.IsInvokePatternAvailableProperty, ValuePattern.ValueProperty, ValuePattern.IsReadOnlyProperty, AutomationElement.IsValuePatternAvailableProperty, TogglePattern.ToggleStateProperty, SelectionItemPattern.IsSelectedProperty, ExpandCollapsePattern.ExpandCollapseStateProperty, AutomationElement.IsScrollItemPatternAvailableProperty }) c.Add(p);
+        foreach (var p in new[] { AutomationElement.NameProperty, AutomationElement.ControlTypeProperty, AutomationElement.IsEnabledProperty, AutomationElement.IsOffscreenProperty, AutomationElement.IsPasswordProperty, AutomationElement.BoundingRectangleProperty, AutomationElement.HasKeyboardFocusProperty, AutomationElement.RuntimeIdProperty,
+            AutomationElement.IsInvokePatternAvailableProperty, ValuePattern.ValueProperty, TogglePattern.ToggleStateProperty, SelectionItemPattern.IsSelectedProperty, ExpandCollapsePattern.ExpandCollapseStateProperty }) c.Add(p);
         return c;
     }
     static readonly HashSet<ControlType> Usable = new HashSet<ControlType> { ControlType.Button, ControlType.CheckBox, ControlType.ComboBox, ControlType.Edit, ControlType.Document, ControlType.Hyperlink, ControlType.ListItem, ControlType.MenuItem, ControlType.RadioButton, ControlType.TabItem, ControlType.TreeItem, ControlType.SplitButton, ControlType.Slider, ControlType.Spinner, ControlType.DataItem };
@@ -218,7 +225,7 @@ static class Desk {
     }
     static string Short(string s, int n) { s = s ?? ""; return s.Length > n ? s.Substring(0, n) + "..." : s; }
 
-    static void Walk(AutomationElement e, int depth, List<Listed> all) {
+    static void Walk(AutomationElement e, int depth, List<Listed> all, HashSet<string> seenIds) {
         if (all.Count >= Most || depth > 40) return;
         Listed me = null;
         try {
@@ -237,18 +244,18 @@ static class Desk {
                 if (Get(e, SelectionItemPattern.IsSelectedProperty, false)) state.Add("chosen");
                 object open = null; try { open = e.GetCachedPropertyValue(ExpandCollapsePattern.ExpandCollapseStateProperty, true); } catch (InvalidOperationException) { }
                 if (open is ExpandCollapseState && (ExpandCollapseState)open != ExpandCollapseState.LeafNode) state.Add((ExpandCollapseState)open == ExpandCollapseState.Collapsed ? "closed" : "open");
-                if (name == "" && usable) name = e.Cached.HelpText ?? "";
+                // Asking Windows for help on every control slows down the whole tree. Only an unnamed one needs it.
+                if (name == "" && usable) name = e.Current.HelpText ?? "";
                 if (type == ControlType.ComboBox && value == "") value = Chosen(ListWindow(e));
                 if (type == ControlType.Document && value == "" && !secret) value = DocumentText(e);
                 me = new Listed { El = e, Type = type.ProgrammaticName.Replace("ControlType.", "").ToLowerInvariant(), Name = Short(name, 300), Value = value == name ? "" : Short(value, type == ControlType.Document ? 6000 : 500), Password = secret, Enabled = e.Cached.IsEnabled, Focused = e.Cached.HasKeyboardFocus, State = string.Join(", ", state), X = (int)box.X, Y = (int)box.Y, W = (int)box.Width, H = (int)box.Height, Depth = depth, Usable = usable };
-                string key = string.Join(".", e.GetRuntimeId());
-                int n; if (!Numbers.TryGetValue(key, out n)) { n = next++; Numbers[key] = n; }
+                me.Id = string.Join(".", e.GetRuntimeId());
                 // A dialog is in the tree of its window and a window of its own.
-                if (Known.ContainsKey(n)) return;
-                me.N = n; Known[n] = me; all.Add(me);
+                if (!seenIds.Add(me.Id)) return;
+                all.Add(me);
             }
         } catch (ElementNotAvailableException) { return; }
-        foreach (AutomationElement c in e.CachedChildren) Walk(c, me == null ? depth + (depth == 0 ? 1 : 0) : depth + 1, all);
+        foreach (AutomationElement c in e.CachedChildren) Walk(c, me == null ? depth + (depth == 0 ? 1 : 0) : depth + 1, all, seenIds);
     }
     // ---- the drop-down lists of older programs, which do not tell UI Automation what is chosen ---
     static IntPtr ListWindow(AutomationElement e) {
@@ -286,36 +293,69 @@ static class Desk {
             if (Native.GetWindow(o, 4) == w || c == "#32768" || c.Contains("Popup") || c.Contains("DropDown") || c == "ComboLBox") yield return o;
         }
     }
-    static List<Listed> ReadNow(IntPtr w) {
-        lock (Known) {
-            if (knownWindow != w.ToInt64()) { Numbers.Clear(); Known.Clear(); knownWindow = w.ToInt64(); }
-            Known.Clear();
-            var all = new List<Listed>();
-            foreach (var o in With(w)) {
-                try { using (Cache.Activate()) Walk(AutomationElement.FromHandle(o), 0, all); } catch (ElementNotAvailableException) { } catch (ArgumentException) { } catch (COMException) { }
-            }
-            return all;
+    static List<Listed> ReadNow(IntPtr w, int ms, Task skip = null) {
+        uint pid = AppPid(w);
+        var clock = Stopwatch.StartNew();
+        if (knownWindow != w.ToInt64()) { Numbers.Clear(); knownWindow = w.ToInt64(); }
+        Known.Clear();
+        var all = InTime(() => {
+            // Windows may still be returning a tree after its caller gave up. Only one tree at a time.
+            if (!Monitor.TryEnter(Cache, ms)) throw new Refusal("slow");
+            try {
+                Still();
+                if (clock.ElapsedMilliseconds >= ms) throw new Refusal("slow");
+                if (pid == 0 || AppPid(w) != pid) throw new Refusal("gone");
+                var items = new List<Listed>(); var seen = new HashSet<string>();
+                foreach (var o in With(w)) {
+                    if (skip != null && skip.IsCompleted) throw new Refusal("skipped");
+                    try {
+                        using (Cache.Activate()) {
+                            var root = AutomationElement.FromHandle(o);
+                            if (skip != null && skip.IsCompleted) throw new Refusal("skipped");
+                            Walk(root, 0, items, seen);
+                        }
+                    } catch (ElementNotAvailableException) { } catch (ArgumentException) { } catch (COMException) { }
+                }
+                return items;
+            } finally { Monitor.Exit(Cache); }
+        }, ms, skip);
+        Still();
+        // Only the command queue may assign control numbers. A skipped or timed-out tree can never replace them.
+        foreach (var l in all) {
+            int n; if (!Numbers.TryGetValue(l.Id, out n)) { n = next++; Numbers[l.Id] = n; }
+            l.N = n; Known[n] = l;
         }
+        return all;
     }
     /// An app that is only just starting has a window and nothing in it yet.
-    static List<Listed> Read(IntPtr w, int patience) {
+    static List<Listed> Read(IntPtr w, int patience, Task skip = null) {
         var clock = Stopwatch.StartNew(); int torn = 0;
         while (true) {
             if (Native.IsHungAppWindow(w)) throw new Refusal("hung");
             List<Listed> all;
             // Windows can hand over a page that changes right then in halves. Its own code trips over that, and the next read is whole.
-            try { all = InTime(() => ReadNow(w), 12000); }
+            try { all = ReadNow(w, 12000, skip); }
             catch (Exception e) { if (!(e.InnerException is IndexOutOfRangeException) || ++torn > 5) throw; Thread.Sleep(60); continue; }
             if (all.Count(l => l.Usable && l.Y > 0 && !IsFrame(l)) > 0 || clock.ElapsedMilliseconds > patience) return all;
             Thread.Sleep(80);
         }
     }
     static bool IsFrame(Listed l) { return l.Type == "button" && (l.Name.StartsWith("Minimi") || l.Name.StartsWith("Maximi") || l.Name.StartsWith("Close") || l.Name.StartsWith("Restore")); }
-    static T InTime<T>(Func<T> work, int ms) {
+    static T InTime<T>(Func<T> work, int ms, Task skip = null) {
         T made = default(T); Exception wrong = null; int at = startedAt;
-        var t = new Thread(() => { startedAt = at; try { made = work(); } catch (Exception e) { wrong = e; } }) { IsBackground = true };
+        var done = skip == null ? null : new TaskCompletionSource<bool>();
+        var t = new Thread(() => {
+            startedAt = at;
+            try { made = work(); } catch (Exception e) { wrong = e; }
+            if (done != null) done.SetResult(true);
+        }) { IsBackground = true };
         t.SetApartmentState(ApartmentState.MTA); t.Start();
-        if (!t.Join(ms)) throw new Refusal("slow");
+        if (skip == null) { if (!t.Join(ms)) throw new Refusal("slow"); }
+        else {
+            int which = Task.WaitAny(new Task[] { skip, done.Task }, ms);
+            if (which == 0) throw new Refusal("skipped");
+            if (which < 0) throw new Refusal("slow");
+        }
         if (wrong is Refusal) throw new Refusal(wrong.Message);
         if (wrong is ElementNotAvailableException) throw new Refusal("changed");
         if (wrong != null) throw new Exception(wrong.Message, wrong);
@@ -330,9 +370,17 @@ static class Desk {
     // ---- acting --------------------------------------------------------------------------------
     static Listed Find(IntPtr w, Dictionary<string, object> q) {
         int n = Convert.ToInt32(q["n"]); Listed l;
-        lock (Known) if (knownWindow != w.ToInt64() || !Known.TryGetValue(n, out l)) throw new Refusal("changed");
+        if (knownWindow != w.ToInt64() || !Known.TryGetValue(n, out l)) throw new Refusal("changed");
         // It must still be what the app decided about.
-        InTime(() => { if ((l.El.Current.Name ?? "") != (l.El.Cached.Name ?? "") && l.Type != "document" && l.Type != "edit") throw new Refusal("changed"); if (!l.El.Current.IsEnabled) throw new Refusal("disabled"); return 0; }, 2000);
+        InTime(() => {
+            if (l.Type != "document" && l.Type != "edit") {
+                string name = l.El.Current.Name ?? "";
+                if (name != (l.El.Cached.Name ?? "")) throw new Refusal("changed");
+                if (name == "" && l.Usable && Short(l.El.Current.HelpText, 300) != l.Name) throw new Refusal("changed");
+            }
+            if (!l.El.Current.IsEnabled) throw new Refusal("disabled");
+            return 0;
+        }, 2000);
         return l;
     }
     static void ToFront(IntPtr w) {
@@ -385,29 +433,49 @@ static class Desk {
         else { Send(MouseOf(2, 0), MouseOf(4, 0)); if (how == "double") Send(MouseOf(2, 0), MouseOf(4, 0)); }
         Thread.Sleep(40); Move(old.X, old.Y);
     }
-    /// The app is asked to press its control, which needs neither the mouse nor the front. Only what cannot be asked is clicked.
-    static string Press(IntPtr w, Listed l) {
-        OwnerIsQuiet(w, false); Still();
-        string how = null; Exception wrong = null; int at = startedAt;
-        var done = new ManualResetEvent(false); bool begun = false;
+    // Looking up a pattern can block just as invoking it can. Only one side can leave the waiting state:
+    // either the deadline cancels the lookup, or the worker commits to one action, whose result may be unknown.
+    static string AskControl(Func<Action> lookup, int ms) {
+        const int waiting = 0, begun = 1, cancelled = 2;
+        int state = waiting, at = startedAt; Exception wrong = null;
+        var clock = Stopwatch.StartNew();
         var t = new Thread(() => {
             startedAt = at;
             try {
-                object p; var e = l.El;
-                bool list = l.Type == "listitem" || l.Type == "tabitem" || l.Type == "treeitem" || l.Type == "radiobutton" || l.Type == "dataitem";
-                if (list && e.TryGetCurrentPattern(SelectionItemPattern.Pattern, out p)) { Still(); begun = true; ((SelectionItemPattern)p).Select(); how = "asked"; }
-                else if (e.TryGetCurrentPattern(InvokePattern.Pattern, out p)) { Still(); begun = true; ((InvokePattern)p).Invoke(); how = "asked"; }
-                else if (e.TryGetCurrentPattern(TogglePattern.Pattern, out p)) { Still(); begun = true; ((TogglePattern)p).Toggle(); how = "asked"; }
-                else if (e.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out p)) { Still(); begun = true; var x = (ExpandCollapsePattern)p; if (x.Current.ExpandCollapseState == ExpandCollapseState.Collapsed) x.Expand(); else x.Collapse(); how = "asked"; }
+                Action press = lookup();
+                if (clock.ElapsedMilliseconds >= ms) throw new Refusal("slow");
+                Still();
+                if (press == null || Interlocked.CompareExchange(ref state, begun, waiting) != waiting) return;
+                press();
             } catch (Exception e) { wrong = e; }
-            done.Set();
         }) { IsBackground = true };
         t.SetApartmentState(ApartmentState.MTA); t.Start();
         // A button that opens a dialog may answer only when that closes. It was pressed, so it is never pressed again.
-        if (!done.WaitOne(1200)) return begun ? "unsure" : "slow";
+        if (!t.Join(ms)) return Interlocked.CompareExchange(ref state, cancelled, waiting) == waiting ? "slow" : "unsure";
         if (wrong is Refusal) throw wrong;
-        if (wrong != null && begun) return "unsure";
+        if (state == begun) return wrong == null ? "asked" : "unsure";
+        if (wrong != null) throw new Refusal("changed");
+        return null;
+    }
+    /// The app is asked to press its control, which needs neither the mouse nor the front. Only what cannot be asked is clicked.
+    static string Press(IntPtr w, Dictionary<string, object> q) {
+        OwnerIsQuiet(w, false); Still(); Mine(q);
+        var l = Find(w, q);
+        string how = AskControl(() => {
+            object p; var e = l.El;
+            bool list = l.Type == "listitem" || l.Type == "tabitem" || l.Type == "treeitem" || l.Type == "radiobutton" || l.Type == "dataitem";
+            if (list && e.TryGetCurrentPattern(SelectionItemPattern.Pattern, out p)) return ((SelectionItemPattern)p).Select;
+            if (e.TryGetCurrentPattern(InvokePattern.Pattern, out p)) return ((InvokePattern)p).Invoke;
+            if (e.TryGetCurrentPattern(TogglePattern.Pattern, out p)) return ((TogglePattern)p).Toggle;
+            if (e.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out p)) {
+                var x = (ExpandCollapsePattern)p;
+                if (x.Current.ExpandCollapseState == ExpandCollapseState.Collapsed) return x.Expand;
+                return x.Collapse;
+            }
+            return null;
+        }, 1200);
         if (how != null) return how;
+        Still();
         ClickAt(w, l.X + l.W / 2, l.Y + l.H / 2);
         return "clicked";
     }
@@ -499,12 +567,10 @@ static class Desk {
     }
     static object At(IntPtr w, int x, int y) {
         Native.Rect r = Bounds(w);
-        return InTime(() => {
-            // What the window says is there, whatever may lie over it on the screen.
-            Listed best = null;
-            foreach (var l in ReadNow(w)) if (l.X <= r.Left + x && l.Y <= r.Top + y && l.X + l.W > r.Left + x && l.Y + l.H > r.Top + y && l.Type != "window" && l.Type != "pane" && l.Type != "group" && (best == null || l.W * l.H <= best.W * best.H)) best = l;
-            return best == null ? null : new { n = best.N, name = best.Name, type = best.Type, password = best.Password };
-        }, 5000);
+        // What the window says is there, whatever may lie over it on the screen.
+        Listed best = null;
+        foreach (var l in ReadNow(w, 5000)) if (l.X <= r.Left + x && l.Y <= r.Top + y && l.X + l.W > r.Left + x && l.Y + l.H > r.Top + y && l.Type != "window" && l.Type != "pane" && l.Type != "group" && (best == null || l.W * l.H <= best.W * best.H)) best = l;
+        return best == null ? null : new { n = best.N, name = best.Name, type = best.Type, password = best.Password };
     }
 
     // ---- what can be started -------------------------------------------------------------------
@@ -533,8 +599,8 @@ static class Desk {
         IntPtr w = q.ContainsKey("window") ? Mine(q) : IntPtr.Zero;
         if (w == IntPtr.Zero && !(free && (what == "keys" || what == "typeHere" || what == "clickAt" || what == "scrollAt"))) throw new Refusal("gone");
         switch (what) {
-            case "read": return Page(w, Read(w, q.ContainsKey("patience") ? Convert.ToInt32(q["patience"]) : 0));
-            case "press": return Press(w, Find(w, q));
+            case "read": return Page(w, Read(w, q.ContainsKey("patience") ? Convert.ToInt32(q["patience"]) : 0, q.ContainsKey("glance") ? (Task)q["glance"] : null));
+            case "press": return Press(w, q);
             case "type": return Type(w, Find(w, q), (string)q["text"], (bool)q["replace"]);
             case "keys": Keys(w, ((System.Collections.IEnumerable)q["keys"]).Cast<object>().Select(Convert.ToInt32).ToArray()); return true;
             case "typeHere": OwnerIsQuiet(w, true); if (w != IntPtr.Zero) ToFront(w); TypeText(w, (string)q["text"]); return true;
@@ -576,20 +642,34 @@ static class Desk {
         var work = new System.Collections.Concurrent.BlockingCollection<Dictionary<string, object>>();
         var hands = new Thread(() => {
             foreach (var q in work.GetConsumingEnumerable()) {
-                startedAt = q.ContainsKey("stops") ? Convert.ToInt32(q["stops"]) : stops; free = q.ContainsKey("free"); var clock = Stopwatch.StartNew();
-                try { Still(); Say(new { id = q["id"], ok = Do(q), ms = clock.ElapsedMilliseconds }); }
-                catch (Refusal e) { Say(new { id = q["id"], refused = e.Message }); }
-                catch (Exception e) { Say(new { id = q["id"], error = e.GetType().Name + ": " + e.Message + Where(e.InnerException ?? e) }); }
+                var clock = (Stopwatch)q["clock"];
+                long queued = clock.ElapsedMilliseconds;
+                clock.Restart(); ownerMs = 0;
+                startedAt = Convert.ToInt32(q["stops"]); free = q.ContainsKey("free");
+                object ok = null; string refused = null, error = null;
+                try { Still(); ok = Do(q); }
+                catch (Refusal e) { refused = e.Message; }
+                catch (Exception e) { error = e.GetType().Name + ": " + e.Message + Where(e.InnerException ?? e); }
+                Say(new { id = q["id"], ok, refused, error, queued, ms = clock.ElapsedMilliseconds, ownerMs });
             }
         }) { IsBackground = true };
         hands.SetApartmentState(ApartmentState.MTA); hands.Start();
         Say(new { @event = "ready" });
+        int glance = 0; TaskCompletionSource<bool> skip = null;
         string line;
         // Stop is read here, beside the queue, so it does not wait for what it is to stop.
         while ((line = Console.In.ReadLine()) != null) {
             Dictionary<string, object> q; try { q = Json.Deserialize<Dictionary<string, object>>(line); } catch (Exception) { continue; }
             if ((q["do"] as string) == "stop") { stops++; LetGo(); Say(new { id = q["id"], ok = true }); continue; }
-            q["stops"] = stops; work.Add(q);
+            // Only the optional speech read can be dropped. Unlike Stop this leaves keys and other work alone.
+            if ((q["do"] as string) == "skipGlance") {
+                if (skip != null && glance == Convert.ToInt32(q["glance"])) skip.TrySetResult(true);
+                Say(new { id = q["id"], ok = true }); continue;
+            }
+            if ((q["do"] as string) == "read" && q.ContainsKey("glance")) {
+                glance = Convert.ToInt32(q["glance"]); skip = new TaskCompletionSource<bool>(); q["glance"] = skip.Task;
+            }
+            q["stops"] = stops; q["clock"] = Stopwatch.StartNew(); work.Add(q);
         }
     }
 }

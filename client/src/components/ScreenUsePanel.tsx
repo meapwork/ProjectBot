@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { type ScreenUse, SHORTCUTS } from '../../../shared/screenUse';
+import { type ScreenUse, SHORTCUTS, VOICE_LANGUAGES } from '../../../shared/screenUse';
 import { isRemoteClient } from '../remote';
 import { Dropdown } from './Dropdown';
 import { RobotIcon } from './icons';
@@ -7,6 +7,11 @@ import { ScreenUseTimes } from './ScreenUseTimes';
 import { screenUseApi, type ScreenUseInput } from './screenUseApi';
 
 const keys = (shortcut: string) => shortcut.split('+').join(' + ');
+const speech = {
+  en: { label: 'English', size: '111 MB' },
+  vi: { label: 'Tiếng Việt', size: '66 MB' },
+  auto: { label: 'Any language', size: '170 MB' },
+};
 
 function Row({ name, note, children }: { name: string; note?: ReactNode; children: ReactNode }) {
   return (
@@ -40,13 +45,21 @@ export function ScreenUsePanel({ onError }: { onError: (message: string) => void
 
   const fetching = now?.voice.state === 'fetching';
   useEffect(() => {
-    if (!fetching) return;
-    const timer = setInterval(
-      () => void screenUseApi.status().then(setNow, () => undefined),
-      1_000,
-    );
-    return () => clearInterval(timer);
-  }, [fetching]);
+    if (!fetching || busy) return;
+    let current = true;
+    const timer = setInterval(() => {
+      void screenUseApi.status().then(
+        (s) => {
+          if (current) setNow(s);
+        },
+        () => undefined,
+      );
+    }, 1_000);
+    return () => {
+      current = false;
+      clearInterval(timer);
+    };
+  }, [fetching, busy, now?.language]);
 
   if (!here || !now?.available) return null;
   const act = async (work: () => Promise<ScreenUse>) => {
@@ -59,26 +72,16 @@ export function ScreenUsePanel({ onError }: { onError: (message: string) => void
     setBusy(false);
   };
   const change = (input: ScreenUseInput) => act(() => screenUseApi.change(input));
-  const { voice } = now;
+  const { voice, language } = now;
+  const selected = speech[language];
   const bot = now.bots.find((b) => b.id === now.bot);
-  const note = !bot ? (
-    'Make a bot first.'
-  ) : voice.problem ? (
-    <span role="alert">{voice.problem}</span>
-  ) : fetching ? (
-    `Getting what understands your voice, ${voice.percent}%.`
-  ) : !now.on ? (
-    [
-      voice.state === 'none' && 'Gets what understands English on this computer, once: 111 MB.',
-      bot.apps && `${bot.name} can already use your screen from its chat.`,
-    ]
-      .filter(Boolean)
-      .join(' ')
-  ) : bot.apps ? (
-    `${bot.name} gets what you say.`
-  ) : (
-    `${bot.name} may not use your screen yet.`
-  );
+  const note = !bot
+    ? 'Make a bot first.'
+    : !now.on
+      ? bot.apps && `${bot.name} can already use your screen from its chat.`
+      : bot.apps
+        ? `${bot.name} gets what you say.`
+        : `${bot.name} may not use your screen yet.`;
 
   return (
     <section className="panel" aria-label="Screen Use">
@@ -121,16 +124,6 @@ export function ScreenUsePanel({ onError }: { onError: (message: string) => void
             Try it
           </button>
         )}
-        {now.on && voice.state === 'none' && (
-          <button
-            type="button"
-            className="btn"
-            disabled={busy}
-            onClick={() => void act(screenUseApi.fetchVoice)}
-          >
-            Get voice
-          </button>
-        )}
         {now.on && (
           <button
             type="button"
@@ -144,12 +137,50 @@ export function ScreenUsePanel({ onError }: { onError: (message: string) => void
         {bot && (
           <Dropdown
             label="Bot"
+            disabled={busy}
             value={bot.id}
             options={now.bots.map((b) => ({ value: b.id, label: b.name, sub: b.project }))}
             onChange={(id) => void change({ bot: id })}
           />
         )}
       </Row>
+      <Row
+        name="Spoken language"
+        note={
+          fetching
+            ? `Downloading ${selected.label} for offline recognition, ${voice.percent}%.`
+            : voice.state === 'none'
+              ? `Speech is recognised on this computer. ${now.on ? 'Get voice' : 'Turning on Screen Use'} downloads ${selected.size} once.`
+              : language === 'vi'
+                ? 'Say “kéo xuống” to scroll down or “dừng” to stop. Changing languages closes the microphone.'
+                : language === 'auto'
+                  ? 'Speak any language. The computer works out which one, a little slower than the others. Changing languages closes the microphone.'
+                  : 'Say “scroll down” to scroll or “stop” to stop. Changing languages closes the microphone.'
+        }
+      >
+        {now.on && voice.state === 'none' && (
+          <button
+            type="button"
+            className="btn"
+            disabled={busy}
+            onClick={() => void act(screenUseApi.fetchVoice)}
+          >
+            Get voice
+          </button>
+        )}
+        <Dropdown
+          label="Spoken language"
+          disabled={busy}
+          value={language}
+          options={VOICE_LANGUAGES.map((value) => ({ value, label: speech[value].label }))}
+          onChange={(value) => void change({ language: value })}
+        />
+      </Row>
+      {voice.problem && (
+        <div className="error-banner" role="alert">
+          {voice.problem}
+        </div>
+      )}
       {now.on && (
         <Row
           name="Speed"
@@ -161,6 +192,7 @@ export function ScreenUsePanel({ onError }: { onError: (message: string) => void
         >
           <Dropdown
             label="Speed"
+            disabled={busy}
             value={now.fast ? 'fast' : 'own'}
             options={[
               { value: 'fast' as const, label: 'Fastest' },
@@ -185,6 +217,7 @@ export function ScreenUsePanel({ onError }: { onError: (message: string) => void
         >
           <Dropdown
             label="Shortcut"
+            disabled={busy}
             value={now.shortcut}
             options={[
               ...SHORTCUTS.map((s) => ({ value: s, label: keys(s) })),

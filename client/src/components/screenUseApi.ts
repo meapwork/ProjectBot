@@ -1,11 +1,17 @@
 import { ask } from '../lib/ask';
-import type { ScreenTimesReport, ScreenUse, Shortcut } from '../../../shared/screenUse';
+import type {
+  ScreenTimesReport,
+  ScreenUse,
+  Shortcut,
+  VoiceLanguage,
+} from '../../../shared/screenUse';
 
 export interface ScreenUseInput {
   on?: boolean;
   shortcut?: Shortcut | 'none';
   bot?: number;
   fast?: boolean;
+  language?: VoiceLanguage;
   /** Turns Screen Use on for the chosen bot. */
   use?: true;
   /** Shows something to say first, on the screen. */

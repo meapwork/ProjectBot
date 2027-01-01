@@ -2,9 +2,19 @@
 // and the owner take turns. While the owner has it the bot can neither act nor look.
 
 import { randomUUID } from 'node:crypto';
-import type { BrowserFrame, BrowserMark, BrowserState } from '../../shared/browser.js';
+import {
+  BROWSER_MAX_TABS,
+  type BrowserFrame,
+  type BrowserMark,
+  type BrowserMove,
+  type BrowserState,
+} from '../../shared/browser.js';
+import { moveTab, placeChangedPin } from '../../shared/browserTabs.js';
 import type { BotRules } from '../../shared/team.js';
-import { keyEvent, type StreamInput } from '../previewStream.js';
+import { accountRequests, type BrowserUserAgent } from '../chromium.js';
+import type { BrowserPage } from './engine.js';
+import { dispatchInput, isEditable, keyEvent, type StreamInput } from './input.js';
+import { preparePage, setViewport, stepHistory } from './page.js';
 import type { Params, PipeSession } from './pipe.js';
 import { changesOf, pageOf, snapshotLines, type AxNode } from './snapshot.js';
 import {
@@ -18,7 +28,7 @@ import { whyNot } from './sites.js';
 
 export const WIDTH = 1280;
 export const HEIGHT = 800;
-const MAX_TABS = 5;
+const MAX_TABS = BROWSER_MAX_TABS;
 const READ_CHARS = 12_000;
 /** Pictures on their way to one viewer. More wait, and only the newest is kept. */
 const FRAMES_AHEAD = 2;
@@ -93,6 +103,7 @@ interface Only {
 }
 interface Tab {
   id: string;
+  opener?: string;
   session: PipeSession;
   /** Frames of other websites in the page, each a process of its own. */
   frames: Map<string, PipeSession>;
@@ -101,6 +112,7 @@ interface Tab {
   url: string;
   title: string;
   loading: boolean;
+  pinned: boolean;
   parsed: boolean;
   refs: Map<string, Element>;
   names: Map<string, string>;
@@ -368,12 +380,21 @@ const CHOOSE = `function (wanted) {
   return { chose: o.label.trim() };
 }`;
 
+// A website can print its callback, including as an encoded return URL. Mask the value before
+// clipping text. The browser itself needs the original address to finish signing in.
+const CALLBACK =
+  /((?:[?#&]|%(?:25)?(?:3f|23|26))(?:code|access_token|refresh_token|id_token|oauth_token|oauth_verifier|token|session_state|state|SAMLResponse)(?:=|%(?:25)?3d))[^&#\s]+/i;
+const CALLBACKS = new RegExp(CALLBACK.source, 'gi');
+
 /** Has the page a filled field that only the owner may read? A password's own dots do not count. */
 const SHOWS_SECRET = `function () {
   const secret = ${SECRET};
+  const callback = ${CALLBACK};
+  if (callback.test(document.body?.innerText)) return 'sign-in';
   const look = (root) => [...root.querySelectorAll('*')].some((el) =>
-    (el.shadowRoot && look(el.shadowRoot)) ||
-    (el.tagName === 'INPUT' && el.type !== 'password' && el.value && secret(el)));
+    (el.shadowRoot && (callback.test(el.shadowRoot.textContent) || look(el.shadowRoot))) ||
+    (/^(INPUT|TEXTAREA)$/.test(el.tagName) && el.type !== 'password' && el.value &&
+      (secret(el) || callback.test(el.value))));
   return look(document);
 }`;
 
@@ -381,8 +402,11 @@ const SHOWS_SECRET = `function () {
 const ownOr = (url: string, above: string) => (siteOf(url) ? url : above);
 
 export class BotWindow {
-  private readonly tabs: Tab[] = [];
+  private tabs: Tab[] = [];
+  private closed = false;
   private active: Tab | null = null;
+  private userAgent: BrowserUserAgent | null = null;
+  private inputId = randomUUID();
   private control: 'bot' | 'owner' = 'bot';
   /** The owner used the page without taking it over. The bot waits until they stop. */
   private yielded = false;
@@ -423,10 +447,12 @@ export class BotWindow {
   constructor(
     private readonly options: {
       /** Opens a page in this window and attaches to it. */
-      create: () => Promise<{ id: string; session: PipeSession }>;
+      create: () => Promise<BrowserPage>;
       /** The connection to a frame of another website, in this project's browser. */
       frame: (sessionId: string) => Promise<PipeSession | null>;
       closeTarget: (id: string) => Promise<unknown>;
+      /** Forgets a website's cookies and site data in this browser, closing its tabs. */
+      clearSite: (origin: string) => Promise<void>;
       rules: () => Pick<BotRules, 'browser' | 'sites'> & Partial<Pick<BotRules, 'serious'>>;
       changed: () => void;
       /** The message the bot is working on. */
@@ -441,11 +467,13 @@ export class BotWindow {
 
   state(): BrowserState {
     return {
+      inputId: this.inputId,
       tabs: this.tabs.map((t) => ({
         id: t.id,
         title: this.clean(t.title, t.url),
         url: this.clean(t.url, t.url),
         active: t === this.active,
+        pinned: t.pinned,
       })),
       url: this.active ? this.clean(this.active.url, this.active.url) : '',
       title: this.active ? this.clean(this.active.title, this.active.url) : '',
@@ -486,7 +514,11 @@ export class BotWindow {
   // ---- Tabs ----------------------------------------------------------------------------------------
 
   /** Takes a page over before it runs: a new tab, or one a page opened. */
-  async adopt(id: string, session: PipeSession, opened = false): Promise<Tab | null> {
+  async adopt(id: string, session: PipeSession, opener?: string): Promise<Tab | null> {
+    if (this.closed) {
+      await this.options.closeTarget(id).catch(() => undefined);
+      return null;
+    }
     if (this.tabs.length >= MAX_TABS) {
       this.notes.push(`A page wanted another tab, but ${MAX_TABS} are open.`);
       await this.options.closeTarget(id).catch(() => undefined);
@@ -494,13 +526,15 @@ export class BotWindow {
     }
     const tab: Tab = {
       id,
+      opener,
       session,
       frames: new Map(),
       above: new Map(),
       url: 'about:blank',
       title: '',
       // A page that another one opened is on its way somewhere.
-      loading: opened,
+      loading: !!opener,
+      pinned: false,
       parsed: true,
       refs: new Map(),
       names: new Map(),
@@ -510,25 +544,48 @@ export class BotWindow {
       told: null,
     };
     this.tabs.push(tab);
-    session.on((method, params) => void this.onEvent(tab, method, params).catch(() => undefined));
     void session.closed.then(() => this.drop(tab));
     const ready = [
-      session.send('Page.enable'),
-      session.send('Fetch.enable', { patterns: [{ resourceType: 'Document' }] }),
-      session.send('Page.setInterceptFileChooserDialog', { enabled: true }),
+      preparePage(tab, {
+        identify: accountRequests,
+        document: (url, main) => {
+          const why = main ? whyNot(url, this.options.rules()) : null;
+          if (why) this.notes.push(`Not opened: ${why}.`);
+          return !why;
+        },
+        frame: (image) => {
+          if (tab === this.casting && tab === this.active) this.picture(image);
+        },
+        dialog: (type, message, accept) => {
+          if (type !== 'beforeunload')
+            this.notes.push(
+              `The page asked “${this.clean(message, tab.url).slice(0, 300)}” and was told ${accept ? 'OK' : 'Cancel'}.`,
+            );
+        },
+        event: (method, params) => this.onEvent(tab, method, params),
+      }),
       this.fit(session),
-      session.send('Emulation.setFocusEmulationEnabled', { enabled: true }),
+      this.identify(session),
       session.send('Target.setAutoAttach', {
         autoAttach: true,
         waitForDebuggerOnStart: false,
         flatten: true,
       }),
+      // Send this last, in the same batch. A popup's renderer can wait for this
+      // before it answers the viewport and focus commands above.
       session.send('Runtime.runIfWaitingForDebugger'),
     ];
     this.adopting++;
     try {
       await Promise.all(ready);
-      await this.show(tab);
+      if (this.closed || session.ended || !this.tabs.includes(tab)) return null;
+      // A background tab must not redirect the owner's typing into its popup.
+      if (!opener || this.active?.id === opener || !this.active) await this.show(tab);
+      else this.changed();
+    } catch (error) {
+      this.drop(tab);
+      await this.options.closeTarget(id).catch(() => undefined);
+      throw error;
     } finally {
       this.adopting--;
     }
@@ -536,13 +593,23 @@ export class BotWindow {
   }
 
   private fit(session: PipeSession): Promise<unknown> {
-    const { width, height, scale } = this.size;
-    return session.send('Emulation.setDeviceMetricsOverride', {
-      width,
-      height,
-      deviceScaleFactor: scale,
-      mobile: false,
-    });
+    return setViewport(session, this.size, this.size.scale, false);
+  }
+  /** Says it is the regular installed Chrome, not HeadlessChrome, with the same client hints. */
+  private identify(session: PipeSession): Promise<unknown> {
+    const agent = this.userAgent;
+    if (!agent) return Promise.resolve();
+    const override = {
+      userAgent: agent.userAgent,
+      platform: agent.userAgentMetadata.platform,
+      userAgentMetadata: agent.userAgentMetadata,
+    };
+    // Both domains take the override: Emulation covers navigator.userAgent, Network the
+    // Sec-CH-UA headers a site actually reads (OpenMausBot sets both the same way).
+    return Promise.all([
+      session.send('Emulation.setUserAgentOverride', override),
+      session.send('Network.setUserAgentOverride', override).catch(() => undefined),
+    ]);
   }
   private async resize(size: ViewSize): Promise<void> {
     this.size = size;
@@ -557,7 +624,7 @@ export class BotWindow {
     if (this.casting === tab) this.casting = null;
     if (this.active === tab) {
       this.selectTab(null);
-      const next = this.tabs[Math.max(0, at - 1)];
+      const next = this.tabs.find((t) => t.id === tab.opener) ?? this.tabs[Math.max(0, at - 1)];
       if (next) void this.show(next).catch(() => undefined);
     }
     this.changed();
@@ -567,7 +634,12 @@ export class BotWindow {
     if (this.active === tab) return;
     this.active = tab;
     this.marked = null;
-    // A queued picture would otherwise be sent with the next tab's address.
+    this.newView();
+  }
+
+  /** A queued picture or keystroke must never be used on the next website. */
+  private newView(): void {
+    this.inputId = randomUUID();
     this.lastImage = null;
     for (const viewer of this.viewers.values()) viewer.waiting = null;
   }
@@ -582,28 +654,7 @@ export class BotWindow {
 
   private async onEvent(tab: Tab, method: string, params: Params): Promise<void> {
     const main = params.frameId === tab.id;
-    if (method === 'Fetch.requestPaused') {
-      const url = String((params.request as { url?: string }).url);
-      const why = main ? whyNot(url, this.options.rules()) : null;
-      if (why) this.notes.push(`Not opened: ${why}.`);
-      await tab.session.send(why ? 'Fetch.failRequest' : 'Fetch.continueRequest', {
-        requestId: params.requestId,
-        ...(why ? { errorReason: 'BlockedByClient' } : {}),
-      });
-    } else if (method === 'Page.screencastFrame') {
-      void tab.session
-        .send('Page.screencastFrameAck', { sessionId: params.sessionId })
-        .catch(() => undefined);
-      if (tab === this.casting && tab === this.active) this.picture(String(params.data));
-    } else if (method === 'Page.javascriptDialogOpening') {
-      const type = String(params.type);
-      const accept = type === 'alert' || type === 'beforeunload';
-      if (type !== 'beforeunload')
-        this.notes.push(
-          `The page asked “${this.clean(String(params.message), tab.url).slice(0, 300)}” and was told ${accept ? 'OK' : 'Cancel'}.`,
-        );
-      await tab.session.send('Page.handleJavaScriptDialog', { accept });
-    } else if (method === 'Page.fileChooserOpened') {
+    if (method === 'Page.fileChooserOpened') {
       this.notes.push('The page wants a file. Files cannot be uploaded from here.');
     } else if (method === 'Page.frameStartedLoading' && main) {
       tab.loading = true;
@@ -622,15 +673,21 @@ export class BotWindow {
     } else if (method === 'Page.frameNavigated') {
       const frame = params.frame as { parentId?: string; url: string };
       if (frame.parentId) return;
-      tab.url = frame.url;
-      if (tab === this.active) this.pointer = null;
+      if (frame.url) tab.url = frame.url;
+      if (tab === this.active) {
+        this.pointer = null;
+        this.newView();
+      }
       if (tab === this.marked?.tab) this.marked = null;
       tab.refs.clear();
       tab.names.clear();
       this.changed();
     } else if (method === 'Page.navigatedWithinDocument' && main) {
-      if (tab.url.split('#')[0] !== String(params.url).split('#')[0]) tab.moves++;
-      tab.url = String(params.url);
+      const nextUrl = typeof params.url === 'string' ? params.url : '';
+      if (nextUrl) {
+        if (tab.url.split('#')[0] !== nextUrl.split('#')[0]) tab.moves++;
+        tab.url = nextUrl;
+      }
       if (tab === this.marked?.tab) this.marked = null;
       await this.look(tab);
     } else if (method === 'Target.attachedToTarget') {
@@ -655,11 +712,14 @@ export class BotWindow {
       if (method === 'Target.attachedToTarget')
         void this.enter(tab, session, inner).catch(() => undefined);
     });
-    await session.send('Target.setAutoAttach', {
-      autoAttach: true,
-      waitForDebuggerOnStart: false,
-      flatten: true,
-    });
+    await Promise.all([
+      this.identify(session).catch(() => undefined),
+      session.send('Target.setAutoAttach', {
+        autoAttach: true,
+        waitForDebuggerOnStart: false,
+        flatten: true,
+      }),
+    ]);
   }
 
   /** The frames of other websites around something, the outermost first, each with the element it is in its parent. */
@@ -692,7 +752,7 @@ export class BotWindow {
     };
     if (targetInfo) {
       tab.title = targetInfo.title;
-      tab.url = targetInfo.url;
+      if (targetInfo.url) tab.url = targetInfo.url;
     }
     this.changed();
   }
@@ -742,6 +802,7 @@ export class BotWindow {
   /** Called right before everything that cannot be taken back: the owner may have stopped the bot or taken
    *  over since the action began. */
   private still(): void {
+    if (this.closed) throw new BrowserError('The browser was closed.');
     if (this.since !== this.stops) throw new BrowserError(STOPPED);
     this.mine();
   }
@@ -751,9 +812,7 @@ export class BotWindow {
   halt(): boolean {
     this.stops++;
     const calledOff = this.yielded && this.turnedAway;
-    if (this.quiet) clearTimeout(this.quiet);
-    this.quiet = null;
-    this.yielded = false;
+    this.endPause();
     this.turnedAway = false;
     const turn = this.options.turn?.() ?? null;
     this.halted = { turn, until: turn === null ? Date.now() + STOP_MS : Infinity };
@@ -782,6 +841,7 @@ export class BotWindow {
   }
 
   private mine(): void {
+    if (this.closed) throw new BrowserError('The browser was closed.');
     this.usedAt = Date.now();
     if (this.stopped) throw new BrowserError(STOPPED);
     if (this.options.rules().browser === 'off')
@@ -798,9 +858,9 @@ export class BotWindow {
     );
   }
 
-  /** Takes out every password that was filled in here. */
+  /** Takes out saved passwords and the credentials in sign-in callbacks. */
   private clean(text: string, url: string): string {
-    return this.options.known.clean(text, url);
+    return this.options.known.clean(text, url).replace(CALLBACKS, '$1••••');
   }
 
   /** Until the page has arrived. A slow advert does not hold it up. */
@@ -872,10 +932,13 @@ export class BotWindow {
         frameId ? { frameId } : {},
       )) as { nodes: AxNode[] };
       // Before anything is shortened: half a password would not be recognised.
-      if (!this.options.known.none)
-        for (const n of nodes)
-          for (const part of [n.name, n.value])
-            if (typeof part?.value === 'string') part.value = this.clean(part.value, url);
+      for (const n of nodes)
+        for (const part of [n.name, n.value])
+          if (
+            typeof part?.value === 'string' &&
+            (!this.options.known.none || /[=%]/.test(part.value))
+          )
+            part.value = this.clean(part.value, url);
       // What the owner typed into a field for codes, cards or passwords is not the bot's to read.
       const secret = new Set<number>();
       for (const n of nodes) {
@@ -1465,7 +1528,8 @@ export class BotWindow {
   }
 
   private async newTab(): Promise<void> {
-    const { id, session } = await this.options.create();
+    const { id, session, userAgent } = await this.options.create();
+    this.userAgent = userAgent ?? null;
     await this.adopt(id, session);
   }
 
@@ -1473,13 +1537,17 @@ export class BotWindow {
     const tab = this.active;
     if (!tab) throw new BrowserError('The browser has closed. Try again.');
     tab.loading = true;
-    const late = sleep(15_000).then(() => ({}));
-    const { errorText } = (await Promise.race([
-      tab.session.send('Page.navigate', { url }),
-      late,
-    ])) as { errorText?: string };
-    if (errorText) tab.loading = false;
-    return errorText ?? null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const { errorText } = (await Promise.race([
+        tab.session.send('Page.navigate', { url }),
+        new Promise((resolve) => (timer = setTimeout(resolve, 15_000, {}))),
+      ])) as { errorText?: string };
+      if (errorText) tab.loading = false;
+      return errorText ?? null;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   read(options: { from?: number; find?: string }): Promise<string> {
@@ -1785,20 +1853,10 @@ export class BotWindow {
   back(): Promise<string> {
     return this.act(async (tab) => {
       this.say('Going back');
-      if (!(await this.step(tab, -1))) throw new BrowserError('There is no page before this one.');
+      if (!(await stepHistory(tab.session, -1)))
+        throw new BrowserError('There is no page before this one.');
     });
   }
-  private async step(tab: Tab, by: number): Promise<boolean> {
-    const { currentIndex, entries } = (await tab.session.send('Page.getNavigationHistory')) as {
-      currentIndex: number;
-      entries: { id: number; url: string }[];
-    };
-    const entry = entries[currentIndex + by];
-    if (!entry || (by < 0 && entry.url === 'about:blank')) return false;
-    await tab.session.send('Page.navigateToHistoryEntry', { entryId: entry.id });
-    return true;
-  }
-
   /** What the page looks like, for what words do not carry. */
   async picture64(): Promise<string> {
     return this.act(
@@ -1834,7 +1892,12 @@ export class BotWindow {
     if (this.nameless(tab)) throw new BrowserError('No picture now: this page has no address.');
     for (const session of [tab.session, ...tab.frames.values()])
       for (const { id, url } of await this.documents(session, tab.url)) {
-        if ((await this.apart(session, SHOWS_SECRET, [], id)) !== false)
+        const visible = await this.apart(session, SHOWS_SECRET, [], id);
+        if (visible === 'sign-in')
+          throw new BrowserError(
+            'No picture now: the page shows a sign-in link. Use browser_read.',
+          );
+        if (visible !== false)
           throw new BrowserError(
             'No picture now: a field on the page shows a code or card number. browser_read leaves it out.',
           );
@@ -1893,6 +1956,9 @@ export class BotWindow {
     size: ViewSize = BOT_SIZE,
     words = 'I have given the browser back. Look at the page to see where it stands.',
   ): Promise<void> {
+    if (this.closed) throw new BrowserError('The browser was closed.');
+    if (control === 'owner' && this.options.rules().browser === 'off')
+      throw new BrowserError('Turn on the browser in the bot’s rules first.');
     // A click that only paused the bot is ended with goOn. This call is a real handover.
     if (control === this.control && !(control === 'bot' && this.asked)) return;
     if (this.quiet) clearTimeout(this.quiet);
@@ -1900,6 +1966,7 @@ export class BotWindow {
     this.yielded = false;
     this.usedAt = Date.now();
     this.control = control;
+    this.newView();
     this.seen = null;
     if (control === 'owner') this.places = null;
     this.doing = null;
@@ -1907,7 +1974,7 @@ export class BotWindow {
     this.changed();
     await this.resize(control === 'owner' ? size : BOT_SIZE);
     // Changed hands again meanwhile: whoever did that finishes it.
-    if (this.control !== control) return;
+    if (this.closed || this.control !== control) return;
     if (this.marked) await this.refreshMark(control === 'owner');
     if (control === 'bot') {
       const waiting = this.asked !== null || this.turnedAway;
@@ -1920,17 +1987,39 @@ export class BotWindow {
     this.changed();
   }
 
-  async byOwner(
-    what:
-      | { action: 'go'; url: string }
-      | { action: 'back' | 'forward' | 'reload' | 'new' }
-      | { action: 'show' | 'close'; tab: string },
-  ): Promise<void> {
+  async byOwner(what: BrowserMove): Promise<void> {
     this.hands();
     if (what.action === 'new') return this.newTab();
     if (what.action === 'show' || what.action === 'close') {
       const tab = this.tabs.find((t) => t.id === what.tab);
       if (tab) await (what.action === 'show' ? this.show(tab) : this.closeTab(tab));
+      return;
+    }
+    if (what.action === 'move') {
+      const next = moveTab(this.tabs, what.tab, what.to);
+      if (next === this.tabs) return;
+      this.tabs = next;
+      this.changed();
+      return;
+    }
+    if (what.action === 'pin') {
+      const tab = this.tabs.find((t) => t.id === what.tab);
+      if (!tab || tab.pinned === what.pinned) return;
+      tab.pinned = what.pinned;
+      this.tabs = placeChangedPin(this.tabs, tab);
+      this.changed();
+      return;
+    }
+    if (what.action === 'clear') {
+      const tab = this.tabs.find((t) => t.id === what.tab);
+      if (!tab) return;
+      const url = URL.canParse(tab.url) ? new URL(tab.url) : null;
+      const origin =
+        url && (url.protocol === 'https:' || url.protocol === 'http:') ? url.origin : null;
+      if (!origin)
+        throw new BrowserError('This page is not a website, so there is nothing to clear.');
+      this.clearMark();
+      await this.options.clearSite(origin);
       return;
     }
     if (what.action === 'go') {
@@ -1941,17 +2030,26 @@ export class BotWindow {
         throw new BrowserError(why.replace('The owner lets you visit', 'This bot may visit'));
       this.clearMark();
       if (!this.active) await this.newTab();
-      await this.go(url);
+      this.hands();
+      const failed = await this.go(url);
+      if (failed && failed !== 'net::ERR_ABORTED')
+        throw new BrowserError(
+          `The website did not open (${failed}). Check the address and try again.`,
+        );
       return;
     }
-    const tab = this.active;
+    const tab =
+      what.action === 'reload' && what.tab ? this.tabs.find((t) => t.id === what.tab) : this.active;
     if (!tab) return;
     this.clearMark();
     if (what.action === 'reload') await tab.session.send('Page.reload');
-    else await this.step(tab, what.action === 'back' ? -1 : 1);
+    else await stepHistory(tab.session, what.action === 'back' ? -1 : 1);
   }
 
   private hands(): void {
+    if (this.closed) throw new BrowserError('The browser was closed.');
+    if (this.options.rules().browser === 'off')
+      throw new BrowserError('Turn on the browser in the bot’s rules first.');
     this.usedAt = Date.now();
     if (this.control !== 'owner') throw new BrowserError('Take over the browser first');
   }
@@ -1972,12 +2070,22 @@ export class BotWindow {
     this.quiet = setTimeout(() => this.goOn(), QUIET_MS);
   }
 
-  /** The owner is done with the page, or the quiet ran out. */
-  goOn(): void {
+  /** A delayed batch from the pause must not start another one after Go on or Stop. */
+  private endPause(): void {
     if (this.quiet) clearTimeout(this.quiet);
     this.quiet = null;
-    if (!this.yielded || this.control !== 'bot') return;
     this.yielded = false;
+    // Stop can arrive before the very first click in the queue.
+    if (this.control === 'bot') {
+      this.newView();
+      void this.cast(true);
+    }
+  }
+
+  /** The owner is done with the page, or the quiet ran out. */
+  goOn(): void {
+    if (!this.yielded || this.control !== 'bot') return;
+    this.endPause();
     const waiting = this.turnedAway;
     this.turnedAway = false;
     this.changed();
@@ -1986,15 +2094,24 @@ export class BotWindow {
   }
 
   private inputs: Promise<unknown> = Promise.resolve();
-  input(events: StreamInput[]): Promise<{ editable: boolean | null }> {
-    return this.queueInput(events, true);
+  input(events: StreamInput[], view: string = this.inputId): Promise<{ editable: boolean | null }> {
+    return this.queueInput(events, true, view);
   }
   /** The owner uses the page without taking it over. Take over stays for longer work. */
-  yieldTo(events: StreamInput[]): Promise<{ editable: boolean | null }> {
-    return this.queueInput(events, false);
+  yieldTo(
+    events: StreamInput[],
+    view: string = this.inputId,
+  ): Promise<{ editable: boolean | null }> {
+    return this.queueInput(events, false, view);
   }
-  private queueInput(events: StreamInput[], owned: boolean): Promise<{ editable: boolean | null }> {
+  private queueInput(
+    events: StreamInput[],
+    owned: boolean,
+    view: string,
+  ): Promise<{ editable: boolean | null }> {
     const run = this.inputs.then(async () => {
+      if (this.closed || this.inputId !== view)
+        throw new BrowserError('The page changed. Check the new page before typing.');
       if (owned) this.hands();
       else this.beginYield();
       const tab = this.active;
@@ -2003,6 +2120,8 @@ export class BotWindow {
       let scrolled = false;
       let hitMark = false;
       for (const e of events) {
+        if (this.closed || this.inputId !== view || (!owned && !this.yielded))
+          return { editable: null };
         if (e.type === 'mouse') {
           if ((e.kind === 'down' || e.kind === 'up') && this.marked && this.marked.tab === tab) {
             const m = this.marked.mark;
@@ -2017,21 +2136,8 @@ export class BotWindow {
             }
           }
           clicked ||= e.kind === 'up';
-          const type = { down: 'mousePressed', up: 'mouseReleased', move: 'mouseMoved' }[e.kind];
-          await tab.session.send('Input.dispatchMouseEvent', {
-            type,
-            x: e.x,
-            y: e.y,
-            button: e.button,
-            buttons: e.buttons,
-            clickCount: e.clickCount,
-            modifiers: e.modifiers,
-          });
-        } else if (e.type === 'wheel') {
-          scrolled = true;
-          await tab.session.send('Input.dispatchMouseEvent', { ...e, type: 'mouseWheel' });
-        } else if (e.type === 'key') await tab.session.send('Input.dispatchKeyEvent', keyEvent(e));
-        else await tab.session.send('Input.insertText', { text: e.text });
+        } else if (e.type === 'wheel') scrolled = true;
+        await dispatchInput(tab.session, e);
       }
       if (!hitMark && (clicked || scrolled) && this.marked) {
         const before = this.marked.mark;
@@ -2046,13 +2152,7 @@ export class BotWindow {
         )
           this.changed();
       }
-      if (!clicked) return { editable: null };
-      const { result } = (await tab.session.send('Runtime.evaluate', {
-        expression:
-          '(() => { const a = document.activeElement; return !!a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT|IFRAME)$/.test(a.tagName)); })()',
-        returnByValue: true,
-      })) as { result?: { value?: unknown } };
-      return { editable: result?.value === true };
+      return { editable: clicked && this.inputId === view ? await isEditable(tab.session) : null };
     });
     this.inputs = run.catch(() => undefined);
     return run;
@@ -2135,13 +2235,21 @@ export class BotWindow {
 
   /** Every tab closes, and whoever watches is told. */
   async close(): Promise<void> {
-    for (const tab of [...this.tabs]) await this.options.closeTarget(tab.id).catch(() => undefined);
+    const closing = this.tabs.map((tab) => this.options.closeTarget(tab.id).catch(() => undefined));
     this.gone();
+    await Promise.all(closing);
   }
   gone(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.stops++;
     if (this.quiet) clearTimeout(this.quiet);
     this.quiet = null;
     this.yielded = false;
+    this.asked = null;
+    this.wanted = null;
+    this.pressing = null;
+    this.turnedAway = false;
     this.tabs.length = 0;
     this.selectTab(null);
     this.marked = null;

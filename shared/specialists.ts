@@ -39,6 +39,8 @@ export interface SpecialistInput {
   access: SpecialistAccess;
   timeoutMinutes: number;
   targets: SpecialistTarget[];
+  /** Use the shared models for this definition's scope, including the switch threshold. */
+  inheritModels?: boolean;
   rotation: SpecialistRotation;
   /** Leave a model when this much of a limit is left; null waits for the limit. */
   switchAtPercent: number | null;

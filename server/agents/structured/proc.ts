@@ -19,13 +19,42 @@ export const STRUCTURED_PROVIDERS: readonly string[] = [
   'antigravity',
   'grok',
   'opencode',
+  'muse',
+  'copilot',
+  'cline',
+  'devin',
+  'mistral',
 ];
 /** Of those, the ones that speak the Agent Client Protocol. */
-const ACP_PROVIDERS: readonly string[] = ['antigravity', 'grok', 'opencode'];
+const ACP_PROVIDERS: readonly string[] = [
+  'antigravity',
+  'grok',
+  'opencode',
+  'muse',
+  'copilot',
+  'cline',
+  'devin',
+  'mistral',
+];
 export const speaksAcp = (providerId: string): boolean => ACP_PROVIDERS.includes(providerId);
 
 /** What the command line said about a conversation, for the protocol to say instead. */
 type AcpCommand = Pick<AcpSettings, 'resume' | 'model' | 'effort'>;
+
+/**
+ * Without the hooks and the status line that ProjectBot gives a session in a terminal (server/boardMcp.ts). Here the
+ * connection itself says which conversation it is and when a turn begins and ends. Claude Code waits for a hook, and
+ * on Windows each is a PowerShell and a Node: half a second before every answer. The owner's own hooks stay.
+ */
+function withoutHooks(args: string[]): string[] {
+  const at = args.indexOf('--settings');
+  if (at < 0 || !args[at + 1]?.startsWith('{')) return args;
+  const settings = JSON.parse(args[at + 1]!) as Record<string, unknown>;
+  delete settings.hooks;
+  delete settings.statusLine;
+  const kept = Object.keys(settings).length ? ['--settings', JSON.stringify(settings)] : [];
+  return [...args.slice(0, at), ...kept, ...args.slice(at + 2)];
+}
 
 /** Turns the command line of a terminal session into the one for a structured connection. */
 export function structuredCommand(
@@ -40,7 +69,7 @@ export function structuredCommand(
 } {
   if (speaksAcp(providerId)) return acpCommand(providerId, command, home);
   if (providerId === 'claude')
-    return { argv: [command[0]!, ...CLAUDE_ARGS, ...command.slice(1)], codex: null };
+    return { argv: [command[0]!, ...CLAUDE_ARGS, ...withoutHooks(command.slice(1))], codex: null };
   // Codex takes the thread's settings in the protocol, and only `-c` settings on the command line.
   const config: string[] = [];
   const codex: Omit<CodexThread, 'cwd'> = {
@@ -98,23 +127,38 @@ function acpCommand(
   const resume = after('--resume', '--conversation', '--session');
   const model = after('--model', '-m');
   const effort = after('--reasoning-effort');
-  if (providerId !== 'grok')
+  if (providerId !== 'grok') {
+    const subcommand =
+      providerId === 'antigravity' && home
+        ? agyInHome(home, ['acp'])
+        : providerId === 'copilot'
+          ? ['--acp', '--no-auto-update']
+          : providerId === 'cline'
+            ? ['--acp']
+            : providerId === 'mistral'
+              ? []
+              : ['acp'];
     return {
       argv: [
         command[0]!,
-        ...(providerId === 'antigravity' && home ? agyInHome(home, ['acp']) : ['acp']),
+        ...subcommand,
+        // Muse builds the ACP session's model selector from its startup choice.
+        ...(providerId === 'muse' && model ? ['--model', model] : []),
         // Only there does it say that its provider refuses it.
         ...(providerId === 'opencode' ? ['--print-logs', '--log-level', 'ERROR'] : []),
       ],
       codex: null,
       acp: { resume, model, effort },
     };
+  }
   const mode = after('--permission-mode');
   return {
     argv: [
       command[0]!,
       // Without this Grok's own settings may allow everything before it asks.
-      ...(mode ? ['--permission-mode', 'default'] : []),
+      ...(mode
+        ? ['--permission-mode', mode === 'bypassPermissions' ? 'bypassPermissions' : 'default']
+        : []),
       'agent',
       '--no-leader',
       ...(model ? ['-m', model] : []),
@@ -207,12 +251,13 @@ export function spawnStructured(
   const protocol = acp
     ? new AcpProtocol(channel, write, {
         ...acp,
+        providerId,
         cwd: options.cwd,
         signIn: variable ? API_KEYS[providerId]?.method : undefined,
       })
     : codex
       ? new CodexProtocol(channel, write, { ...codex, cwd: options.cwd, apiKey })
-      : new ClaudeProtocol(channel, write);
+      : new ClaudeProtocol(channel, write, argv.includes('bypassPermissions'));
   if (providerId === 'opencode' && protocol instanceof AcpProtocol)
     createInterface({ input: child.stderr }).on('line', (line) => {
       const said = streamError(line);

@@ -25,6 +25,7 @@ const status = (over: Partial<ScreenUse> = {}): ScreenUse => ({
   ],
   problem: null,
   measures: false,
+  language: 'en',
   voice: { state: 'ready', percent: 0, problem: null },
   ...over,
 });

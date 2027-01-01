@@ -1,9 +1,9 @@
-import { byName } from '../../shared/names.js';
+import { byName, sameName } from '../../shared/names.js';
 import type { BotRules, BrowserProfile } from '../../shared/team.js';
 import type { Db } from '../db.js';
 import { projectRules, rulesOf } from '../team/rules.js';
 import type { AgentRow } from '../team/store.js';
-import { botHome, profileHome, projectHome } from './service.js';
+import { botHome, profileHome, projectHome, temporaryHome } from './service.js';
 
 // Which browser a bot uses: that of its project, one for itself, or a named one for the bots chosen for it.
 
@@ -15,6 +15,7 @@ interface Row {
 
 export function homeOf(rules: BotRules, agent: Pick<AgentRow, 'id' | 'project_id'>): string {
   if (rules.signIns === 'own') return botHome(agent.id);
+  if (rules.signIns === 'temporary') return temporaryHome(agent.id);
   return sharedHome(agent.project_id, rules.signIns === 'project' ? null : rules.signIns);
 }
 export const sharedHome = (projectId: number, profile: number | null): string =>
@@ -47,8 +48,7 @@ export function sharedBrowsers(db: Db, projectId: number, bots: AgentRow[]): Bro
 /** The number of the new one, or why there is none. */
 export function addProfile(db: Db, projectId: number, name: string): number | string {
   const rows = profileRows(db, projectId);
-  if (rows.some((r) => r.name.toLowerCase() === name.toLowerCase()))
-    return `There is a profile “${name}” already`;
+  if (rows.some((r) => sameName(r.name, name))) return `There is a profile “${name}” already`;
   if (rows.length >= MOST) return `A project can have ${MOST} browser profiles`;
   return Number(
     db
@@ -61,6 +61,10 @@ export function addProfile(db: Db, projectId: number, name: string): number | st
 export function heldBy(db: Db, projectId: number, profile: number, bots: AgentRow[]): string[] {
   return [
     ...(projectRules(db, projectId).signIns === profile ? ['the rules for every bot'] : []),
-    ...bots.filter((b) => b.rules_json && rulesOf(db, b).signIns === profile).map((b) => b.name),
+    ...bots
+      .filter((b) =>
+        b.rules_json ? rulesOf(db, b).signIns === profile : b.browser_override === profile,
+      )
+      .map((b) => b.name),
   ];
 }

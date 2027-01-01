@@ -7,7 +7,7 @@ import { Hono } from 'hono';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { openDb } from '../db.js';
 import { LAN_HEADER, REMOTE_HEADER } from '../fromOutside.js';
-import { findBrowser } from '../previewCapture.js';
+import { findBrowser } from '../chromium.js';
 import { insertProject } from '../store.js';
 import { migrateTeam } from '../team/schema.js';
 import { TeamError } from '../team/service.js';

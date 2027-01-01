@@ -6,11 +6,11 @@ import { SiteLinkPanel } from './SiteLinkPanel';
 import { siteLinkApi, siteOpenApi } from './siteLinkApi';
 
 let status: SiteLinkStatus;
+const CONNECT_URL = 'https://projectbot.me/app#connect=abcdefghijklmnopqrstuvwxyz123456';
 const off: SiteLinkStatus = {
   site: 'https://projectbot.me',
   state: 'off',
-  code: null,
-  page: null,
+  connectUrl: null,
   expiresAt: null,
   email: null,
   name: null,
@@ -34,39 +34,20 @@ beforeEach(() => {
     status = {
       ...off,
       state: 'waiting',
-      code: 'ABCD-EFGH',
-      page: 'https://projectbot.me/link',
+      connectUrl: CONNECT_URL,
       expiresAt: new Date(Date.now() + 600_000).toISOString(),
-    };
-    return { ...status };
-  });
-  vi.spyOn(siteLinkApi, 'confirm').mockImplementation(async () => {
-    status = {
-      ...off,
-      state: 'linked',
-      email: 'owner@example.com',
-      name: 'Desk',
-      linkedAt: new Date().toISOString(),
-      lastSeen: new Date().toISOString(),
     };
     return { ...status };
   });
   vi.spyOn(siteLinkApi, 'cancel').mockImplementation(async () => (status = { ...off }));
   vi.spyOn(siteLinkApi, 'unlink').mockImplementation(async () => (status = { ...off }));
-  // A linked computer also shows whether it can be opened from the site (SiteOpenPanel.test.tsx).
-  let opens = false;
-  const open = () => ({
-    state: opens ? ('on' as const) : ('off' as const),
-    connected: false,
+  vi.spyOn(siteOpenApi, 'status').mockImplementation(async () => ({
+    state: 'on',
+    connected: true,
     fingerprint: null,
     devices: [],
     problem: null,
-  });
-  vi.spyOn(siteOpenApi, 'status').mockImplementation(async () => open());
-  vi.spyOn(siteOpenApi, 'turnOn').mockImplementation(async () => {
-    opens = true;
-    return open();
-  });
+  }));
   // The tab for signing in. A test that looks at it puts its own in place.
   vi.spyOn(window, 'open').mockReturnValue(null);
 });
@@ -75,70 +56,42 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it('shows a code with a link that carries it after the #, where no server sees it', async () => {
+it('shows an account sign-in link with no pairing code, and lets cancel stop it', async () => {
   render(<SiteLinkPanel onError={onError} />);
   fireEvent.change(await screen.findByLabelText('Name of this computer in the list'), {
     target: { value: ' Desk ' },
   });
   fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
-  expect(await screen.findByText('ABCD-EFGH')).toBeTruthy();
+  const link = (await screen.findByRole('link', {
+    name: 'Open sign-in page',
+  })) as HTMLAnchorElement;
   expect(siteLinkApi.begin).toHaveBeenCalledWith('Desk');
-  const link = screen.getByRole('link', { name: 'projectbot.me/link' }) as HTMLAnchorElement;
-  expect(link.href).toBe('https://projectbot.me/link#ABCD-EFGH');
+  expect(link.href).toBe(CONNECT_URL);
   expect(link.rel).toBe('noreferrer');
+  expect(screen.queryByText(/ABCD-EFGH|type this code/i)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
 });
 
-it('asks once more, with the address that typed the code, before it links', async () => {
-  status = { ...off, state: 'approved', email: 'owner@example.com' };
-  render(<SiteLinkPanel onError={onError} />);
-  const ask = await screen.findByRole('alertdialog', { name: 'Link this computer?' });
-  expect(ask.textContent).toContain('owner@example.com signed in');
-  expect(siteLinkApi.confirm).not.toHaveBeenCalled();
-  // The same yes lets it be opened from the site, unless the box is cleared.
-  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
-  fireEvent.click(screen.getByRole('button', { name: 'Yes, link it' }));
-  expect(await screen.findByText('Desk')).toBeTruthy();
-  expect(screen.getByText('linked')).toBeTruthy();
-  expect(siteOpenApi.turnOn).toHaveBeenCalledTimes(1);
-  expect(screen.queryByRole('button', { name: 'Let me open it from the site' })).toBeNull();
-  expect((screen.getByRole('link', { name: 'Open your account' }) as HTMLAnchorElement).href).toBe(
-    'https://projectbot.me/app',
-  );
-});
-
-it('links without letting it be opened when the box is cleared', async () => {
-  status = { ...off, state: 'approved', email: 'owner@example.com' };
-  render(<SiteLinkPanel onError={onError} />);
-  fireEvent.click(await screen.findByRole('checkbox'));
-  fireEvent.click(screen.getByRole('button', { name: 'Yes, link it' }));
-  // Linked is not open: that stays a switch of its own.
-  expect(await screen.findByRole('button', { name: 'Let me open it from the site' })).toBeTruthy();
-  expect(siteOpenApi.turnOn).not.toHaveBeenCalled();
-});
-
-it('opens the site in a tab for signing in, with the code after the #', async () => {
+it('opens the site in a tab for signing in, using the one-time connect URL', async () => {
   const tab = { location: { replace: vi.fn() }, close: vi.fn() };
   vi.mocked(window.open).mockReturnValue(tab as unknown as Window);
   render(<SiteLinkPanel onError={onError} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
-  await screen.findByText('ABCD-EFGH');
-  expect(tab.location.replace).toHaveBeenCalledWith('https://projectbot.me/link#ABCD-EFGH');
+  await screen.findByRole('link', { name: 'Open sign-in page' });
+  expect(tab.location.replace).toHaveBeenCalledWith(CONNECT_URL);
   expect(tab.close).not.toHaveBeenCalled();
 });
 
-it('lets a no take the code back', async () => {
-  status = { ...off, state: 'approved', email: 'else@example.com' };
+it('shows a calm connecting status while finishing after confirmation on the site', async () => {
+  status = { ...off, state: 'approved', email: 'owner@example.com' };
   render(<SiteLinkPanel onError={onError} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'No' }));
-  expect(siteOpenApi.turnOn).not.toHaveBeenCalled();
-  await waitFor(() => expect(siteLinkApi.cancel).toHaveBeenCalled());
-  expect(siteLinkApi.confirm).not.toHaveBeenCalled();
-  expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+  expect(await screen.findByRole('status')).toBeTruthy();
+  expect(screen.getByText(/owner@example\.com/)).toBeTruthy();
+  expect(screen.queryByRole('alertdialog')).toBeNull();
 });
 
-it('unlinks only after a second yes, and says why it is not as it should be', async () => {
+it('signs out only after confirmation, and shows any connection problem', async () => {
   status = {
     ...off,
     state: 'linked',
@@ -148,9 +101,13 @@ it('unlinks only after a second yes, and says why it is not as it should be', as
   };
   render(<SiteLinkPanel onError={onError} />);
   expect((await screen.findByRole('alert')).textContent).toBe('projectbot.me could not be reached');
-  fireEvent.click(screen.getByRole('button', { name: 'Unlink' }));
+  expect(screen.getByText('signed in')).toBeTruthy();
+  expect((screen.getByRole('link', { name: 'Your computers' }) as HTMLAnchorElement).href).toBe(
+    'https://projectbot.me/app',
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
   expect(siteLinkApi.unlink).not.toHaveBeenCalled();
-  const again = await screen.findAllByRole('button', { name: 'Unlink' });
+  const again = await screen.findAllByRole('button', { name: 'Sign out' });
   fireEvent.click(again.at(-1)!);
   await waitFor(() => expect(siteLinkApi.unlink).toHaveBeenCalled());
 });

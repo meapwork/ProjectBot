@@ -61,6 +61,31 @@ export function parseNpmShim(content: string, shimDir: string): string[] | null 
   return null;
 }
 
+/**
+ * Parses a Windows PowerShell launcher `.cmd` shim (e.g. Muse Code's `muse.cmd`) and returns a
+ * shell-free argv prefix invoking `powershell.exe -NoProfile [-ExecutionPolicy Bypass] -File <ps1>`.
+ */
+export function parsePowerShellShim(content: string, shimDir: string): string[] | null {
+  const match = content.match(
+    /"?(?:%SystemRoot%\\System32\\WindowsPowerShell\\v1\.0\\)?powershell(?:\.exe)?"?\s+-NoProfile\s+(?:-ExecutionPolicy\s+(Bypass|RemoteSigned|AllSigned)\s+)?-File\s+"%~dp0\\?([^"]+)"\s+%\*/i,
+  );
+  if (!match) return null;
+  const rel = match[2]!;
+  if (!/\.ps1$/i.test(rel)) return null;
+  const root = path.resolve(shimDir);
+  const file = path.resolve(root, rel);
+  const relative = path.relative(root, file);
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
+  const ps = path.join(
+    process.env.SystemRoot || 'C:\\Windows',
+    'System32',
+    'WindowsPowerShell',
+    'v1.0',
+    'powershell.exe',
+  );
+  return [ps, '-NoProfile', ...(match[1] ? ['-ExecutionPolicy', match[1]] : []), '-File', file];
+}
+
 /** Resolves argv[0] for a shell-free spawn. Throws ResolveError when it cannot be run safely. */
 export async function resolveArgv(argv: string[]): Promise<string[]> {
   if (argv.length === 0) return argv;
@@ -83,7 +108,9 @@ export async function resolveArgv(argv: string[]): Promise<string[]> {
   if (shim) {
     let prefix: string[] | null;
     try {
-      prefix = parseNpmShim(readFileSync(shim, 'utf8'), path.dirname(shim));
+      const content = readFileSync(shim, 'utf8');
+      const dir = path.dirname(shim);
+      prefix = parseNpmShim(content, dir) ?? parsePowerShellShim(content, dir);
     } catch {
       prefix = null;
     }

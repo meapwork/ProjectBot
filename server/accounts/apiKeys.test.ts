@@ -88,10 +88,11 @@ describe('an account that is an API key', () => {
       service.setPoolMode('claude', mode);
       expect(service.inTurn('claude')).toEqual([null, login]);
       // With every login used up it is still not the way out.
-      expect(service.pick('claude', { avoid: (id) => id !== key })).toBeNull();
+      expect(service.pick('claude', { avoid: (id) => id !== key })).toBeUndefined();
+      expect(() => service.setPoolMember('claude', key, true)).toThrow('cannot join');
     }
     service.setPoolMode('claude', 'order');
-    expect(() => service.use('claude', key)).toThrow('not signed in');
+    expect(() => service.use('claude', key)).toThrow('not in the pool');
     expect(service.plans().map((p) => p.accountId)).not.toContain(key);
     // Named by the owner it is used.
     expect(service.pick('claude', { pinned: key })).toBe(key);
@@ -270,4 +271,16 @@ it('keeps a key out of the terminals of Claude Code and Codex, which ask about i
     expect(() => refuseTerminal(tool)).not.toThrow();
   }
   expect(() => refuseTerminal('grok', true)).not.toThrow();
+});
+
+it('saves a local-only API key (Muse) without calling an HTTP endpoint', async () => {
+  const fetchSpy = vi.spyOn(globalThis, 'fetch');
+  try {
+    expect(await askApiKey('muse', 'Muse', 'meta-test-key')).toEqual({ ok: true });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const list = await service.list('muse');
+    expect(list[0]).toMatchObject({ providerId: 'muse', takesKey: true, keyLocalOnly: true });
+  } finally {
+    fetchSpy.mockRestore();
+  }
 });

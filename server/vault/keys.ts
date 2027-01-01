@@ -20,6 +20,9 @@ interface Row {
 const TAKEN =
   /^(PATH|PATHEXT|HOME|HOMEDRIVE|HOMEPATH|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAMDATA|SYSTEMROOT|WINDIR|COMSPEC|SHELL|TEMP|TMP|TMPDIR|PORT|HOST|TERM|PSMODULEPATH|BASH_ENV|ENV|IFS|(HTTPS?|ALL|NO)_PROXY|(NODE|NPM|PYTHON|PERL|RUBY|JAVA|GIT|SSH|LD|DYLD|XDG|PM|PB|PROJECTBOT|PROJECTMANAGER|ANTHROPIC|CLAUDE|CODEX|OPENCODE|GROK|XAI|ANTIGRAVITY)_.*|RUBYOPT|OPENAI_(API_KEY|BASE_URL)|(GEMINI|GOOGLE)_API_KEY|G(H|ITHUB)_TOKEN)$/;
 
+/** Whether a variable is one that no key may have. */
+export const steers = (variable: string): boolean => TAKEN.test(variable);
+
 const about = (projectId: number, variable: string) => `key|${projectId}|${variable}`;
 
 /** Keys that chosen bots find in their environment (docs/VAULT.md). */
@@ -63,7 +66,7 @@ export class VaultKeys {
     const before = id === null ? null : this.row(id);
     if (before && before.project_id !== projectId) throw new TeamError(404, 'Not found');
     const { variable } = input;
-    if (TAKEN.test(variable))
+    if (steers(variable))
       throw new TeamError(
         400,
         `${variable} steers the computer, this app or a bot's own AI tool. Choose another name`,
@@ -119,6 +122,9 @@ export class VaultKeys {
   /** The keys a bot may use. */
   idsFor(projectId: number, agentId: number): number[] {
     return this.rowsFor(projectId, agentId).map((row) => row.id);
+  }
+  has(projectId: number, agentId: number, variable: string): boolean {
+    return this.rowsFor(projectId, agentId).some((row) => row.variable === variable);
   }
   /** Chosen keys by variable, to try a tool server with. As secret as `env`. */
   async values(projectId: number, ids: number[]): Promise<Record<string, string>> {

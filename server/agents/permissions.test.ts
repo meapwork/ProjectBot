@@ -45,7 +45,7 @@ describe('agent permissions', () => {
   });
 
   it('gives a bot its own level, and makes "only read" hold', () => {
-    const forBot = (cli: string, work: 'read' | 'edit' | 'auto', env = {}) =>
+    const forBot = (cli: string, work: 'read' | 'edit' | 'auto' | 'full', env = {}) =>
       withPermissions(cli, workLevel(cli, work), [cli, 'x'], env, null, false, true);
     expect(forBot('claude', 'read').command).toEqual([
       'claude',
@@ -55,6 +55,7 @@ describe('agent permissions', () => {
       'x',
     ]);
     expect(forBot('claude', 'auto').command).toContain('auto');
+    expect(forBot('claude', 'full').command).toContain('bypassPermissions');
     expect(forBot('codex', 'read').command.join(' ')).toBe(
       'codex --sandbox read-only --ask-for-approval never x',
     );
@@ -64,10 +65,19 @@ describe('agent permissions', () => {
     expect(forBot('codex', 'auto').command.join(' ')).toContain(
       'workspace-write --ask-for-approval never',
     );
+    expect(forBot('codex', 'full').command.join(' ')).toContain(
+      'danger-full-access --ask-for-approval never',
+    );
+    expect(forBot('grok', 'full').command).toContain('bypassPermissions');
+    expect(forBot('antigravity', 'full').command).toContain('--dangerously-skip-permissions');
     // It cannot decide by itself, so it asks.
     expect(workLevel('grok', 'auto')).toBe('edit');
+    expect(workLevel('grok', 'full')).toBe('full');
     expect(JSON.parse(forBot('opencode', 'read').env.OPENCODE_CONFIG_CONTENT!)).toMatchObject({
       permission: { edit: 'deny', bash: 'deny' },
+    });
+    expect(JSON.parse(forBot('opencode', 'full').env.OPENCODE_CONFIG_CONTENT!)).toMatchObject({
+      permission: { edit: 'allow', bash: 'allow', external_directory: 'allow' },
     });
   });
 

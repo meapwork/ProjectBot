@@ -20,12 +20,14 @@ export const STEPS_SCHEMA = `
 `;
 
 export interface KeptStep {
+  kind: 'tool' | 'thinking';
   label: string;
   failed: number;
   error: string | null;
 }
 
 const LABEL = 200;
+const THOUGHT_LIMIT = 1_500;
 /** Of its start and of its end: the name of an error can be in either. */
 const ERROR = 300;
 /** Kept of one message, those that failed first. */
@@ -77,13 +79,42 @@ export function maskStep(text: string, secrets: string[]): string {
 const ends = (text: string) =>
   text.length <= 2 * ERROR ? text : `${text.slice(0, ERROR)}\n…\n${text.slice(-ERROR)}`;
 
+/** Whether a command or label names a file that may hold passwords or keys. */
+export function isSecretPath(text: string): boolean {
+  const words = text.split(/[\s"'`=:;|&<>()]+/).filter(Boolean);
+  return words.some((word) => SECRET.test(word.replaceAll('\\', '/')));
+}
+
+/** A model thinking step, masked and tidied while keeping paragraphs intact. */
+export function keptThought(text: string, secrets: string[], limit = THOUGHT_LIMIT): string {
+  const masked = maskStep(text, secrets)
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (!masked) return '';
+  return masked.length > limit ? `${masked.slice(0, limit).trimEnd()}…` : masked;
+}
+
 /** As it is kept. Masked in full first: a secret that is cut in two would not be known as one. */
 export function keptStep(step: Step, secrets: string[]): KeptStep {
+  if (step.kind === 'thinking') {
+    return {
+      kind: 'thinking',
+      label: keptThought(step.label, secrets),
+      failed: 0,
+      error: null,
+    };
+  }
   const failed = step.failed ? 1 : 0;
   const words = step.label.split(/[\s"'`=:;|&<>()]+/).filter(Boolean);
   // What is in such a file may be a password, and so may what the command writes there.
   if (words.some((word) => SECRET.test(word.replaceAll('\\', '/'))))
-    return { label: `${words[0]} (a file for passwords or keys)`, failed, error: null };
+    return {
+      kind: 'tool',
+      label: `${words[0]} (a file for passwords or keys)`,
+      failed,
+      error: null,
+    };
   // Later lines of a command are what it writes somewhere.
   const [first = '', ...rest] = maskStep(step.label, secrets).trim().split('\n');
   const label = first.trim() || 'tool call';
@@ -92,6 +123,7 @@ export function keptStep(step: Step, secrets: string[]): KeptStep {
     .replace(/^[ \t]+at .*(?:\n|$)/gm, '')
     .trim();
   return {
+    kind: 'tool',
     label: label.length > LABEL || rest.length ? `${label.slice(0, LABEL)} …` : label,
     failed,
     error: step.failed && error ? ends(error) : null,
@@ -104,11 +136,12 @@ export class Steps {
   /** Adds to what is known of a message: it can take several turns, on several models. */
   keep(messageId: number, steps: Step[], secrets: string[]): void {
     const add = this.db.prepare(
-      'INSERT INTO team_steps (message_id, label, failed, error) VALUES (?, ?, ?, ?)',
+      'INSERT INTO team_steps (message_id, kind, label, failed, error) VALUES (?, ?, ?, ?, ?)',
     );
     for (const step of steps) {
-      const { label, failed, error } = keptStep(step, secrets);
-      add.run(messageId, label, failed, error);
+      const { kind, label, failed, error } = keptStep(step, secrets);
+      if (kind === 'thinking' && !label) continue;
+      add.run(messageId, kind, label, failed, error);
     }
     this.db
       .prepare(
@@ -118,17 +151,20 @@ export class Steps {
       .run(messageId);
   }
 
-  count(messageId: number): { count: number; failed: number } {
+  count(messageId: number): { count: number; failed: number; thinking: number } {
     return this.db
       .prepare(
-        'SELECT COUNT(*) AS count, COALESCE(SUM(failed), 0) AS failed FROM team_steps WHERE message_id = ?',
+        `SELECT COUNT(*) AS count,
+                COALESCE(SUM(failed), 0) AS failed,
+                COALESCE(SUM(CASE WHEN kind = 'thinking' THEN 1 ELSE 0 END), 0) AS thinking
+         FROM team_steps WHERE message_id = ?`,
       )
-      .get(messageId) as { count: number; failed: number };
+      .get(messageId) as { count: number; failed: number; thinking: number };
   }
 
   of(messageId: number): KeptStep[] {
     return this.db
-      .prepare('SELECT label, failed, error FROM team_steps WHERE message_id = ? ORDER BY id')
+      .prepare('SELECT kind, label, failed, error FROM team_steps WHERE message_id = ? ORDER BY id')
       .all(messageId) as unknown as KeptStep[];
   }
 
@@ -140,9 +176,10 @@ export class Steps {
       .join(' AND ');
     return this.db
       .prepare(
-        `SELECT s.message_id, s.label, s.failed, s.error
+        `SELECT s.message_id, s.kind, s.label, s.failed, s.error
          FROM team_messages m JOIN team_steps s ON s.message_id = m.id
          WHERE m.to_thread IN (SELECT value FROM json_each(?1))
+           AND s.kind = 'tool'
            AND m.held = 0 AND m.quiet = 0 AND m.ended_at IS NOT NULL AND ${has}
          ORDER BY s.id DESC LIMIT ?2`,
       )

@@ -6,22 +6,27 @@
 ## this computer
 POST /api/accounts
 DELETE /api/accounts/:id
+POST /api/accounts/:id/cancel-removal
 POST /api/accounts/:id/check
 PUT /api/accounts/:id/key
 DELETE /api/accounts/:id/sign-in
 GET /api/accounts/:id/sign-in
 POST /api/accounts/:id/sign-in
 POST /api/accounts/:id/sign-in/code
+POST /api/accounts/computer/:provider/disconnect
 GET /api/accounts/:provider/env
 PUT /api/accounts/:provider/env
 DELETE /api/accounts/:provider/env/:name
 GET /api/accounts/found
 POST /api/accounts/found
 POST /api/accounts/key
+GET /api/opencode/providers
+PUT /api/opencode/providers
+GET /api/opencode/providers/detect
+POST /api/opencode/providers/models
+DELETE /api/opencode/providers/:id
 GET /api/ai-training
 PUT /api/ai-training
-PUT /api/accounts/pool-mode/:provider
-PUT /api/accounts/use/:provider
 POST /api/agent-hooks/claude-session
 POST /api/agents/antigravity-accounts
 DELETE /api/agents/antigravity-accounts/:id
@@ -69,9 +74,12 @@ POST /api/projects/:id/lent-sign-ins/send
 GET /api/projects/:id/lent-sign-ins/sites
 POST /api/projects/:id/open-folder
 GET /api/projects/:id/routine-scripts
+GET /api/projects/:id/team/links
+PUT /api/projects/:id/team/links
 GET /api/projects/:id/tool-servers
 POST /api/projects/:id/tool-servers
 PUT /api/projects/:id/tool-servers/:server
+PUT /api/projects/:id/tool-servers/:server/projects
 PUT /api/projects/:id/tool-servers/:server/subagents/:subagent
 POST /api/projects/:id/tool-sign-in
 POST /api/projects/:id/tool-sign-in/:server
@@ -84,6 +92,7 @@ POST /api/projects/:id/vault/keys
 PUT /api/projects/:id/vault/keys/:key
 DELETE /api/realtime
 GET /api/realtime
+GET /api/realtime/models
 PUT /api/realtime
 GET /api/routines/:id/hook
 POST /api/routines/:id/hook
@@ -110,6 +119,9 @@ DELETE /api/site-open/devices/:id
 POST /api/site-open/devices/:id
 DELETE /api/sops/file
 PUT /api/sops/file
+GET /api/team/command-settings
+PUT /api/team/command-settings
+POST /api/team/threads/:id/command-approval
 POST /api/team/threads/:id/desktop/allow
 POST /api/team/tools/:tool/restart
 DELETE /api/telegram
@@ -130,8 +142,13 @@ GET /api/tool-sign-in/state/:sign
 DELETE /api/tool-suggestions/:id
 DELETE /api/vault/:id
 DELETE /api/vault/keys/:id
+POST /api/team/threads/:id/key-ask/saved
 
 ## this computer and a remote session
+PUT /api/accounts/pool-mode/:provider
+PUT /api/accounts/pool/:provider
+PUT /api/accounts/pool-member/:provider
+PUT /api/accounts/use/:provider
 DELETE /api/lent-sign-ins/:id
 DELETE /api/projects/:id/browser-profiles/:profile
 GET /api/projects/:id/lent-sign-ins
@@ -144,6 +161,8 @@ GET /api/team/threads/:id/browser/feed
 POST /api/team/threads/:id/browser/go
 POST /api/team/threads/:id/browser/go-on
 POST /api/team/threads/:id/browser/input
+GET /api/team/threads/:id/browser/profile
+PUT /api/team/threads/:id/browser/profile
 POST /api/team/threads/:id/browser/saved
 POST /api/team/threads/:id/browser/shown
 POST /api/team/threads/:id/browser/yield
@@ -153,7 +172,6 @@ POST /api/team/threads/:id/browser/yield
 # this computer's apps.
 GET /api/accounts
 POST /api/accounts/computer/:provider/check
-PUT /api/accounts/pool/:provider
 POST /api/accounts/usage
 GET /api/agent-installs
 DELETE /api/agent-installs/:id
@@ -336,6 +354,8 @@ DELETE /api/projects/:id/sops/:sopId/waiver
 PUT /api/projects/:id/sops/:sopId/waiver
 GET /api/projects/:id/team
 POST /api/projects/:id/team/agents
+GET /api/projects/:id/team/defaults
+PUT /api/projects/:id/team/defaults
 GET /api/projects/:id/team/exchanges
 GET /api/projects/:id/team/follow-ups
 POST /api/projects/:id/team/follow-ups/hide
@@ -374,8 +394,12 @@ PUT /api/team/agents/:id/look-back
 GET /api/team/agents/:id/memories
 POST /api/team/agents/:id/memories
 POST /api/team/agents/:id/move
+GET /api/team/agents/:id/pins
+PUT /api/team/agents/:id/pins
 PUT /api/team/agents/:id/place
 POST /api/team/agents/:id/threads
+GET /api/team/defaults
+PUT /api/team/defaults
 GET /api/team/files/:file
 DELETE /api/team/memories/:id
 PUT /api/team/memories/:id
@@ -406,10 +430,13 @@ PATCH /api/team/threads/:id
 POST /api/team/threads/:id/asks
 DELETE /api/team/threads/:id/bot-draft
 GET /api/team/threads/:id/bot-draft
+DELETE /api/team/threads/:id/key-ask
 POST /api/team/threads/:id/compact
 POST /api/team/threads/:id/fresh
 GET /api/team/threads/:id/messages
 POST /api/team/threads/:id/messages
+PUT /api/team/threads/:id/reaction
+POST /api/team/threads/:id/unread
 POST /api/team/threads/:id/read
 POST /api/team/threads/:id/ready
 GET /api/team/threads/:id/save

@@ -26,6 +26,7 @@ export interface RoomMember {
   waitingFor: string[];
   asks: BotAsk[];
   live: string;
+  progress?: TeamThread['progress'];
   browser: TeamThread['browser'];
   sessionId: number | null;
   terminal: boolean;

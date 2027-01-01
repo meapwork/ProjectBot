@@ -6,10 +6,12 @@ interface KeyKind {
   /** The variable the tool reads a key from. */
   variable: string;
   /** The provider's list of models: it says whether a key is good, and costs nothing. */
-  url: string;
-  headers(key: string): Record<string, string>;
+  url?: string;
+  headers?(key: string): Record<string, string>;
   /** What the direct connection has to sign in with. Without it the variable is enough. */
   method?: string;
+  /** True when the provider offers no free key-check endpoint; the CLI checks it at runtime. */
+  localOnly?: true;
 }
 
 export const API_KEYS: Record<string, KeyKind> = {
@@ -35,6 +37,23 @@ export const API_KEYS: Record<string, KeyKind> = {
     headers: (key) => ({ Authorization: `Bearer ${key}` }),
     method: 'xai.api_key',
   },
+  copilot: {
+    variable: 'COPILOT_GITHUB_TOKEN',
+    url: 'https://api.github.com/user',
+    headers: (key) => ({
+      Authorization: `Bearer ${key}`,
+      'X-GitHub-Api-Version': '2022-11-28',
+    }),
+  },
+  mistral: {
+    variable: 'MISTRAL_API_KEY',
+    url: 'https://api.mistral.ai/v1/models',
+    headers: (key) => ({ Authorization: `Bearer ${key}` }),
+  },
+  muse: {
+    variable: 'META_API_KEY',
+    localOnly: true,
+  },
 };
 
 /**
@@ -59,11 +78,13 @@ export async function askApiKey(
   key: string,
   url = API_KEYS[providerId]!.url,
 ): Promise<KeyAnswer> {
+  const kind = API_KEYS[providerId]!;
+  if (kind.localOnly || !url || !kind.headers) return { ok: true };
   let status: number;
   let text: string;
   try {
     const response = await fetch(url, {
-      headers: { ...API_KEYS[providerId]!.headers(key), Accept: 'application/json' },
+      headers: { ...kind.headers(key), Accept: 'application/json' },
       // The key is for this address only.
       redirect: 'error',
       signal: AbortSignal.timeout(TIMEOUT_MS),

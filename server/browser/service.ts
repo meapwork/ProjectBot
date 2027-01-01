@@ -2,13 +2,14 @@
 // when a bot first needs it, with a profile of its own so sign-ins last. It never uses the owner's own
 // Chrome or its profile.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { BrowserState } from '../../shared/browser.js';
 import type { BotRules } from '../../shared/team.js';
-import { findBrowser } from '../previewCapture.js';
-import { BrowserPipe, type PipeSession } from './pipe.js';
+import { findBrowser } from '../chromium.js';
+import { BrowserEngine, type BrowserPage } from './engine.js';
+import type { PipeSession } from './pipe.js';
 import {
   clearSite,
   type Cookie,
@@ -36,10 +37,7 @@ const KEEP_MS = 30 * 86_400_000;
 const ACTING_MS = 30_000;
 
 interface Running {
-  pipe: BrowserPipe;
-  proxy: EgressProxy;
-  /** Pages that have attached and wait to be claimed by the thread that opened them. */
-  fresh: Map<string, PipeSession>;
+  engine: BrowserEngine;
   /** What was last written of the cookies without an end. */
   kept: string;
 }
@@ -58,12 +56,15 @@ export interface BrowserThread {
  *  or one for some bots (profiles.ts). */
 export const projectHome = (projectId: number) => `project-${projectId}`;
 export const botHome = (agentId: number) => `bot-${agentId}`;
+export const temporaryHome = (agentId: number) => `temporary-${agentId}`;
+const temporary = (home: string) => home.startsWith('temporary-');
 export const profileHome = (profileId: number) => `profile-${profileId}`;
 /** What a project's was sealed for before bots could have their own. */
 const sealedFor = (home: string) => `session|${home.replace(/^project-/, '')}`;
 
 export class BotBrowsers {
   private readonly running = new Map<string, Promise<Running>>();
+  private readonly stopping = new Map<string, Promise<void>>();
   private readonly windows = new Map<number, { window: BotWindow; home: string }>();
   private readonly timer: ReturnType<typeof setInterval>;
   private closed = false;
@@ -110,7 +111,7 @@ export class BotBrowsers {
   state(threadId: number): BrowserState | null {
     const window = this.windows.get(threadId)?.window;
     const state = window?.state();
-    return state && (state.tabs.length || state.asked) ? state : null;
+    return state && (state.tabs.length || state.asked || state.control === 'owner') ? state : null;
   }
 
   /** The owner answered in the chat, so the browser no longer asks. */
@@ -147,8 +148,9 @@ export class BotBrowsers {
         this.browsed.add(threadId);
         return this.create(home, current);
       },
-      frame: async (id) => (await this.running.get(home))?.pipe.session(id) ?? null,
+      frame: async (id) => (await this.running.get(home))?.engine.session(id) ?? null,
       closeTarget: target,
+      clearSite: (origin) => this.dropSite(home, origin),
       rules: () => this.options.rules(threadId),
       changed: () => this.options.changed?.(),
       turn: () => this.options.turn?.(threadId) ?? null,
@@ -172,41 +174,25 @@ export class BotBrowsers {
 
   private async closeTarget(home: string, targetId: string): Promise<void> {
     const running = await this.running.get(home);
-    if (!running) return;
-    // A page that is still loading can keep this answer to itself.
-    await Promise.race([
-      running.pipe.browser.send('Target.closeTarget', { targetId }),
-      new Promise((resolve) => setTimeout(resolve, 1500)),
-    ]);
+    await running?.engine.closeTarget(targetId);
   }
 
-  private async create(
-    home: string,
-    wanted: () => boolean = () => true,
-  ): Promise<{ id: string; session: PipeSession }> {
-    const { pipe, fresh } = await this.start(home, wanted);
-    const { targetId } = (await pipe.browser.send('Target.createTarget', {
-      url: 'about:blank',
-      newWindow: true,
-      width: WIDTH,
-      height: HEIGHT,
-    })) as { targetId: string };
-    for (let i = 0; i < 100 && !fresh.has(targetId); i++)
-      await new Promise((r) => setTimeout(r, 20));
-    const session = fresh.get(targetId);
-    fresh.delete(targetId);
-    if (!session) throw new BrowserError('The browser did not open a page. Try again.');
+  private async create(home: string, wanted: () => boolean = () => true): Promise<BrowserPage> {
+    const { engine } = await this.start(home, wanted);
+    const page = await engine.createPage();
     if (!wanted()) {
-      await this.closeTarget(home, targetId);
+      await engine.closeTarget(page.id).catch(() => undefined);
       throw new BrowserError(CLOSED);
     }
-    return { id: targetId, session };
+    return page;
   }
 
   private async start(home: string, wanted: () => boolean = () => true): Promise<Running> {
+    // Switching back while Chrome is still writing its profile must wait for that process.
+    if (this.stopping.has(home)) await this.stopping.get(home);
     if (this.closed) throw new BrowserError('The app is closing');
     if (!this.running.has(home) && this.running.size >= MAX_BROWSERS) await this.makeRoom();
-    if (!wanted()) throw new BrowserError(CLOSED);
+    if (this.closed || !wanted()) throw new BrowserError(CLOSED);
     let running = this.running.get(home);
     if (!running) {
       if (this.running.size >= MAX_BROWSERS)
@@ -245,56 +231,31 @@ export class BotBrowsers {
   private async launch(home: string): Promise<Running> {
     const file = this.file;
     if (!file)
-      throw new BrowserError(
-        'There is no Chrome or Edge on this computer, and the browser needs one.',
-      );
+      throw new BrowserError('Install Chrome, Edge or Brave on this computer to open a website.');
     const profile = this.profile(home);
-    const temp = path.join(profile, 'temp');
-    mkdirSync(temp, { recursive: true });
     const proxy = await startProxy(this.options.proxy);
-    const args = [
-      '--headless=new',
-      `--user-data-dir=${profile}`,
-      `--window-size=${WIDTH},${HEIGHT}`,
-      `--proxy-server=http://127.0.0.1:${proxy.port}`,
-      // Without this Chrome goes straight to localhost.
-      '--proxy-bypass-list=<-loopback>',
-      '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
-      '--disable-quic',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-background-networking',
-      '--disable-component-update',
-      '--disable-extensions',
-      '--disable-sync',
-      '--deny-permission-prompts',
-      '--mute-audio',
-      '--disk-cache-size=52428800',
-      '--disable-features=Translate,MediaRouter,OptimizationHints',
-      'about:blank',
-    ];
-    const env = { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp };
     for (let attempt = 0; ; attempt++) {
-      const pipe = BrowserPipe.start(file, args, env);
       try {
-        await pipe.browser.send('Browser.getVersion');
-        const running: Running = { pipe, proxy, fresh: new Map(), kept: '' };
-        pipe.browser.on((method, params) => {
-          if (method === 'Target.attachedToTarget') this.attached(home, running, params);
+        const engine = await BrowserEngine.launch(file, profile, {
+          kind: 'bot',
+          proxyPort: proxy.port,
+          temporary: temporary(home),
+          width: WIDTH,
+          height: HEIGHT,
+          popup: (opener, id, session) => {
+            const owner = this.windowsOf(home).find((w) => w.has(opener));
+            if (!owner) return false;
+            void owner.adopt(id, session, opener).catch(() => undefined);
+            return true;
+          },
         });
-        void pipe.browser.closed.then(() => this.ended(home, proxy));
-        await pipe.browser.send('Browser.setDownloadBehavior', { behavior: 'deny' });
-        await pipe.browser.send('Target.setAutoAttach', {
-          autoAttach: true,
-          waitForDebuggerOnStart: true,
-          flatten: true,
-        });
-        await this.restore(home, running);
+        const running = { engine, kept: '' };
+        void engine.browser.closed.then(() => this.ended(home, proxy));
+        if (!temporary(home)) await this.restore(home, running);
         return running;
       } catch (e) {
-        await pipe.close(500);
         // The one of a moment ago may still be putting its profile away.
-        if (attempt < 5) {
+        if (attempt < 5 && !this.closed) {
           await new Promise((r) => setTimeout(r, 1000));
           continue;
         }
@@ -304,27 +265,11 @@ export class BotBrowsers {
     }
   }
 
-  private attached(home: string, running: Running, params: Record<string, unknown>): void {
-    const session = running.pipe.session(String(params.sessionId));
-    const { type, targetId, openerId } = params.targetInfo as {
-      type: string;
-      targetId: string;
-      openerId?: string;
-    };
-    if (type !== 'page') {
-      void session.send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
-      return;
-    }
-    // A page that another page opened belongs to the same thread, and its rules hold before it runs.
-    const owner =
-      openerId && [...this.windows.values()].find((w) => w.home === home && w.window.has(openerId));
-    if (owner) void owner.window.adopt(targetId, session, true).catch(() => undefined);
-    else running.fresh.set(targetId, session);
-  }
-
   private ended(home: string, proxy: EgressProxy): void {
     proxy.close();
     this.running.delete(home);
+    // A new window might already be waiting to reopen this profile.
+    if (this.stopping.has(home) && !this.closed) return;
     for (const [threadId, w] of this.windows)
       if (w.home === home) {
         w.window.gone();
@@ -337,15 +282,38 @@ export class BotBrowsers {
     const at = this.windows.get(threadId);
     if (!at) return;
     this.windows.delete(threadId);
-    await at.window.close();
-    if (![...this.windows.values()].some((w) => w.home === at.home)) await this.stop(at.home);
+    const closing = at.window.close();
+    // Reserve the shutdown now. A fast switch back must wait for cookies to be saved or discarded.
+    if (!this.windowsOf(at.home).length) await this.stop(at.home, closing);
+    await closing;
   }
 
-  private async stop(home: string): Promise<void> {
-    const running = await this.running.get(home)?.catch(() => null);
-    if (!running) return;
-    await this.keep(home, running);
-    await running.pipe.close();
+  private stop(home: string, tabsClosed?: Promise<void>): Promise<void> {
+    const closing = this.stopping.get(home);
+    if (closing) return closing;
+    const browser = this.running.get(home);
+    if (temporary(home)) this.known.delete(home);
+    if (!browser) return Promise.resolve();
+    const stop = browser
+      .then(
+        async (running) => {
+          await tabsClosed;
+          await this.keep(home, running);
+          await running.engine.close();
+          if (temporary(home)) {
+            await rm(this.profile(home), {
+              recursive: true,
+              force: true,
+              maxRetries: 5,
+              retryDelay: 200,
+            }).catch(() => console.warn('[browser] could not remove the temporary browser folder'));
+          }
+        },
+        () => undefined,
+      )
+      .finally(() => this.stopping.delete(home));
+    this.stopping.set(home, stop);
+    return stop;
   }
 
   async tidy(now = Date.now()): Promise<void> {
@@ -371,9 +339,9 @@ export class BotBrowsers {
    */
   private async keep(home: string, running: Running): Promise<void> {
     const { key } = this.options;
-    if (!key) return;
+    if (!key || temporary(home)) return;
     try {
-      const cookies = (await readCookies(running.pipe.browser)).filter((c) => c.expires <= 0);
+      const cookies = (await readCookies(running.engine.browser)).filter((c) => c.expires <= 0);
       const now = JSON.stringify(cookies);
       if (now === running.kept) return;
       const file = path.join(this.profile(home), 'session.locked');
@@ -393,7 +361,7 @@ export class BotBrowsers {
     try {
       const text = await this.options.key.open(readFileSync(file), sealedFor(home));
       const { at, cookies } = JSON.parse(text) as { at: number; cookies: Cookie[] };
-      if (Date.now() - at < KEEP_MS) await writeCookies(running.pipe.browser, cookies);
+      if (Date.now() - at < KEEP_MS) await writeCookies(running.engine.browser, cookies);
     } catch {
       console.error('[browser] the kept sign-ins could not be read');
     }
@@ -408,10 +376,10 @@ export class BotBrowsers {
     use: (browser: PipeSession, page: PipeSession) => Promise<T>,
   ): Promise<T> {
     const running = await this.start(home);
-    let page: { id: string; session: PipeSession } | null = null;
+    let page: BrowserPage | null = null;
     try {
       page = await this.create(home);
-      const done = await use(running.pipe.browser, page.session);
+      const done = await use(running.engine.browser, page.session);
       await this.keep(home, running);
       return done;
     } finally {
@@ -426,7 +394,7 @@ export class BotBrowsers {
     if (!running) return { origins: [], cookies: [] };
     const urls = this.windowsOf(home).flatMap((w) => w.addresses());
     const origins = urls.flatMap((u) => (/^https?:/.test(u) ? [new URL(u).origin] : []));
-    return { origins: [...new Set(origins)], cookies: await readCookies(running.pipe.browser) };
+    return { origins: [...new Set(origins)], cookies: await readCookies(running.engine.browser) };
   }
   takeSite(home: string, origin: string): Promise<SiteData> {
     return this.beside(home, (browser, page) => readSite(browser, page, origin));
@@ -463,6 +431,11 @@ export class BotBrowsers {
   async close(): Promise<void> {
     this.closed = true;
     clearInterval(this.timer);
-    await Promise.all([...this.running.keys()].map((id) => this.stop(id)));
+    for (const { window } of this.windows.values()) window.gone();
+    this.windows.clear();
+    await Promise.all([
+      ...this.stopping.values(),
+      ...[...this.running.keys()].map((id) => this.stop(id)),
+    ]);
   }
 }

@@ -1,8 +1,9 @@
+import { projectsAdded } from '../lib/projectAdditions';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { BulkAddResult, DirectoryListing, ProjectDetail } from '../../../shared/types';
 import { api } from '../api';
 import { FolderBrowser } from './FolderBrowser';
-import { CloseIcon } from './icons';
+import { CheckIcon, CloseIcon } from './icons';
 
 /** localStorage key for the dialog's memory: where the last tracked folder lives. */
 const LAST_DIR_KEY = 'pm-track-dialog-dir';
@@ -99,6 +100,7 @@ export function AddProjectDialog({
           return;
         }
         rememberDir(result.added[result.added.length - 1]!.path);
+        projectsAdded(result.added);
         if (onAddedMany) {
           onAddedMany(result);
         } else {
@@ -115,6 +117,7 @@ export function AddProjectDialog({
         if (!single) return;
         const created = await api.addProject(single);
         rememberDir(created.path);
+        projectsAdded([created]);
         onAdded(created);
       }
     } catch (e) {
@@ -169,7 +172,7 @@ export function AddProjectDialog({
               badge={(entry) =>
                 entry.isTracked ? (
                   <span className="badge badge-tracked" title="It is in ProjectBot already">
-                    ✓ added
+                    <CheckIcon size={12} /> added
                   </span>
                 ) : (
                   entry.isGitRepo && <span className="badge">git</span>

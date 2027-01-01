@@ -1,3 +1,4 @@
+import { useProjectAdditions } from '../lib/projectAdditions';
 import { compareNames } from '../../../shared/names';
 import { Fragment, Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
@@ -161,6 +162,7 @@ export function ProjectSidebar({ onNavigate }: { onNavigate?: () => void } = {})
   const projectHref = (id: number) =>
     boardProject === null ? pageHref(id) : `/projects/${id}?tab=board`;
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
+  const revision = useProjectAdditions(setProjects);
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   // Web apps running on this computer, by the project they were started from (Preview's detection).
   const webApps = useRunningApps();
@@ -256,22 +258,21 @@ export function ProjectSidebar({ onNavigate }: { onNavigate?: () => void } = {})
           refreshProjects ? api.listProjects() : Promise.resolve(latest),
           api.listAllSessions().catch(() => [] as AgentSession[]),
         ]);
+        if (cancelled) return;
         if (refreshProjects) {
           projectsAt = Date.now();
           latest = list;
         }
-        if (!cancelled) {
-          if (refreshProjects) setProjects(list);
-          setSessions(all);
-          setNow(Date.now());
-        }
+        if (refreshProjects) setProjects(list);
+        setSessions(all);
+        setNow(Date.now());
         const scanning = list.some((p) => p.scan.status === 'scanning');
         // Working vs idle is judged on output in the last few seconds: poll faster while any
         // session runs so the badges keep up.
         const running = all.some((x) => x.status === 'running');
         timer = setTimeout(load, scanning ? 2000 : running ? 4000 : 10000);
       } catch {
-        timer = setTimeout(load, 10000);
+        if (!cancelled) timer = setTimeout(load, 10000);
       }
     }
     load();
@@ -279,7 +280,7 @@ export function ProjectSidebar({ onNavigate }: { onNavigate?: () => void } = {})
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, []);
+  }, [revision]);
 
   const q = query.trim().toLowerCase();
   // Comparators are written once in their natural direction and negated for
@@ -603,12 +604,10 @@ export function ProjectSidebar({ onNavigate }: { onNavigate?: () => void } = {})
             onClose={() => setAdding(false)}
             onAdded={(project) => {
               setAdding(false);
-              setProjects((prev) => (prev ? [...prev, project] : [project]));
               navigate(`/projects/${project.id}`);
             }}
             onAddedMany={(result) => {
               setAdding(false);
-              setProjects((prev) => (prev ? [...prev, ...result.added] : [...result.added]));
               if (result.added.length === 1) navigate(`/projects/${result.added[0]!.id}`);
             }}
           />
@@ -644,10 +643,7 @@ function SidebarItem({
       aria-label={`${p.name} — ${p.path}${live ? ` — ${live}` : ''}`}
     >
       <span className="sidebar-name-row">
-        <span className="project-avatar" style={{ background: avatarColor(p.id) }}>
-          <span aria-hidden="true">{p.name.trim().charAt(0).toUpperCase()}</span>
-          <StatusDot project={p} />
-        </span>
+        <StatusDot project={p} />
         <span className="sidebar-name truncate">{p.name}</span>
         {/* Icon only, and only when something runs: costs no width on the other rows. */}
         {live && (
@@ -730,23 +726,6 @@ function SessionBadge({ running, idle, input }: Activity) {
   );
 }
 
-/** Fills that keep a white initial at 4.5:1 or better, in both themes. */
-const AVATAR_COLORS = [
-  '#b3261e',
-  '#8e24aa',
-  '#5e35b1',
-  '#1e5bb8',
-  '#00707a',
-  '#2e7d32',
-  '#8f5100',
-  '#6d4c41',
-];
-
-/** By id, so a project keeps its colour when renamed or reordered. */
-function avatarColor(id: number): string {
-  return AVATAR_COLORS[id % AVATAR_COLORS.length]!;
-}
-
 function StatusDot({ project: p }: { project: ProjectSummary }) {
   let color: string;
   let label: string;
@@ -763,8 +742,8 @@ function StatusDot({ project: p }: { project: ProjectSummary }) {
     color = 'var(--good)';
     label = 'Tasks being worked on';
   } else {
-    // Idle is the normal state: no dot.
-    return null;
+    color = 'var(--border-control)';
+    label = 'No tasks in progress or review';
   }
   return (
     <span

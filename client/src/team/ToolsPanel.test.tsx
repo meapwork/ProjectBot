@@ -538,8 +538,13 @@ describe('filtering connected tools', () => {
       mk(3, 'notion', 'https://mcp.notion.com/mcp', ['find_pages']),
       mk(4, 'slack', 'https://mcp.slack.com/mcp', ['send_message']),
     ]);
-    render(<ToolsPanel projectId={3} agents={[]} onVault={() => undefined} />);
+    render(
+      <div className="team-specialists">
+        <ToolsPanel projectId={3} agents={[]} onVault={() => undefined} />
+      </div>,
+    );
     const search = await screen.findByRole('searchbox', { name: 'Filter connected tools' });
+    expect(search.closest('header.team-sticky-head')).toBeTruthy();
     fireEvent.change(search, { target: { value: 'search_issues' } });
     expect(screen.getByText('linear')).toBeTruthy();
     expect(screen.queryByText('github')).toBeNull();

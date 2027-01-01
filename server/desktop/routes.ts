@@ -2,7 +2,7 @@ import type { Context, Hono } from 'hono';
 import { z } from 'zod';
 import { LAN_HEADER, REMOTE_HEADER } from '../fromOutside.js';
 import { TeamError, type TeamService } from '../team/service.js';
-import { PLACES, SHORTCUTS } from '../../shared/screenUse.js';
+import { PLACES, SHORTCUTS, VOICE_LANGUAGES } from '../../shared/screenUse.js';
 import type { ScreenIcon } from './icon.js';
 import type { ScreenLatency } from './latency.js';
 import { DesktopError, type BotDesktops } from './service.js';
@@ -14,6 +14,7 @@ const iconBody = z
     place: z.enum(PLACES),
     bot: z.number().int().positive(),
     fast: z.boolean(),
+    language: z.enum(VOICE_LANGUAGES),
     use: z.literal(true),
     practice: z.literal(true),
     listen: z.literal(true),

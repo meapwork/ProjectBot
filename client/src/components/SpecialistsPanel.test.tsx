@@ -44,7 +44,6 @@ it('offers the templates and saves an edited backup list in order', async () => 
   fireEvent.click(screen.getByRole('button', { name: 'Illustrator' }));
   expect(specialistsApi.create).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Add a backup' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Model, backup 1' }));
   fireEvent.click(await screen.findByText('Spare 1'));
   fireEvent.click(screen.getByRole('button', { name: 'Move backup 1 up' }));
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));

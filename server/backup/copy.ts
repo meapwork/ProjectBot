@@ -2,7 +2,7 @@ import { Worker } from 'node:worker_threads';
 
 /** What gives access to this app, or came from outside and waits. A backup is without it: putting an old one back
  *  must not let a device or program in again that was turned away since. */
-export const ACCESS_SETTINGS = `(key IN ('lan_access', 'remote_access', 'telegram_bridge', 'site_link', 'site_open', 'realtime_control', 'provider_env', 'codex-rejected-refresh-fingerprints', 'remote-servers')
+export const ACCESS_SETTINGS = `(key IN ('lan_access', 'remote_access', 'telegram_bridge', 'telegram_waiting', 'site_link', 'site_open', 'realtime_control', 'provider_env', 'codex-rejected-refresh-fingerprints', 'remote-servers')
   OR key LIKE 'board-mcp%' OR key LIKE '%-accounts-%')`;
 
 const STRIP = `

@@ -1168,7 +1168,7 @@ export function TerminalView({
               >
                 <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
                   <path
-                    d="m5 7.5 5 5 5-5"
+                    d="m4.8 7.2 5.2 5.2 5.2-5.2"
                     fill="none"
                     stroke="currentColor"
                     strokeWidth="1.8"

@@ -18,6 +18,7 @@
    page would clamp the scroll and the sticky tree would jump (PM-268). */
 .files-preview-panel {
   min-height: calc(100dvh - 180px);
+  align-self: stretch;
 }
 .files-tree-panel {
   position: sticky;
@@ -400,20 +401,35 @@
   max-height: calc(100dvh - 260px);
 }
 
-/* Desktop with a folder open: two panes of a measured height (ProjectFiles sets --files-pane-h),
-   each scrolling on its own; the folder's path and filters stay put while its results scroll. */
+/* Fill the space under the project tabs. Long previews and phone lists can grow with the page. */
+.tab-panel:has(> .project-files),
+.project-files {
+  flex: 1 0 auto;
+}
+.project-files.is-folder {
+  align-items: stretch;
+}
+/* A desktop folder has two panes that scroll independently under their filters. */
 @media (min-width: 769px) {
+  .tab-panel:has(> .project-files.is-folder),
+  .project-files.is-folder {
+    flex-basis: 0;
+    min-height: 0;
+  }
+  .project-files.is-folder {
+    grid-template-rows: minmax(0, 1fr);
+  }
   .project-files.is-folder .files-tree-panel,
   .project-files.is-folder .files-preview-panel {
     position: static;
-    height: var(--files-pane-h, calc(100dvh - 180px));
     max-height: none;
     min-height: 0;
+    /* A short window can leave less room than the filters or pinned files take. */
+    overflow: auto;
   }
   .project-files.is-folder .files-preview-panel {
     display: flex;
     flex-direction: column;
-    overflow: hidden;
   }
   .project-files.is-folder .fv {
     flex: 1;
@@ -423,9 +439,11 @@
   .project-files.is-folder .fv-sticky {
     position: static;
   }
+  .project-files.is-folder .files-tree,
   .project-files.is-folder .fv-results {
-    flex: 1;
-    min-height: 0;
+    flex: 1 0 64px;
+  }
+  .project-files.is-folder .fv-results {
     overflow: auto;
     /* Room for focus rings and the cells' shadows at the edges. */
     margin: 0 -6px;

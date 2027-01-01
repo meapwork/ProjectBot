@@ -1,12 +1,23 @@
 import type { Context, Hono } from 'hono';
 import { z } from 'zod';
+import { BROWSER_MODES } from '../../shared/team.js';
 import { LAN_HEADER, REMOTE_HEADER } from '../fromOutside.js';
-import { parseInput } from '../previewStream.js';
+import { parseInput } from './input.js';
 import { TeamError, type TeamService } from '../team/service.js';
 import type { BotBrowsers } from './service.js';
 import { BrowserError } from './window.js';
 
 const viewerShape = z.string().regex(/^[\w-]{8,64}$/);
+const inputBody = z.object({ view: viewerShape, events: z.unknown() }).strict();
+const profile = z.union([z.enum(BROWSER_MODES), z.number().int().positive()]);
+const changeBody = z
+  .object({
+    current: profile,
+    projectDefault: profile,
+    source: z.enum(['project', 'override', 'custom']),
+    choice: profile.nullable(),
+  })
+  .strict();
 const clamp = (lo: number, hi: number) =>
   z.number().transform((n) => Math.round(Math.min(hi, Math.max(lo, n))));
 const controlBody = z
@@ -24,8 +35,19 @@ const controlBody = z
   .strict();
 const goBody = z.union([
   z.object({ action: z.literal('go'), url: z.string().trim().min(1).max(4000) }).strict(),
-  z.object({ action: z.enum(['back', 'forward', 'reload', 'new']) }).strict(),
-  z.object({ action: z.enum(['show', 'close']), tab: z.string().max(100) }).strict(),
+  z.object({ action: z.enum(['back', 'forward', 'new']) }).strict(),
+  z.object({ action: z.literal('reload'), tab: z.string().max(100).optional() }).strict(),
+  z.object({ action: z.enum(['show', 'close', 'clear']), tab: z.string().max(100) }).strict(),
+  z
+    .object({ action: z.literal('pin'), tab: z.string().min(1).max(100), pinned: z.boolean() })
+    .strict(),
+  z
+    .object({
+      action: z.literal('move'),
+      tab: z.string().max(100),
+      to: z.number().int().min(0).max(100),
+    })
+    .strict(),
 ]);
 const HEARTBEAT_MS = 15_000;
 
@@ -52,7 +74,9 @@ export function registerBrowserRoutes(app: Hono, browsers: BotBrowsers, team: Te
 
   app.get('/team/threads/:id/browser/feed', (c) => {
     const viewer = viewerShape.parse(c.req.query('viewer'));
-    const shown = window(c);
+    const at = thread(c);
+    const shown = browsers.window(at);
+    const profile = team.browserChoice(at.threadId);
     const encoder = new TextEncoder();
     let stop = () => {};
     let beat: ReturnType<typeof setInterval>;
@@ -74,7 +98,15 @@ export function registerBrowserRoutes(app: Hono, browsers: BotBrowsers, team: Te
           }
         };
         beat = setInterval(() => write(': here\n\n'), HEARTBEAT_MS);
-        const leave = shown.watch(viewer, (f) => write(`data: ${JSON.stringify(f)}\n\n`), end);
+        let first = true;
+        const leave = shown.watch(
+          viewer,
+          (f) => {
+            write(`data: ${JSON.stringify(first ? { ...f, profile } : f)}\n\n`);
+            first = false;
+          },
+          end,
+        );
         stop = () => {
           clearInterval(beat);
           leave();
@@ -88,6 +120,13 @@ export function registerBrowserRoutes(app: Hono, browsers: BotBrowsers, team: Te
       'cache-control': 'no-cache, no-transform',
       'x-accel-buffering': 'no',
     });
+  });
+  app.get('/team/threads/:id/browser/profile', (c) =>
+    c.json(team.browserChoice(Number(c.req.param('id')))),
+  );
+  app.put('/team/threads/:id/browser/profile', async (c) => {
+    const input = await body(c, changeBody);
+    return c.json(team.changeBrowser(Number(c.req.param('id')), input, input.choice));
   });
   app.post('/team/threads/:id/browser/shown', async (c) => {
     const { viewer } = await body(c, z.object({ viewer: viewerShape }));
@@ -127,13 +166,13 @@ export function registerBrowserRoutes(app: Hono, browsers: BotBrowsers, team: Te
     return c.json(at.state());
   });
   app.post('/team/threads/:id/browser/input', async (c) => {
-    const events = parseInput(await c.req.json().catch(() => null));
-    return c.json(await told(() => window(c).input(events)));
+    const input = await body(c, inputBody);
+    return c.json(await told(() => window(c).input(parseInput(input), input.view)));
   });
   // A click or a key while the bot still has the page. Take over stays for longer work.
   app.post('/team/threads/:id/browser/yield', async (c) => {
-    const events = parseInput(await c.req.json().catch(() => null));
-    return c.json(await told(() => window(c).yieldTo(events)));
+    const input = await body(c, inputBody);
+    return c.json(await told(() => window(c).yieldTo(parseInput(input), input.view)));
   });
   app.post('/team/threads/:id/browser/go-on', (c) => {
     const at = window(c);

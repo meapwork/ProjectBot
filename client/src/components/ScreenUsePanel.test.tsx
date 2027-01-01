@@ -20,6 +20,7 @@ const status = (over: Partial<ScreenUse> = {}): ScreenUse => ({
   bots: [{ id: 1, name: 'Atlas', project: 'Shop', apps: false }],
   problem: null,
   measures: false,
+  language: 'en',
   voice: { state: 'ready', percent: 0, problem: null },
   ...over,
 });

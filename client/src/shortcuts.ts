@@ -33,14 +33,14 @@ const PROJECT_PANEL = '#project-panel';
 export const SHORTCUT_ACTIONS: ShortcutAction[] = [
   {
     id: 'list.next',
-    label: 'Select the next session',
-    group: 'Agents list',
+    label: 'Select the next bot, session or project',
+    group: 'List navigation',
     default: 'Ctrl+ArrowDown',
   },
   {
     id: 'list.previous',
-    label: 'Select the previous session',
-    group: 'Agents list',
+    label: 'Select the previous bot, session or project',
+    group: 'List navigation',
     default: 'Ctrl+ArrowUp',
   },
   {
@@ -269,18 +269,19 @@ export function setRecording(on: boolean): void {
 }
 
 /** Runs `run` for the action while mounted. Return false when it didn't apply (key passes). */
-export function useShortcut(id: ShortcutId, run: () => boolean): void {
+export function useShortcut(id: ShortcutId, run: () => boolean, enabled = true): void {
   const ref = useRef(run);
   useEffect(() => {
     ref.current = run; // The latest closure (selection, items) for the next key press.
   });
   useEffect(() => {
+    if (!enabled) return;
     const call = () => ref.current();
     handlers.set(id, call);
     return () => {
       if (handlers.get(id) === call) handlers.delete(id);
     };
-  }, [id]);
+  }, [id, enabled]);
 }
 
 /** Handlers that only answer when no page-level handler of the same action is mounted. */
@@ -322,24 +323,29 @@ export function decide(
   e: KeyboardEvent,
   doc: Document = document,
 ): { id: ShortcutId; target: HTMLElement | null } | null {
-  if (recording || e.repeat || e.isComposing) return null;
+  if (recording || e.defaultPrevented || e.repeat || e.isComposing) return null;
   const combo = comboFromEvent(e);
   if (!combo) return null;
   const action = actionFor(combo);
   if (!action) return null;
   if (doc.querySelector('dialog[open]')) return null;
   const focus = (e.target as Element | null) ?? doc.activeElement;
-  if (inTextField(focus)) return null;
+  const list = action.id === 'list.next' || action.id === 'list.previous';
+  // A chat keeps focus after sending. Preserve paragraph navigation and plain typing.
+  const fromChat =
+    list &&
+    handlers.has(action.id) &&
+    hasModifier(combo) &&
+    ((focus instanceof HTMLTextAreaElement &&
+      focus.closest('.team-composer') &&
+      !focus.value.includes('\n')) ||
+      (focus instanceof HTMLInputElement && focus.closest('.team-list-search') && !focus.value));
+  if (inTextField(focus) && !fromChat) return null;
   const inTerminal = inTerminalInput(focus);
   if (inTerminal && !hasModifier(combo)) return null;
   // The project panel owns Ctrl+Arrow while the focus is inside it: its rows move between
   // projects. The Agents list shortcuts yield so the key reaches the list's own handler.
-  if (
-    (action.id === 'list.next' || action.id === 'list.previous') &&
-    focus instanceof Element &&
-    focus.closest(PROJECT_PANEL)
-  )
-    return null;
+  if (list && focus instanceof Element && focus.closest(PROJECT_PANEL)) return null;
   if (action.scope) {
     const scope = doc.querySelector(action.scope);
     if (!scope) return null; // Nothing selected here: the key is someone else's.

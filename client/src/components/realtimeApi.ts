@@ -1,5 +1,5 @@
 import { ask } from '../lib/ask';
-import type { RealtimeConfigInput, RealtimeStatus } from '../../../shared/realtime';
+import type { RealtimeConfigInput, RealtimeModels, RealtimeStatus } from '../../../shared/realtime';
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await ask(url, {
@@ -14,6 +14,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const realtimeApi = {
   status: () => request<RealtimeStatus>('/api/realtime'),
+  models: () => request<RealtimeModels>('/api/realtime/models'),
   configure: (input: RealtimeConfigInput) =>
     request<RealtimeStatus>('/api/realtime', { method: 'PUT', body: JSON.stringify(input) }),
   remove: () => request<RealtimeStatus>('/api/realtime', { method: 'DELETE' }),

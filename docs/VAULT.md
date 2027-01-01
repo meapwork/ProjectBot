@@ -17,6 +17,26 @@ the chat, and the browser, then offer **Save the sign-in**: the form opens with 
 ticked, and after saving the bot is told and goes on (`POST /team/threads/:id/browser/saved`). From another device it is not
 offered, because the vault is changed on this computer only.
 
+### Why a saved sign-in can ask again
+
+Saving a login chooses which bots may request it. **Ask me each time** starts on.
+With it on, **Allow** covers the fields on the current page. If a site asks for a
+username first and the password on a second page, expect a second question.
+The first answer cannot approve that second request. The authenticator exception
+below applies only to the code.
+
+To let a chosen bot fill the login without another question, edit that entry in the
+vault on this computer. Check the website and the list of bots before turning off
+**Ask me each time**. Other bots with the same browser profile can use a session
+once the website is signed in. Choose a separate [browser profile](BROWSER.md#choosing-a-browser-for-a-website-account)
+if you want to keep the session separate too.
+
+[OpenBot's saved login flow](https://github.com/openbot-hub/openbot/blob/52536e090cfe27c2dbe37d4c4e114ecf4e4fd9dd/src/backend/agent/attention-registry.ts#L4799-L4950)
+checks the page and field before filling a matching login by ID. It can ask for
+secure input if those checks fail. [Grok Bot's guide](https://docs.grok.com/grok-bot/vault)
+describes trying the vault, a connected password manager and then a secure form.
+It distinguishes personal and team vaults and leaves some confirmation details unspecified.
+
 ## What it protects against, and what not
 
 | Danger                                                                 | Answer                                                                                                                                                                                                                                          |
@@ -83,5 +103,10 @@ A key is a name, an environment variable and a value, for chosen bots of one pro
 - Codex keeps variables that look like keys from its commands, so a Codex bot with keys starts with that turned off.
 - Names that steer the computer, this app or a bot's own AI tool are refused, such as `PATH` or `ANTHROPIC_API_KEY`:
   the second would also change who pays for the bot.
+- **A bot can ask for one** (`ask_for_key` in `server/vault/asks.ts`, PM-1928), and never needs it pasted into the chat,
+  where it would stay readable. Above the message box stands what it asks for and why, in its words. Add key opens the
+  form filled in, for that bot. When a key with that variable exists, the form opens that one with the bot ticked. After
+  saving, the bot gets a message with the variable's name only, and goes on. A bot asks for one key at a time, not in a
+  channel, and not in work that began outside this app. Saving works on this computer only, as above.
 - Subagents get no keys.
 - Tried with a real Claude Code bot and a real Codex bot and a made-up key.

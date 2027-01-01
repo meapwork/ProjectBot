@@ -74,6 +74,7 @@ export function ContextMenu<T extends string>({
   onClose,
   anchor,
   wide = false,
+  iconsOnly = false,
 }: {
   x: number;
   y: number;
@@ -86,6 +87,8 @@ export function ContextMenu<T extends string>({
   anchor?: HTMLElement;
   /** For rows with something after their label. */
   wide?: boolean;
+  /** A single row of labelled choices, such as reactions. */
+  iconsOnly?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const id = useId();
@@ -139,8 +142,8 @@ export function ContextMenu<T extends string>({
     ];
     const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
     const focus = (i: number) => buttons[(i + buttons.length) % buttons.length]?.focus();
-    if (event.key === 'ArrowDown') focus(at + 1);
-    else if (event.key === 'ArrowUp') focus(at - 1);
+    if (event.key === 'ArrowDown' || (iconsOnly && event.key === 'ArrowRight')) focus(at + 1);
+    else if (event.key === 'ArrowUp' || (iconsOnly && event.key === 'ArrowLeft')) focus(at - 1);
     else if (event.key === 'Home') focus(0);
     else if (event.key === 'End') focus(buttons.length - 1);
     else if (event.key === 'Escape' || event.key === 'Tab') {
@@ -154,13 +157,14 @@ export function ContextMenu<T extends string>({
   return createPortal(
     <div
       ref={ref}
-      className="ctx-menu"
+      className={iconsOnly ? 'ctx-menu is-icons' : 'ctx-menu'}
       role="menu"
+      aria-orientation={iconsOnly ? 'horizontal' : undefined}
       aria-label={label}
       style={{
         left: pos?.left ?? x,
         top: pos?.top ?? y,
-        width: wide ? WIDE_MENU_WIDTH : MENU_WIDTH,
+        width: iconsOnly ? 'max-content' : wide ? WIDE_MENU_WIDTH : MENU_WIDTH,
         visibility: pos ? undefined : 'hidden',
       }}
       onKeyDown={onKeyDown}
@@ -174,7 +178,8 @@ export function ContextMenu<T extends string>({
             className={`ctx-menu-item${item.danger ? ' is-danger' : ''}${item.sub ? ' has-sub' : ''}`}
             disabled={item.disabled}
             aria-current={item.current || undefined}
-            aria-label={item.sub && item.label}
+            aria-label={iconsOnly || item.sub ? item.label : undefined}
+            title={iconsOnly ? item.label : undefined}
             aria-describedby={item.sub && `${id}-${item.command}`}
             onClick={() => {
               // The menu goes away: what opens next gives the keyboard back to its button.
@@ -183,13 +188,15 @@ export function ContextMenu<T extends string>({
             }}
           >
             {item.icon && <span className="ctx-menu-icon">{item.icon}</span>}
-            <span className="ctx-menu-body">
-              <span className="ctx-menu-row">
-                <span className="truncate">{item.label}</span>
-                {item.end && <> {item.end}</>}
+            {!iconsOnly && (
+              <span className="ctx-menu-body">
+                <span className="ctx-menu-row">
+                  <span className="truncate">{item.label}</span>
+                  {item.end && <> {item.end}</>}
+                </span>
+                {item.sub && <small id={`${id}-${item.command}`}>{item.sub}</small>}
               </span>
-              {item.sub && <small id={`${id}-${item.command}`}>{item.sub}</small>}
-            </span>
+            )}
           </button>
         </div>
       ))}

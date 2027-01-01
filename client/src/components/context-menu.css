@@ -3,17 +3,41 @@
   position: fixed;
   z-index: 200;
   max-height: calc(100vh - 8px);
+  max-height: calc(100dvh - 8px);
+  max-width: calc(100vw - 8px);
   overflow-y: auto;
-  padding: 4px;
+  padding: 6px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  background: var(--surface);
-  box-shadow: 0 8px 28px rgb(0 0 0 / 0.25);
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-lg);
 }
 .ctx-menu-divider {
   margin: 4px 2px;
   border: 0;
   border-top: 1px solid var(--border);
+}
+.ctx-menu.is-icons {
+  display: flex;
+  gap: 2px;
+  border-radius: var(--radius-pill);
+}
+.ctx-menu.is-icons .ctx-menu-item {
+  padding: 0;
+  width: 40px;
+  height: 40px;
+  justify-content: center;
+  border-radius: 50%;
+}
+.ctx-menu.is-icons .ctx-menu-icon {
+  width: auto;
+  height: auto;
+}
+.ctx-menu.is-icons .ctx-menu-item[aria-current] {
+  background: var(--accent-soft);
+}
+.ctx-menu.is-icons .ctx-menu-item[aria-current] .ctx-menu-icon {
+  color: var(--accent);
 }
 .ctx-menu-item {
   display: flex;
@@ -21,20 +45,23 @@
   gap: 8px;
   width: 100%;
   min-height: 32px;
+  height: auto;
+  white-space: normal;
+  line-height: 1.5;
   padding: 4px 10px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-sm);
   text-align: left;
   cursor: pointer;
 }
 .ctx-menu-item:hover:not(:disabled),
 .ctx-menu-item:focus-visible {
   outline: 0;
-  background: var(--surface-hover);
+  background: var(--fill);
 }
 .ctx-menu-item:disabled {
   color: var(--text-3);
@@ -71,8 +98,8 @@
 .ctx-menu-body {
   flex: 1;
   min-width: 0;
-  display: grid;
-  gap: 1px;
+  display: block;
+  overflow-wrap: anywhere;
 }
 .ctx-menu-row {
   display: flex;
@@ -86,6 +113,7 @@
 }
 .ctx-menu-body > small {
   display: block;
+  margin-top: 1px;
   color: var(--text-2);
   font-size: 12px;
   line-height: 16px;

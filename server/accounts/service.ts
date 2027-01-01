@@ -2,11 +2,21 @@
 // out; ProjectBot never renews or prints a token. The only login it writes into a home is a copy of
 // one that ProjectManager saved (kept.ts).
 
-import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import os from 'node:os';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { ProviderLimits } from '../../shared/limits.js';
+import {
+  isFallbackTeam,
+  isSharedPlan,
+  MAX_PROVIDER_ACCOUNTS,
+  needsCodexWorkspace,
+  planCounts,
+  signInTarget,
+  type SignInTarget,
+} from '../../shared/accounts.js';
 import type {
   AccountStatus,
   CliAccount,
@@ -16,19 +26,32 @@ import type {
   SignInMethod,
   SignInState,
 } from '../../shared/accounts.js';
+import { grokHome } from '../agents/grokAccounts.js';
 import { processEnv } from '../agents/proc.js';
 import type { Db } from '../db.js';
-import { forgetModels } from '../agents/models.js';
-import { getSetting, setSetting } from '../store.js';
+import { askModels, ModelBook } from '../agents/models.js';
+import { agyUsageHome } from './antigravityHome.js';
+import { deleteSetting, getSetting, setSetting } from '../store.js';
 import type { VaultKey } from '../vault/key.js';
 import { aboutLogin, defaultFoundFolder, findLogins, isComputersOwn } from './found.js';
 import { ResolveError } from '../agents/resolve.js';
 import { type Answer, lines, PROBES } from './probe.js';
 import { dropCopy, follow, isKept, type KeptLogin, keptLogins, seed } from './kept.js';
 import { debugLog } from './whyNot.js';
-import { RESET_GRACE_MS, UsageBook, type UsageNote } from './usage.js';
-import { DRIVERS, type AccountDriver, type LoginReading } from './drivers.js';
+import { UsageBook, type UsageNote } from './usage.js';
+import { poolMember, poolOrder, type PoolTurn } from './pool.js';
+import { readCodexWorkspaceName } from '../agents/accountUsage.js';
+import {
+  codexDefaultHome,
+  codexIdentity,
+  codexWorkspaceCreds,
+  DRIVERS,
+  planWords,
+  type AccountDriver,
+  type LoginReading,
+} from './drivers.js';
 import { run, type Running } from './process.js';
+import { readMuse } from './muse.js';
 import { API_KEYS, askApiKey, type KeyAnswer, withApiKey } from './apiKeys.js';
 import { askGo, type GoAnswer, withOpenCodeKey } from './openCodeKey.js';
 
@@ -51,8 +74,12 @@ const HOMES_MADE = 'accounts-homes-made';
 const OLD_COPY =
   "ProjectManager's copy of this login has run out. It works again once ProjectManager has renewed it, or sign in to it here.";
 const OUTPUT_LIMIT = 16 * 1024;
-const COMPUTER_LABEL = 'This computer';
-const COMPUTERS_NOW = 'is the login this computer uses now. Choose "This computer".';
+const COMPUTER_LABEL = 'Account 1';
+/** Some imported Antigravity logins carried the refusal in the account row. */
+const googleRefused = (reason: string | null) =>
+  /Google requires account verification/i.test(reason ?? '');
+const COMPUTERS_NOW =
+  "shares this computer's CLI login. Sign in here to give ProjectBot its own folder.";
 
 export class AccountError extends Error {
   constructor(
@@ -63,18 +90,22 @@ export class AccountError extends Error {
   }
 }
 
-/** Percent left at which new work goes to the next login of a pool. */
-const NEAR_LEFT = 5;
-/** The computer's own login in a setting, where null is no choice. */
+/** The default login in a setting, where null is no choice. */
 const COMPUTER = 0;
+const firstLogin = (providerId: string) => `accounts-use-first-${providerId}`;
+const leftOutKey = (providerId: string) => `accounts-left-out-${providerId}`;
 
 export interface AccountOptions {
-  /** True while a session runs on the account. */
-  inUse?: (id: number) => boolean;
+  /** True while a session runs on the account (null is the default CLI login). */
+  inUse?: (id: number | null, provider: string) => boolean;
+  /** Close idle bot sessions on this login without disturbing active work. */
+  releaseIdle?: (id: number) => Promise<void>;
+  /** Clear saved choices for a login in the same transaction that deletes it. */
+  releasePins?: (id: number, provider: string) => void;
   /** How many bots have the tool as a model or a backup. */
   bots?: (providerId: string) => number;
   /** The bots that a login is chosen for or that run on it. Null: the computer's own login. */
-  uses?: () => { providerId: string; id: number | null; bot: string }[];
+  uses?: () => { providerId: string; id: number | null; bot: string; botId?: number }[];
   /** Replaces a CLI's command name, per provider id. */
   commands?: Record<string, string[]>;
   signInTimeoutMs?: number;
@@ -88,6 +119,8 @@ export interface AccountOptions {
   askApiKey?: (providerId: string, name: string, key: string) => Promise<KeyAnswer>;
   /** Replaces how the computer's own login of a tool without a status command is read. */
   look?: Record<string, () => LoginReading>;
+  /** Replaces the lookup of a Codex team or business workspace name. */
+  readCodexWorkspace?: (token: string, workspace: string) => Promise<string | null>;
 }
 
 interface Row {
@@ -113,6 +146,10 @@ interface Computer {
 }
 
 interface Flow {
+  adding: boolean;
+  attempt: string;
+  driver: AccountDriver;
+  submitted: boolean;
   method: SignInMethod;
   url: string | null;
   code: string | null;
@@ -128,11 +165,34 @@ type Reading = LoginReading | { failed: string };
 
 const now = () => new Date().toISOString();
 
+function signInFailure(
+  flow: Flow,
+  result: { code: number | null; timedOut: boolean },
+  output = '',
+) {
+  if (flow.cancelled) return 'The sign-in was cancelled.';
+  if (result.timedOut) return 'The sign-in took too long. Start it again.';
+  if (result.code === 0) return null;
+  if (/invalid_grant|malformed auth code/i.test(output))
+    return 'The authorization code was invalid or expired. Start sign-in again.';
+  if (/PERMISSION_DENIED|not eligible|not allowed/i.test(output))
+    return `${flow.driver.name} did not allow this account to sign in.`;
+  if (
+    /could not resolve|no such host|dial tcp|network is unreachable|connection refused|ECONNREFUSED|ENOTFOUND/i.test(
+      output,
+    )
+  )
+    return `Could not reach ${flow.driver.name} to finish sign-in. Check your connection and try again.`;
+  return `The sign-in failed (exit code ${result.code ?? 'unknown'}).`;
+}
+
 /** Addresses were saved as "a***@example.com" once (until PM-1749). */
 const SHORTENED = /^.\*{3}@/;
 
-/** Nothing to compare without an email, and hashing a blank would make unknown logins "equal". */
+/** Never hash a blank identity. Two unknown logins need not be the same person. */
 function identityOf(reading: LoginReading): string | null {
+  if (reading.museLabel)
+    return createHash('sha256').update(`muse\n${reading.museLabel.toLowerCase()}`).digest('hex');
   if (!reading.email) return null;
   return createHash('sha256')
     .update(`${reading.email.toLowerCase()}\n${reading.org ?? ''}`)
@@ -155,15 +215,23 @@ function scan(flow: Flow, output: string, driver: AccountDriver): void {
 
 export class AccountService {
   private readonly root: string;
-  private readonly flows = new Map<number, Flow>();
+  private readonly flows = new Map<SignInTarget, Flow>();
   private readonly removing = new Set<number>();
+  private readonly pendingRemoval = new Map<number, { provider: string }>();
+  private readonly removalErrors = new Map<number, string>();
+  private removalTimer: NodeJS.Timeout | undefined;
   private readonly computers = new Map<string, Computer>();
   private readonly reading = new Map<string, Promise<Computer>>();
   private readonly children = new Set<Running>();
   private stopped = false;
   readonly usage: UsageBook;
+  readonly models: ModelBook;
 
   private addresses: Promise<void> | null = null;
+  private readonly nextWorkspaceCheck = new Map<number | null, number>();
+  private readonly workspaceQueue: (() => void)[] = [];
+  private workspaceReaders = 0;
+  private readonly workspaceChecks = new Map<number | null, Promise<void>>();
   private homes: Promise<void> | null = null;
 
   constructor(
@@ -172,16 +240,135 @@ export class AccountService {
     private readonly options: AccountOptions = {},
   ) {
     this.root = path.resolve(dataDir, 'accounts');
-    this.usage = new UsageBook((providerId, accountId) => this.askUsage(providerId, accountId), {
-      load: () => getSetting<Record<string, UsageNote>>(db, USAGE_SETTING) ?? {},
-      save: (notes) => {
-        if (!this.stopped) setSetting(db, USAGE_SETTING, notes);
+    this.models = new ModelBook(db, (provider, id) => this.readModels(provider, id));
+    this.usage = new UsageBook(
+      (providerId, accountId) => this.askUsage(providerId, accountId),
+      {
+        load: () => getSetting<Record<string, UsageNote>>(db, USAGE_SETTING) ?? {},
+        save: (notes) => {
+          if (!this.stopped) setSetting(db, USAGE_SETTING, notes);
+        },
       },
-    });
+      Date.now,
+      (providerId, accountId) => this.usageChanged?.(providerId, accountId),
+    );
     // Their processes ended with the server that started them.
     db.prepare(
       "UPDATE cli_accounts SET status = 'signed-out', reason = 'The sign-in was interrupted.' WHERE status = 'signing-in'",
     ).run();
+  }
+
+  private async resolveCodexTeam(
+    home: string,
+    plan: string | null | undefined,
+    fallback?: string | null,
+    previous?: string | null,
+    expectedOrg?: string,
+  ): Promise<string | null> {
+    if (plan && !isSharedPlan(plan)) return null;
+    const creds = codexWorkspaceCreds(home);
+    // Only the exact workspace can supply its name. A plan can be absent on older logins.
+    if (creds && creds.org === expectedOrg) {
+      const read = this.options.readCodexWorkspace ?? readCodexWorkspaceName;
+      const found = (await read(creds.token, creds.org).catch(() => null))?.trim();
+      if (found) return found.slice(0, 80);
+    }
+    if (previous && !isFallbackTeam(previous)) return previous;
+    return (
+      fallback ??
+      (expectedOrg && isSharedPlan(plan) ? `Workspace ${expectedOrg.slice(0, 4)}` : null)
+    );
+  }
+
+  /** Only the same login waits after a failed check. A newly added one can start right away. */
+  private checkWorkspaces(accounts: CliAccount[]) {
+    if (this.stopped) return;
+    for (const account of accounts) {
+      if (!needsCodexWorkspace(account)) continue;
+      if (Date.now() >= (this.nextWorkspaceCheck.get(account.id) ?? 0))
+        void this.refreshCodexMeta(account.id);
+    }
+  }
+
+  private refreshCodexMeta(accountId: number | null, reportedPlan?: string): Promise<void> {
+    const running = this.workspaceChecks.get(accountId);
+    if (running) return running;
+    this.nextWorkspaceCheck.set(accountId, Infinity);
+    // Listing logins and refreshing usage share the queue, including requests still waiting.
+    const start = async () => {
+      if (this.workspaceReaders < CHECKS_AT_ONCE) this.workspaceReaders++;
+      else await new Promise<void>((resolve) => this.workspaceQueue.push(resolve));
+      try {
+        await this.readCodexMeta(accountId, reportedPlan);
+      } finally {
+        const next = this.workspaceQueue.shift();
+        if (next) next();
+        else this.workspaceReaders--;
+      }
+    };
+    const check = start()
+      .catch(() => console.error('[accounts] Could not check a Codex workspace.'))
+      .finally(() => {
+        this.workspaceChecks.delete(accountId);
+        if (this.nextWorkspaceCheck.has(accountId))
+          this.nextWorkspaceCheck.set(accountId, Date.now() + 60_000);
+      });
+    this.workspaceChecks.set(accountId, check);
+    return check;
+  }
+
+  private async readCodexMeta(accountId: number | null, reportedPlan?: string): Promise<void> {
+    if (this.stopped || (accountId !== null && !this.has(accountId))) return;
+    const row = accountId === null ? undefined : this.row(accountId);
+    const computer = accountId === null ? this.computers.get('codex') : undefined;
+    const saved = row ?? computer?.account;
+    const identity = row?.identity_hash ?? computer?.identity;
+    if (
+      !saved ||
+      !identity ||
+      saved.status !== 'ready' ||
+      row?.secret ||
+      (row && row.provider_id !== 'codex')
+    )
+      return;
+    const reported = planWords(
+      reportedPlan ?? this.usage.note('codex', accountId).limits?.accountPlan,
+    );
+    const knownPlan = reported ?? saved.plan;
+    if ((knownPlan && !isSharedPlan(knownPlan)) || (saved.team && !isFallbackTeam(saved.team)))
+      return;
+    const home = row ? this.home('codex', row.id) : codexDefaultHome();
+    const id = codexIdentity(home);
+    const linked =
+      row?.linked_home && (!id.email || !id.plan)
+        ? aboutLogin('codex', row.linked_home)
+        : undefined;
+    const email = id.email ?? linked?.email ?? undefined;
+    if (identityOf({ signedIn: true, email, org: id.org }) !== identity) return;
+    const plan = reported ?? id.plan ?? planWords(linked?.plan) ?? planWords(saved.plan) ?? null;
+    const team = await this.resolveCodexTeam(home, plan, id.team, saved.team, id.org);
+    if (this.stopped) return;
+    if (!row) {
+      if (computer && this.computers.get('codex') === computer) {
+        computer.account.plan = plan;
+        computer.account.team = team;
+      }
+      return;
+    }
+    if (!this.has(row.id)) return;
+    const current = this.row(row.id);
+    if (
+      current.status !== 'ready' ||
+      current.identity_hash !== identity ||
+      current.team !== row.team ||
+      current.plan !== row.plan ||
+      current.linked_home !== row.linked_home
+    )
+      return;
+    const next: Partial<Row> = {};
+    if (plan !== row.plan) next.plan = plan;
+    if (team !== row.team) next.team = team;
+    if (Object.keys(next).length) this.update(row.id, next);
   }
 
   /** Reads what rows of before lack (whole addresses, plan and team), without holding anything up. */
@@ -192,16 +379,29 @@ export class AccountService {
       if (row.secret) continue;
       const short = SHORTENED.test(row.email_hint ?? '');
       const driver = this.driver(row.provider_id);
+      if (driver.id === 'codex' && !short) continue;
       if (!short && (driver.look || row.plan || row.team || row.status !== 'ready')) continue;
       let email = (row.linked_home && aboutLogin(driver.id, row.linked_home)?.email) || undefined;
       const now: Partial<Row> = {};
       if (row.status === 'ready') {
-        const reading = await this.read(driver, this.home(driver.id, row.id));
+        const home = this.home(driver.id, row.id);
+        const reading = await this.read(driver, home);
         // Only of the login that was saved: another one is for `verify` to judge.
-        if (!('failed' in reading) && identityOf(reading) === row.identity_hash) {
-          email ??= reading.email;
-          now.plan = reading.plan ?? null;
-          now.team = reading.team ?? null;
+        if (!('failed' in reading)) {
+          reading.email ??= email;
+          if (identityOf(reading) === row.identity_hash) {
+            email ??= reading.email;
+            const plan =
+              reading.plan ??
+              (row.linked_home && planWords(aboutLogin(driver.id, row.linked_home)?.plan)) ??
+              planWords(row.plan) ??
+              null;
+            now.plan = plan;
+            now.team =
+              driver.id === 'codex'
+                ? await this.resolveCodexTeam(home, plan, reading.team, row.team, reading.org)
+                : (reading.team ?? null);
+          }
         }
       }
       if (short && email) now.email_hint = email;
@@ -226,37 +426,54 @@ export class AccountService {
     );
     const drivers = providerId ? [this.driver(providerId)] : DRIVERS;
     return Promise.all(
-      drivers.map(async (driver) => ({
-        providerId: driver.id,
-        name: driver.name,
-        pool: this.pool(driver.id),
-        poolMode: this.poolMode(driver.id),
-        bots: this.options.bots?.(driver.id) ?? 0,
-        noPool: driver.noPool ?? null,
-        pasteCode: driver.pasteCode,
-        ...(driver.byKey ? { byKey: true } : {}),
-        ...(API_KEYS[driver.id] ? { takesKey: true } : {}),
-        methods: Object.keys(driver.signIn) as SignInMethod[],
-        accounts: this.withUses(driver.id, [
-          this.own((await this.computer(driver)).account),
+      drivers.map(async (driver) => {
+        // Read the settings after the CLI returns. A pool write can finish during a slow check.
+        const computer = await this.computer(driver);
+        const accounts = this.withUses(driver.id, [
+          this.own(computer.account),
           ...this.rows(driver.id).map((row) => this.account(row)),
-        ]),
-      })),
+        ]);
+        if (driver.id === 'codex') this.checkWorkspaces(accounts);
+        return {
+          providerId: driver.id,
+          name: driver.name,
+          pool: this.pool(driver.id),
+          poolMode: this.poolMode(driver.id),
+          bots: this.options.bots?.(driver.id) ?? 0,
+          noPool: driver.noPool ?? null,
+          pasteCode: driver.pasteCode,
+          ...(driver.byKey ? { byKey: true } : {}),
+          ...(API_KEYS[driver.id] ? { takesKey: true } : {}),
+          ...(API_KEYS[driver.id]?.localOnly ? { keyLocalOnly: true } : {}),
+          methods: Object.keys(driver.signIn) as SignInMethod[],
+          accounts,
+          ...(driver.id === 'codex' && this.workspaceChecks.size
+            ? { refreshingWorkspaces: true }
+            : {}),
+        };
+      }),
     );
   }
 
-  /** Which one new work goes to, and whose they are. */
+  /** Which login takes new work and which bots use each login. */
   private withUses(providerId: string, accounts: CliAccount[]): CliAccount[] {
     const [first] = this.inTurn(providerId);
+    const leftOut = this.leftOut(providerId);
+    const preferred = getSetting<number>(this.db, firstLogin(providerId));
     const uses = this.options.uses?.() ?? [];
     return accounts.map((a) => ({
       ...a,
+      ...(this.flows.get(signInTarget(providerId, a.id))?.ended === false
+        ? { status: 'signing-in' as const }
+        : {}),
       inUse: a.id === first && a.status === 'ready',
+      ...(leftOut.has(a.id) && { leftOut: true }),
+      ...(preferred === (a.id ?? COMPUTER) && { preferred: true }),
       usedBy: uses.filter((u) => u.providerId === providerId && u.id === a.id).map((u) => u.bot),
     }));
   }
 
-  /** "Account 2" for the first added one: the computer's own login is the first. */
+  /** Reserve "Account 1" for a terminal login without a name. */
   private nextLabel(providerId: string): string {
     const taken = new Set(this.rows(providerId).map((row) => row.label));
     for (let n = 2; ; n++) if (!taken.has(`Account ${n}`)) return `Account ${n}`;
@@ -264,8 +481,10 @@ export class AccountService {
 
   add(providerId: string, label?: string): CliAccount {
     const driver = this.driver(providerId);
-    const name = label?.trim() || this.nextLabel(driver.id);
     if (driver.byKey) throw new AccountError(400, `${driver.name} takes a key.`);
+    if (1 + this.rows(driver.id).length >= MAX_PROVIDER_ACCOUNTS)
+      throw new AccountError(409, `You can keep up to ${MAX_PROVIDER_ACCOUNTS} accounts per tool.`);
+    const name = label?.trim() || this.nextLabel(driver.id);
     return this.account(this.row(this.make(driver, name)));
   }
 
@@ -275,6 +494,7 @@ export class AccountService {
    */
   async saveKey(at: { providerId: string; label?: string | undefined } | number, key: string) {
     const old = typeof at === 'number' ? this.row(at) : null;
+    if (old && this.leaving(old.id)) throw new AccountError(409, 'This account is being removed.');
     const driver = this.driver(old?.provider_id ?? (at as { providerId: string }).providerId);
     const label =
       old?.label ?? ((at as { label?: string }).label?.trim() || this.nextLabel(driver.id));
@@ -290,8 +510,10 @@ export class AccountService {
     // No await from here to the end, so the same key cannot be saved twice at once.
     const holder = this.rows(driver.id).find((r) => r.id !== old?.id && r.identity_hash === hash);
     if (holder) throw new AccountError(409, `This key is already saved as "${holder.label}".`);
-    if (old && (this.removing.has(old.id) || !this.has(old.id)))
+    if (old && (this.leaving(old.id) || !this.has(old.id)))
       throw new AccountError(404, 'Account not found.');
+    if (!old && this.rows(driver.id).length + 1 >= MAX_PROVIDER_ACCOUNTS)
+      throw new AccountError(409, `You can keep up to ${MAX_PROVIDER_ACCOUNTS} accounts per tool.`);
     const id = old?.id ?? this.make(driver, label, { apiKey: true });
     this.update(id, {
       status: 'ready',
@@ -301,6 +523,7 @@ export class AccountService {
       reason: null,
       checked_at: now(),
     });
+    this.usage.reset(driver.id, id);
     if ('windows' in answer)
       this.usage.report(id, {
         providerId: driver.id,
@@ -308,9 +531,8 @@ export class AccountService {
         asOf: now(),
         source: 'Asked the provider',
       });
-    // It opens models that were not in the list.
-    forgetModels(this.db, driver.id);
     if (old) this.wasRenewed(driver.id, id);
+    else if (driver.byKey) this.poolChanged?.(driver.id);
     return this.account(this.row(id));
   }
 
@@ -344,12 +566,69 @@ export class AccountService {
     return row.secret ? withApiKey(row.provider_id, env, await this.openKey(row)) : env;
   }
 
-  /** For a tool's list of models, which depends on a login: that of the first key which works. */
-  async forModels(providerId: string, env: Record<string, string>) {
-    const row = DRIVERS.some((d) => d.id === providerId && d.byKey)
-      ? this.rows(providerId).find((r) => this.usable(r))
-      : undefined;
-    return row ? this.withKey(row.id, env) : env;
+  toolChanged(provider: string) {
+    this.models.expire(provider, [null, ...this.rows(provider).map((row) => row.id)]);
+  }
+
+  /** A scheduled turn may use a named model without the owner having opened a model menu. */
+  prepareModels(
+    targets: readonly {
+      providerId: string;
+      model?: string | null | undefined;
+      accountId?: number | string | null | undefined;
+    }[],
+  ) {
+    const providers = new Set(
+      targets.filter((t) => t.accountId == null && t.model).map((t) => t.providerId),
+    );
+    const pending: Promise<void>[] = [];
+    for (const provider of providers) {
+      if (!DRIVERS.some((d) => d.id === provider) || !this.pool(provider)) continue;
+      const ids = this.members(provider).map((m) => m.id);
+      const work = this.models.prepare(provider, ids);
+      if (work) pending.push(work);
+    }
+    if (pending.length) return Promise.all(pending).then(() => undefined);
+  }
+
+  /** Null leaves the choice to the pool. Zero pins the computer even with a pool. */
+  async modelsFor(provider: string, pin: number | null, refresh = false) {
+    const driver = this.driver(provider);
+    if (pin === null && this.pool(provider))
+      return this.models.pool(provider, () => this.members(provider).map((m) => m.id), refresh);
+    const id = pin === null && driver.byKey ? this.savedGoLogin(provider) : pin;
+    if (id) {
+      const row = this.row(id);
+      if (row.provider_id !== provider)
+        throw new AccountError(400, 'That account belongs to another CLI.');
+      if (!this.usable(row)) throw new AccountError(409, 'This account is not signed in.');
+    }
+    return this.models.get(provider, refresh, id || null);
+  }
+
+  /** Use the same home, CLI arguments and credential overrides as this login's status check. */
+  private async readModels(provider: string, id: number | null) {
+    const driver = this.driver(provider);
+    const row = id === null ? null : this.row(id);
+    if (row && (row.provider_id !== provider || !this.usable(row)))
+      throw new AccountError(409, 'This account is not signed in.');
+    const home = row && !driver.byKey ? this.home(provider, row.id) : undefined;
+    let prepared: ReturnType<typeof agyUsageHome> | undefined;
+    try {
+      const key = row?.secret ? await this.withKey(row.id, {}) : {};
+      if (row && (!this.usable(this.row(row.id)) || this.stopped)) throw new Error();
+      if (home && provider === 'antigravity') prepared = agyUsageHome(home);
+      return await askModels(provider, ([, ...args], timeout, read) =>
+        this.spawn(driver, args, home, timeout, read, { ...key, ...prepared?.env }),
+      );
+    } catch {
+      // A CLI or a key parser may quote a credential in its error.
+      throw new Error(
+        `Could not read ${driver.name} models. Check the login in Settings, AI tools.`,
+      );
+    } finally {
+      prepared?.end();
+    }
   }
 
   /** A row with an empty home of its own. */
@@ -434,8 +713,7 @@ export class AccountService {
   private followAll(providerId = 'grok'): void {
     if (providerId !== 'grok') return;
     for (const row of this.rows('grok')) {
-      if (!row.source || this.removing.has(row.id) || this.flows.get(row.id)?.ended === false)
-        continue;
+      if (!row.source || this.leaving(row.id) || this.flows.get(row.id)?.ended === false) continue;
       const state = follow(this.foundFolder, row.source, this.ownHome('grok', row.id));
       // A row that was never checked has nobody's name yet, so it is left to `verify`.
       if (state === 'newer' && row.status === 'signed-out' && row.identity_hash)
@@ -457,7 +735,7 @@ export class AccountService {
           `INSERT INTO cli_accounts (provider_id, label, position, created_at, linked_home, email_hint, plan)
            VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM cli_accounts), ?, ?, ?, ?)`,
         )
-        .run(driver.id, label, now(), home, email, plan);
+        .run(driver.id, label, now(), home, email, planWords(plan) ?? null);
       return Number(lastInsertRowid);
     });
     const next = async () => {
@@ -480,7 +758,11 @@ export class AccountService {
    */
   private asked(providerId: string): AccountStatus {
     const { error, triedAt, limits } = this.usage.note(providerId, null);
-    if (error && (REFUSED.test(error) || NOBODY.test(error))) return 'signed-out';
+    if (
+      this.usage.needsVerification(providerId, null) ||
+      (error && (REFUSED.test(error) || NOBODY.test(error)))
+    )
+      return 'signed-out';
     return limits || (triedAt && !error?.endsWith(NOT_INSTALLED)) ? 'ready' : 'new';
   }
 
@@ -507,7 +789,7 @@ export class AccountService {
       return [
         ...(d.byKey || (d.look && this.asked(d.id) !== 'ready') ? [] : [own]),
         ...this.rows(d.id)
-          .filter((r) => r.status === 'ready' && !this.isComputers(r) && !this.isApiKey(r))
+          .filter((r) => this.usable(r) && !this.isApiKey(r))
           .map((r) => of(d.id, r.id)),
       ];
     });
@@ -516,6 +798,8 @@ export class AccountService {
   /** The owner wants to know now. An answer proves the login works; a refusal that it does not. */
   async refreshUsage(providerId: string, accountId: number | null): Promise<CliAccount> {
     const driver = this.driver(providerId);
+    if (accountId !== null && this.row(accountId).provider_id !== providerId)
+      throw new AccountError(400, 'That account belongs to another CLI.');
     if (accountId !== null && this.usesApiKey(accountId)) return this.check(accountId);
     await this.usage.refresh(driver.id, accountId);
     return accountId === null
@@ -529,7 +813,11 @@ export class AccountService {
     const probe = PROBES[providerId];
     if (!probe) return { error: 'This tool does not tell its plan usage' };
     const driver = this.driver(providerId);
-    if (accountId !== null) this.env(accountId); // Refuses a login that must not run now.
+    if (accountId !== null) {
+      if (this.row(accountId).provider_id !== providerId)
+        throw new AccountError(400, 'That account belongs to another CLI.');
+      this.accountEnv(accountId, true); // A usage check can confirm that Google now accepts it.
+    }
     const home = accountId === null ? undefined : this.homeOf(accountId).home;
     const prepared = home ? probe.inHome?.(home) : undefined;
     const log = probe.why && debugLog();
@@ -596,6 +884,8 @@ export class AccountService {
     if (why && 'error' in answer) answer = probe.why!(why) ?? answer;
     if (accountId !== null && !this.stopped && 'error' in answer && REFUSED.test(answer.error))
       this.refused(accountId);
+    if (providerId === 'codex' && 'windows' in answer && !this.stopped)
+      void this.refreshCodexMeta(accountId, answer.accountPlan);
     return answer;
   }
 
@@ -632,27 +922,71 @@ export class AccountService {
     });
   }
 
-  async startSignIn(id: number, method: SignInMethod): Promise<SignInState> {
-    const row = this.row(id);
-    const driver = this.driver(row.provider_id);
-    if (row.secret) throw new AccountError(400, 'This account is a key. Give it a new one.');
+  /** Reserve the row and start its CLI in one request. No unused row on an unsupported method. */
+  async addAndSignIn(providerId: string, method: SignInMethod, label?: string) {
+    const driver = this.driver(providerId);
+    if (!driver.signIn[method])
+      throw new AccountError(400, `${driver.name} does not sign in that way.`);
+    const id = this.add(providerId, label).id!;
+    try {
+      return await this.startSignIn(id, method);
+    } catch (error) {
+      if (!this.stopped && this.has(id) && this.row(id).status === 'new')
+        await this.dropUnfinished(driver, id);
+      throw error;
+    }
+  }
+
+  private async dropUnfinished(driver: AccountDriver, id: number) {
+    if (existsSync(this.ownHome(driver.id, id))) await this.deleteHome(driver, id);
+    if (this.stopped) return;
+    this.db.prepare('DELETE FROM cli_accounts WHERE id = ?').run(id);
+    this.usage.forget(driver.id, id);
+    this.models.forget(driver.id, id);
+  }
+
+  async startSignIn(id: SignInTarget, method: SignInMethod): Promise<SignInState> {
+    const row = typeof id === 'number' ? this.row(id) : null;
+    const driver = this.driver(row?.provider_id ?? String(id).slice('computer-'.length));
+    if (row?.secret) throw new AccountError(400, 'This account is a key. Give it a new one.');
     const args = driver.signIn[method];
     if (!args) throw new AccountError(400, `${driver.name} does not sign in that way.`);
-    if (this.removing.has(id)) throw new AccountError(409, 'This account is being removed.');
+    if (!row) {
+      // Default login belongs to the terminal too. Never replace an existing sign-in.
+      const previous = await this.computer(driver, true);
+      if (previous.account.status !== 'signed-out' || previous.account.reason)
+        throw new AccountError(
+          409,
+          "Check this computer's login first. Only a signed-out login can be connected here.",
+        );
+    }
+    if (this.stopped) throw new AccountError(409, 'ProjectBot is shutting down.');
+    if (row && this.leaving(row.id)) throw new AccountError(409, 'This account is being removed.');
     if (this.flows.get(id)?.ended === false)
       throw new AccountError(409, 'A sign-in for this account is already running.');
-    let home: string;
-    try {
-      // A login used from ProjectManager's folder is never signed in to there: it gets a home here.
-      home = row.linked_home ? this.makeFolder(driver, id) : this.ownHome(driver.id, id);
-    } catch (error) {
-      console.error('[accounts] could not create a home folder:', (error as Error).message);
-      throw new AccountError(409, 'Could not create the account folder. Try again.');
+    if (row?.status !== 'new' && this.options.inUse?.(row?.id ?? null, driver.id))
+      throw new AccountError(
+        409,
+        'A session is running on this account. Stop it before signing in.',
+      );
+    let home: string | undefined;
+    if (row) {
+      try {
+        // A linked login is never signed in to in another program's folder.
+        home = row.linked_home ? this.makeFolder(driver, row.id) : this.ownHome(driver.id, row.id);
+        this.requireOwnFolder(driver.id, row.id);
+        if (driver.id === 'antigravity') driver.prepareHome?.(home);
+        if (!driver.logout && row.status !== 'ready') driver.forget?.(home);
+      } catch {
+        throw new AccountError(409, 'Could not open the account folder. Try again.');
+      }
     }
-    // A login that has ended may still pass for one there, and no page would open.
-    if (!driver.logout && row.status !== 'ready') driver.forget?.(home);
     let settle = () => {};
     const flow: Flow = {
+      driver,
+      attempt: randomUUID(),
+      submitted: false,
+      adding: row?.status === 'new',
       method,
       url: null,
       code: null,
@@ -663,8 +997,40 @@ export class AccountService {
       settle: () => settle(),
     };
     this.flows.set(id, flow);
-    this.update(id, { status: 'signing-in', reason: null });
+    this.models.forget(driver.id, row?.id ?? null);
+    if (row) this.update(row.id, { status: 'signing-in', reason: null });
     let output = '';
+    const complete = () => {
+      output = '';
+      flow.ended = true;
+      flow.url = null;
+      flow.code = null;
+      delete flow.running;
+      flow.settle();
+      // Keep only the result long enough for the dialog to collect it.
+      setTimeout(() => {
+        if (this.flows.get(id) === flow) this.flows.delete(id);
+      }, SIGN_IN_TIMEOUT_MS).unref();
+    };
+    const failed = async (message: string) => {
+      flow.error = message;
+      if (this.stopped || !row || !this.has(row.id)) return;
+      if (row.status === 'new' && !row.linked_home) {
+        try {
+          await this.dropUnfinished(driver, row.id);
+          return;
+        } catch {
+          flow.error = 'The account folder is still in use. Remove it and try again.';
+        }
+      }
+      this.update(row.id, {
+        status: row.linked_home ? row.status : 'signed-out',
+        reason: flow.error,
+        linked_home: row.linked_home,
+        source: row.source,
+      });
+      if (row.linked_home) await this.deleteHome(driver, row.id).catch(() => undefined);
+    };
     try {
       flow.running = await this.spawn(
         driver,
@@ -676,78 +1042,232 @@ export class AccountService {
           scan(flow, output, driver);
         },
       );
-    } catch (error) {
-      flow.ended = true;
-      flow.error = (error as Error).message;
-      this.update(id, { status: row.status, reason: flow.error });
-      if (row.linked_home) await this.deleteHome(driver, id).catch(() => undefined);
-      flow.settle();
+    } catch {
+      try {
+        if (row && row.status !== 'new' && !this.stopped) {
+          flow.error = `Could not start ${driver.name}. Check its installation and try again.`;
+          this.update(row.id, { status: row.status, reason: flow.error });
+          if (row.linked_home) await this.deleteHome(driver, row.id).catch(() => undefined);
+        } else
+          await failed(`Could not start ${driver.name}. Check its installation and try again.`);
+      } finally {
+        complete();
+      }
       return this.signInState(id);
     }
     if (flow.cancelled || this.stopped) flow.running.kill();
     void flow.running.done
-      .then((result) => this.finish(row, flow, result))
-      .catch((error: unknown) => {
-        console.error('[accounts] sign-in check failed:', (error as Error).message);
-        flow.error = 'Could not check the sign-in.';
+      .then(async (result) => {
+        if (this.stopped) return;
+        const lastOutput = output;
+        if (row) return this.finish(row, flow, result, lastOutput);
+        flow.error = signInFailure(flow, result, lastOutput);
+        if (flow.error) return;
+        // A concurrent status read may have begun before the login completed.
+        await this.reading.get(driver.id);
+        if (this.stopped) return;
+        this.computers.delete(driver.id);
+        const { account } = await this.computer(driver, true);
+        if (this.stopped) return;
+        if (account.status !== 'ready') {
+          flow.error = 'The CLI did not report a signed-in account. Check the login and try again.';
+          return;
+        }
+        this.usage.reset(driver.id, null);
+        this.models.forget(driver.id, null);
+        this.renewed?.(driver.id, null);
       })
-      .finally(() => {
-        output = '';
-        flow.ended = true;
-        flow.settle();
-      });
+      .catch(() => failed('Could not check the sign-in.'))
+      .finally(complete);
     return this.signInState(id);
   }
 
-  signInState(id: number): SignInState {
-    this.row(id);
+  private currentFlow(id: SignInTarget, attempt?: string) {
     const flow = this.flows.get(id);
-    if (!flow) throw new AccountError(404, 'No sign-in was started for this account.');
-    const { method, url, code, ended, error } = flow;
-    return { accountId: id, method, url, code, ended, error };
+    if (!flow)
+      throw new AccountError(404, 'This sign-in has ended. Check the account and try again.');
+    if (attempt !== undefined && attempt !== flow.attempt)
+      throw new AccountError(409, 'A newer sign-in has started. Reopen the account to continue.');
+    return flow;
   }
 
-  /** The pasted code is a credential: it goes to the CLI's stdin and nowhere else. */
-  submitCode(id: number, code: string): void {
-    const driver = this.driver(this.row(id).provider_id);
-    if (!driver.pasteCode) throw new AccountError(400, `${driver.name} does not take a code here.`);
-    const flow = this.flows.get(id);
-    if (!flow?.running || flow.ended || flow.cancelled)
+  signInState(id: SignInTarget, attempt?: string): SignInState {
+    const {
+      method,
+      url,
+      code,
+      ended,
+      error,
+      attempt: token,
+      adding,
+      submitted,
+    } = this.currentFlow(id, attempt);
+    return {
+      accountId: typeof id === 'number' ? id : null,
+      method,
+      url,
+      code,
+      ended,
+      error,
+      attempt: token,
+      adding,
+      submitted,
+    };
+  }
+
+  /** The pasted code is a credential. It goes to the CLI's stdin only. */
+  submitCode(id: SignInTarget, code: string, attempt?: string): void {
+    const flow = this.currentFlow(id, attempt);
+    if (!flow.driver.pasteCode)
+      throw new AccountError(400, `${flow.driver.name} does not take a code here.`);
+    if (!flow.running || flow.ended || flow.cancelled || flow.submitted)
       throw new AccountError(409, 'No sign-in is waiting for a code.');
-    flow.running.write(code.trim());
+    flow.submitted = true;
+    flow.running.write(code.trim().replace(/[\r\n]+/g, ''));
   }
 
-  async cancelSignIn(id: number): Promise<void> {
+  async cancelSignIn(id: SignInTarget, attempt?: string): Promise<void> {
     const flow = this.flows.get(id);
     if (!flow || flow.ended) return;
+    if (attempt !== undefined && flow.attempt !== attempt) return;
     flow.cancelled = true;
     flow.running?.kill();
     await flow.settled;
   }
-
   async check(id: number): Promise<CliAccount> {
     const row = this.row(id);
-    if (this.flows.get(id)?.ended === false || this.removing.has(id)) return this.account(row);
+    if (this.flows.get(id)?.ended === false || this.leaving(id)) return this.account(row);
     await this.verify(row);
+    if (
+      row.provider_id === 'antigravity' &&
+      !row.secret &&
+      !this.stopped &&
+      this.row(id).status === 'ready'
+    ) {
+      // A signed-out row can have a cached failure from before its login was checked.
+      if (row.status !== 'ready') this.usage.reset(row.provider_id, id, googleRefused(row.reason));
+      if (this.usage.needsVerification(row.provider_id, id))
+        return this.refreshUsage(row.provider_id, id);
+    }
     return this.account(this.row(id));
   }
 
   async checkComputer(providerId: string): Promise<CliAccount> {
-    return (await this.computer(this.driver(providerId), true)).account;
+    const { account } = await this.computer(this.driver(providerId), true);
+    if (needsCodexWorkspace(account)) await this.refreshCodexMeta(null);
+    return account;
+  }
+
+  /** Signs out the default CLI login (shared with a terminal CLI using the same home folder). */
+  async disconnectComputer(providerId: string): Promise<CliAccount> {
+    const driver = this.driver(providerId);
+    if (
+      this.options.inUse?.(null, providerId) ||
+      this.flows.get(`computer-${providerId}`)?.ended === false
+    )
+      throw new AccountError(409, "A session is running on this computer's login. Stop it first.");
+    if (driver.logout) {
+      const result = await this.command(driver, driver.logout);
+      if ('failed' in result) throw new AccountError(409, result.failed);
+      if (result.code !== 0)
+        throw new AccountError(409, `Could not disconnect ${driver.name} (exit ${result.code}).`);
+    } else if (driver.id === 'grok') {
+      driver.forget?.(grokHome());
+    } else if (driver.id === 'antigravity') {
+      rmSync(path.join(os.homedir(), '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), {
+        force: true,
+      });
+    } else {
+      throw new AccountError(400, `${driver.name} cannot be disconnected here.`);
+    }
+    this.usage.reset(driver.id, null);
+    this.models.forget(driver.id, null);
+    this.computers.delete(driver.id);
+    return (await this.computer(driver, true)).account;
+  }
+
+  leaving(id: number): boolean {
+    return this.pendingRemoval.has(id) || this.removing.has(id);
+  }
+
+  /** The owner can opt into waiting. A plain delete still refuses a login that is in use. */
+  async removeWhenIdle(id: number): Promise<boolean> {
+    if (this.pendingRemoval.has(id)) return true;
+    if (this.removing.has(id)) throw new AccountError(409, 'This account is being removed.');
+    const provider = this.row(id).provider_id;
+    if (!this.options.inUse?.(id, provider)) {
+      await this.remove(id);
+      return false;
+    }
+    this.removalErrors.delete(id);
+    this.pendingRemoval.set(id, { provider });
+    this.scheduleRemovals();
+    return true;
+  }
+
+  cancelRemoval(id: number): void {
+    const entry = this.pendingRemoval.get(id);
+    if (!entry) throw new AccountError(409, 'This removal is no longer waiting.');
+    this.pendingRemoval.delete(id);
+    this.poolChanged?.(entry.provider, id);
+  }
+
+  cancelPendingRemovals(): void {
+    clearTimeout(this.removalTimer);
+    this.removalTimer = undefined;
+    this.pendingRemoval.clear();
+  }
+
+  private scheduleRemovals() {
+    if (this.stopped || !this.pendingRemoval.size || this.removalTimer) return;
+    this.removalTimer = setTimeout(() => {
+      void this.finishRemovals().finally(() => {
+        this.removalTimer = undefined;
+        this.scheduleRemovals();
+      });
+    }, 1000);
+    this.removalTimer.unref();
+  }
+
+  private async finishRemovals(): Promise<void> {
+    for (const [id, entry] of [...this.pendingRemoval]) {
+      if (this.stopped || this.pendingRemoval.get(id) !== entry) continue;
+      try {
+        await this.options.releaseIdle?.(id);
+        // A cancellation, a restart or another request can arrive while an idle CLI closes.
+        if (this.stopped || this.pendingRemoval.get(id) !== entry) continue;
+        if (this.options.inUse?.(id, entry.provider)) continue;
+        this.pendingRemoval.delete(id);
+        await this.remove(id);
+      } catch (error) {
+        if (this.stopped || (this.pendingRemoval.has(id) && this.pendingRemoval.get(id) !== entry))
+          continue;
+        this.pendingRemoval.delete(id);
+        if (!(error instanceof AccountError)) console.error('[accounts] Pending removal failed.');
+        this.removalErrors.set(
+          id,
+          error instanceof AccountError
+            ? error.message
+            : 'Could not remove this account. Try again.',
+        );
+      }
+    }
   }
 
   async remove(id: number): Promise<void> {
     const row = this.row(id);
     const driver = this.driver(row.provider_id);
     const refuseInUse = () => {
-      if (this.options.inUse?.(id))
+      if (this.options.inUse?.(id, driver.id))
         throw new AccountError(409, 'A session is running on this account. Stop it first.');
     };
     refuseInUse();
-    if (this.removing.has(id)) throw new AccountError(409, 'This account is being removed.');
+    if (this.leaving(id)) throw new AccountError(409, 'This account is being removed.');
     this.removing.add(id);
+    this.removalErrors.delete(id);
     try {
       await this.cancelSignIn(id);
+      if (!this.has(id)) return;
       const home = this.ownHome(driver.id, id);
       // A linked login is only let go of: its folder is another program's.
       if (!row.linked_home && existsSync(home)) {
@@ -761,10 +1281,23 @@ export class AccountService {
         await this.deleteHome(driver, id);
       }
       if (row.source && isKept(driver.id)) dropCopy(this.dataDir, driver.id, row.source);
-      this.db.prepare('DELETE FROM cli_accounts WHERE id = ?').run(id);
-      if (driver.byKey) forgetModels(this.db, driver.id);
+      this.db.exec('SAVEPOINT remove_login');
+      try {
+        this.options.releasePins?.(id, driver.id);
+        this.saveMembership(driver.id, id, true);
+        if (getSetting<number>(this.db, firstLogin(driver.id)) === id)
+          deleteSetting(this.db, firstLogin(driver.id));
+        this.db.prepare('DELETE FROM cli_accounts WHERE id = ?').run(id);
+        this.db.exec('RELEASE remove_login');
+      } catch (error) {
+        this.db.exec('ROLLBACK TO remove_login; RELEASE remove_login');
+        throw error;
+      }
+      this.models.forget(driver.id, id);
       this.flows.delete(id);
+      this.nextWorkspaceCheck.delete(id);
       this.usage.forget(driver.id, id);
+      this.poolChanged?.(driver.id);
     } finally {
       this.removing.delete(id);
     }
@@ -786,38 +1319,87 @@ export class AccountService {
   }
 
   /** From now on this one is filled first. */
-  use(providerId: string, id: number | null): void {
+  use(providerId: string, id: number | null | 'auto'): void {
     const driver = this.driver(providerId);
     if (!this.pool(driver.id) || this.poolMode(driver.id) !== 'order')
       throw new AccountError(409, 'Turn on Pool accounts with Fill first to choose one.');
-    if (!this.signedIn(driver.id).includes(id))
-      throw new AccountError(409, 'This account is not signed in.');
-    if (this.roomLeft(driver.id, id) <= NEAR_LEFT)
+    if (id === 'auto') return deleteSetting(this.db, firstLogin(driver.id));
+    const member = this.members(driver.id).find((m) => m.id === id);
+    if (!member) throw new AccountError(409, 'This account is not in the pool.');
+    if (member.room !== null && member.room <= 0)
       throw new AccountError(409, 'This account is nearly at its limit.');
-    setSetting(this.db, `accounts-filling-${driver.id}`, id ?? COMPUTER);
+    setSetting(this.db, firstLogin(driver.id), id ?? COMPUTER);
   }
 
   setPool(providerId: string, on: boolean): void {
     const driver = this.driver(providerId);
     if (on && driver.noPool) throw new AccountError(409, driver.noPool);
+    if (!on || !this.pool(driver.id)) {
+      deleteSetting(this.db, `accounts-pool-mode-${driver.id}`);
+      deleteSetting(this.db, leftOutKey(driver.id));
+      deleteSetting(this.db, firstLogin(driver.id));
+      deleteSetting(this.db, `accounts-filling-${driver.id}`);
+    }
     setSetting(this.db, `accounts-pool-${driver.id}`, on);
+    this.poolChanged?.(driver.id);
   }
 
   setPoolMode(providerId: string, mode: PoolMode): void {
     const driver = this.driver(providerId);
     if (mode === 'spread' && driver.noPool) throw new AccountError(400, driver.noPool);
+    if (!this.pool(driver.id)) throw new AccountError(409, 'Turn on Pool accounts first.');
+    if (mode === 'spread') deleteSetting(this.db, firstLogin(driver.id));
     setSetting(this.db, `accounts-pool-mode-${driver.id}`, mode);
+  }
+
+  /** Change only this login. Two Settings tabs must not overwrite one another's choices. */
+  setPoolMember(providerId: string, id: number | null, included: boolean): void {
+    const driver = this.driver(providerId);
+    if (!this.pool(driver.id)) throw new AccountError(409, 'Turn on Pool accounts first.');
+    if (id !== null) {
+      if (this.leaving(id)) throw new AccountError(409, 'This account is being removed.');
+      const row = this.row(id);
+      if (row.provider_id !== providerId || this.isApiKey(row))
+        throw new AccountError(400, 'This account cannot join this pool.');
+    }
+    this.saveMembership(driver.id, id, included);
+    if (!included && getSetting<number>(this.db, firstLogin(driver.id)) === (id ?? COMPUTER))
+      deleteSetting(this.db, firstLogin(driver.id));
+    if (included) this.poolChanged?.(driver.id);
+  }
+
+  private leftOut(providerId: string) {
+    return new Set(getSetting<(number | null)[]>(this.db, leftOutKey(providerId)) ?? []);
+  }
+
+  private saveMembership(providerId: string, id: number | null, included: boolean): void {
+    const leftOut = this.leftOut(providerId);
+    if (included && !leftOut.has(id)) return;
+    if (!included && leftOut.has(id)) return;
+    if (included) leftOut.delete(id);
+    else leftOut.add(id);
+    if (leftOut.size) setSetting(this.db, leftOutKey(providerId), [...leftOut]);
+    else deleteSetting(this.db, leftOutKey(providerId));
   }
 
   /** What a session needs in its environment to run on an account. */
   env(accountId: number | null): Record<string, string> {
     if (accountId === null) return {};
+    return this.accountEnv(accountId, false);
+  }
+
+  private accountEnv(accountId: number, checking: boolean): Record<string, string> {
     this.followAll(this.row(accountId).provider_id);
     const row = this.row(accountId);
     const driver = this.driver(row.provider_id);
-    if (row.status !== 'ready' || this.removing.has(accountId))
+    if (this.leaving(accountId)) throw new AccountError(409, 'This account is being removed.');
+    if (!checking && this.usage.needsVerification(row.provider_id, accountId))
+      throw new AccountError(409, 'Verify this account with Google first.');
+    if (row.status !== 'ready')
       throw new AccountError(409, `The account "${row.label}" is not signed in.`);
     if (this.isComputers(row)) throw new AccountError(409, `"${row.label}" ${COMPUTERS_NOW}`);
+    if (this.missingLinked(row))
+      throw new AccountError(409, `The account "${row.label}" is missing its linked folder.`);
     return driver.env(this.home(driver.id, row.id));
   }
 
@@ -846,101 +1428,136 @@ export class AccountService {
     return !!row.linked_home && isComputersOwn(row.provider_id, row.linked_home);
   }
 
+  private missingLinked(row: Row): boolean {
+    return !!row.linked_home && !existsSync(row.linked_home);
+  }
+
   private usable(row: Row): boolean {
-    return row.status === 'ready' && !this.removing.has(row.id) && !this.isComputers(row);
-  }
-
-  private roomLeft(providerId: string, accountId: number | null): number {
-    const limits = this.usage.get(providerId, accountId);
-    if (!limits?.windows.length) return 100;
-    const at = Date.now();
-    const active = limits.windows.filter((w) =>
-      w.resetsAt
-        ? Date.parse(w.resetsAt) + RESET_GRACE_MS > at
-        : Date.parse(limits.asOf) + 10 * 60_000 > at,
+    return (
+      row.status === 'ready' &&
+      !this.usage.needsVerification(row.provider_id, row.id) &&
+      !this.leaving(row.id) &&
+      !this.isComputers(row) &&
+      !this.missingLinked(row)
     );
-    if (!active.length) return 100;
-    return Math.min(...active.map((w) => Math.max(0, 100 - w.usedPercent)));
   }
 
-  /** When its longest limit starts anew. Unknown is last. */
-  private resets(providerId: string, accountId: number | null): number {
-    const at = Date.now();
-    const [longest] = (this.usage.get(providerId, accountId)?.windows ?? [])
-      .filter((w) => w.resetsAt && Date.parse(w.resetsAt) > at)
-      .sort((a, b) => b.windowMinutes - a.windowMinutes);
-    return longest ? Date.parse(longest.resetsAt!) : Number.MAX_SAFE_INTEGER;
-  }
-
-  private signedIn(providerId: string): (number | null)[] {
+  private members(providerId: string) {
     this.followAll(providerId);
+    const leftOut = this.leftOut(providerId);
+    const now = Date.now();
+    const member = (id: number | null, plan?: string | null) =>
+      poolMember(id, providerId, plan, this.usage.get(providerId, id), now);
     const added = this.rows(providerId)
-      .filter((row) => this.usable(row) && !this.isApiKey(row))
-      .map((row) => row.id);
-    const computer = this.computers.get(providerId)?.account.status;
-    return computer === 'signed-out' && added.length > 0 ? added : [null, ...added];
+      .filter((row) => !leftOut.has(row.id) && this.usable(row) && !this.isApiKey(row))
+      .map((row) => member(row.id, row.plan));
+    const computer = this.computers.get(providerId)?.account;
+    if (
+      !leftOut.has(null) &&
+      computer?.status !== 'signed-out' &&
+      (!this.driver(providerId).look || this.asked(providerId) !== 'signed-out') &&
+      !computer?.apiKey &&
+      this.flows.get(`computer-${providerId}`)?.ended !== false
+    )
+      added.unshift(member(null, computer?.plan));
+    return added;
   }
 
-  /**
-   * The logins of a pool, the one for new work first. Spread: by the room each has left. Fill first: one is used
-   * until it is nearly at its limit, then the one whose limit starts anew first, as what is left of that is lost
-   * soonest. It is kept, or new work would go from one to the other whenever a limit starts anew.
-   */
-  inTurn(providerId: string): (number | null)[] {
-    if (!DRIVERS.some((d) => d.id === providerId) || !this.pool(providerId)) return [null];
-    const all = this.signedIn(providerId);
-    if (all.length < 2) return all;
-    const room = new Map(all.map((id) => [id, this.roomLeft(providerId, id)]));
-    const byRoom = (a: number | null, b: number | null) => room.get(b)! - room.get(a)!;
-    if (this.poolMode(providerId) === 'spread') return all.sort(byRoom);
-
-    const near = all.filter((id) => room.get(id)! <= NEAR_LEFT).sort(byRoom);
-    const ready = all.filter((id) => !near.includes(id));
-    const setting = `accounts-filling-${providerId}`;
-    const kept = getSetting<number>(this.db, setting);
-    const filling = kept === COMPUTER ? null : kept;
-    const first = kept === null ? ready[0] : ready.find((id) => id === filling);
-    const next = ready
-      .filter((id) => id !== first)
-      .sort((a, b) => this.resets(providerId, a) - this.resets(providerId, b));
-    const order = [...(first === undefined ? [] : [first]), ...next];
-    // With all of them nearly at their limits none is chosen for later.
-    if (order.length && (kept === null || order[0] !== filling))
-      setSetting(this.db, setting, order[0] ?? COMPUTER);
-    return [...order, ...near];
+  /** The catalog and unpinned Go turns must use the same login outside a pool. */
+  private savedGoLogin(provider: string) {
+    return this.rows(provider).find((row) => this.usable(row))?.id;
   }
 
-  /**
-   * The account a new session should use. null is the computer's own login, and is also the
-   * answer when every account is avoided, so the caller still checks its own hold on null.
-   */
+  /** Rank new work and continuing turns together. The owner's Use first choice is the only override. */
+  inTurn(
+    providerId: string,
+    turn: PoolTurn & { avoid?: (id: number | null) => boolean } = {},
+  ): (number | null)[] {
+    const driver = DRIVERS.find((d) => d.id === providerId);
+    if (!driver) return [null];
+    if (!this.pool(providerId)) {
+      // Use the same saved Go login as modelsFor. An explicit computer pin
+      // bypasses this path, as do OpenCode models from other providers.
+      if (driver.byKey && (!turn.model || planCounts(providerId, turn.model))) {
+        const saved = this.savedGoLogin(providerId);
+        if (saved !== undefined) return turn.avoid?.(saved) ? [] : [saved];
+      }
+      return [null];
+    }
+    const members = this.members(providerId);
+    const matching = turn.model
+      ? this.models.matching(
+          providerId,
+          [
+            null,
+            ...this.rows(providerId)
+              .filter((row) => !this.isApiKey(row))
+              .map((row) => row.id),
+          ],
+          turn.model,
+          turn.reasoningEffort,
+        )
+      : null;
+    const mode = this.poolMode(providerId);
+    const assigned = new Map<number | null, number>();
+    let preferred: number | null | undefined;
+    if (mode === 'spread') {
+      for (const { providerId: provider, id, botId } of this.options.uses?.() ?? []) {
+        if (provider !== providerId || (turn.movingBot !== undefined && turn.movingBot === botId))
+          continue;
+        assigned.set(id, (assigned.get(id) ?? 0) + 1);
+      }
+    } else {
+      const saved = getSetting<number>(this.db, firstLogin(providerId));
+      if (saved !== null) {
+        const chosen = members.find((m) => m.id === (saved === COMPUTER ? null : saved));
+        if (chosen && (chosen.room === null || chosen.room > 0)) preferred = chosen.id;
+        // Waiting for a removal temporarily hides a member. The owner can still cancel.
+        else if (!this.leaving(saved)) deleteSetting(this.db, firstLogin(providerId));
+      }
+    }
+    return poolOrder(
+      members.filter((m) => (!matching || matching.has(m.id)) && !turn.avoid?.(m.id)),
+      mode,
+      turn,
+      assigned,
+      preferred,
+    );
+  }
+
+  /** Null is the computer login. An empty pool has no login, even when the computer is signed in. */
   pick(
     providerId: string,
-    choice: {
+    choice: PoolTurn & {
       pinned?: number | 'computer' | null;
       avoid?: (id: number | null) => boolean;
     } = {},
-  ): number | null {
+  ): number | null | undefined {
     const driver = this.driver(providerId);
-    const { pinned, avoid = () => false } = choice;
+    const { pinned } = choice;
     if (pinned === 'computer') return null;
-    if (pinned !== undefined && pinned !== null) return pinned;
-    if (!this.pool(driver.id)) return null;
-    const next = this.inTurn(driver.id).find((id) => !avoid(id));
-    return next ?? null;
+    if (pinned !== undefined && pinned !== null) return this.leaving(pinned) ? undefined : pinned;
+    return this.inTurn(driver.id, choice)[0];
   }
 
   stop(): void {
     this.stopped = true;
+    this.cancelPendingRemovals();
+    this.models.stop();
     this.usage.stop();
     for (const child of this.children) child.kill();
   }
 
-  /** Called when an added login has a new sign-in or key. */
-  renewed?: (providerId: string, id: number) => void;
+  /** Called after verification. Null means only the default login was renewed. */
+  renewed?: (providerId: string, id: number | null) => void;
+  /** Reconsider waiting turns without wiping any provider refusals. */
+  poolChanged?: (providerId: string, restored?: number) => void;
+  /** Reconsider waiting turns when a login reports fresh quota. */
+  usageChanged?: (providerId: string, id: number | null) => void;
   /** When each was, since this start of the app. */
   private readonly renewals = new Map<number, number>();
   private wasRenewed(providerId: string, id: number): void {
+    this.models.forget(providerId, id);
     this.renewals.set(id, Date.now());
     this.renewed?.(providerId, id);
   }
@@ -954,20 +1571,18 @@ export class AccountService {
     old: Row,
     flow: Flow,
     result: { code: number | null; timedOut: boolean },
+    output = '',
   ): Promise<void> {
     // The database may already be closed.
     if (this.stopped) return;
     const { id, status: before, linked_home } = old;
+    const wasNew = before === 'new';
+    const allowDefault = !wasNew && this.isComputers(old);
     const driver = this.driver(old.provider_id);
-    const failure = flow.cancelled
-      ? 'The sign-in was cancelled.'
-      : result.timedOut
-        ? 'The sign-in took too long. Start it again.'
-        : result.code !== 0
-          ? `The sign-in failed (exit code ${result.code ?? 'unknown'}).`
-          : null;
+    const failure = signInFailure(flow, result, output);
     if (failure) {
       flow.error = failure;
+      if (wasNew && !linked_home) return this.dropUnfinished(driver, id);
       this.update(id, { status: before, reason: failure });
       if (linked_home) return this.deleteHome(driver, id).catch(() => undefined);
       // Signing in again may have ended the old login, so ask rather than assume.
@@ -976,10 +1591,23 @@ export class AccountService {
     }
     // From here it is a login of its own, whatever folder or copy it came from.
     this.update(id, { linked_home: null, source: null });
-    await this.verify({ ...this.row(id), status: before === 'new' ? 'new' : 'signed-out' });
+    await this.verify({ ...this.row(id), status: wasNew ? 'new' : 'signed-out' }, { allowDefault });
+    if (this.stopped) return;
+    if (flow.cancelled && wasNew && !linked_home) {
+      flow.error = 'The sign-in was cancelled.';
+      return this.dropUnfinished(driver, id);
+    }
     const row = this.row(id);
-    if (row.status === 'ready') return this.wasRenewed(driver.id, id);
+    if (row.status === 'ready') {
+      const verifyAgain =
+        driver.id === 'antigravity' &&
+        old.identity_hash === row.identity_hash &&
+        (googleRefused(old.reason) || this.usage.needsVerification(driver.id, id));
+      this.usage.reset(driver.id, id, verifyAgain);
+      return this.wasRenewed(driver.id, id);
+    }
     flow.error = row.reason ?? 'The CLI did not report a signed-in account.';
+    if (wasNew && !linked_home) return this.dropUnfinished(driver, id);
     if (!linked_home || this.stopped) return;
     // It did not take: back to the login in ProjectManager's folder.
     this.update(id, {
@@ -993,7 +1621,7 @@ export class AccountService {
   }
 
   /** Asks the CLI who is signed in to an added home and records the answer. */
-  private async verify(row: Row): Promise<void> {
+  private async verify(row: Row, options: { allowDefault?: boolean } = {}): Promise<void> {
     const driver = this.driver(row.provider_id);
     if (row.secret) return this.noteKey(row.id, await this.askKey(driver, await this.openKey(row)));
     const home = this.home(driver.id, row.id);
@@ -1019,9 +1647,14 @@ export class AccountService {
       return;
     }
     // A CLI that never ran in a linked folder may not know the name the other program saved.
-    if (row.linked_home)
-      reading.email ??= aboutLogin(driver.id, row.linked_home)?.email ?? undefined;
+    if (row.linked_home) {
+      const linked = aboutLogin(driver.id, row.linked_home);
+      reading.email ??= linked?.email ?? undefined;
+      if (driver.id === 'codex') reading.plan ??= planWords(linked?.plan) ?? undefined;
+    }
     const identity = identityOf(reading);
+    if (row.identity_hash !== identity || row.plan !== (reading.plan ?? null))
+      this.models.forget(driver.id, row.id);
     if (!identity) {
       this.update(row.id, {
         status: 'signed-out',
@@ -1030,29 +1663,47 @@ export class AccountService {
       });
       return;
     }
-    // An account that already held this login may renew it, even if the computer now uses it too.
+    const team =
+      driver.id === 'codex'
+        ? await this.resolveCodexTeam(
+            home,
+            reading.plan,
+            reading.team,
+            identity === row.identity_hash ? row.team : null,
+            reading.org,
+          )
+        : (reading.team ?? null);
+    if (this.stopped) return;
+    // An account that already held this login (or converted from a shared default login) may renew it.
     const computer =
-      identity === row.identity_hash || this.isComputers(row)
+      identity === row.identity_hash || this.isComputers(row) || options.allowDefault
         ? null
         : (await this.computer(driver, true)).identity;
     if (this.stopped) return;
     // No await from here to the update, so two sign-ins finishing together cannot both pass.
-    const holder =
-      computer === identity
-        ? COMPUTER_LABEL
-        : this.rows(driver.id).find(
-            (other) =>
-              other.id !== row.id && other.status === 'ready' && other.identity_hash === identity,
-          )?.label;
-    if (holder) {
+    const others = this.rows(driver.id).filter(
+      (other) => other.id !== row.id && other.identity_hash === identity,
+    );
+    const connected = others.find((other) => other.status === 'ready')?.label;
+    // A new login must not take over an expired one. Pinned bots keep the original id.
+    // If two old rows already shared a login, either can renew it until one is ready.
+    const previous = identity !== row.identity_hash ? others[0] : undefined;
+    if (computer === identity || connected || previous) {
+      const name =
+        previous &&
+        (previous.label.includes('@') ? `account #${previous.id}` : `"${previous.label}"`);
       this.update(row.id, {
         status: 'signed-out',
-        identity_hash: null,
-        email_hint: reading.email ?? null,
-        reason: `This login is already connected as "${holder}". Sign in with a different one.`,
+        reason:
+          computer === identity
+            ? 'This login is already connected on this computer. Sign in with a different one.'
+            : connected
+              ? `This login is already connected as "${connected}". Sign in with a different one.`
+              : `This login belongs to ${name}. Sign in again on that account to keep its bots and chats.`,
         checked_at: now(),
       });
       if (row.linked_home) return;
+      this.requireOwnFolder(driver.id, row.id);
       if (driver.logout) await this.command(driver, driver.logout, home);
       else driver.forget?.(home);
       return;
@@ -1062,7 +1713,7 @@ export class AccountService {
       identity_hash: identity,
       email_hint: reading.email ?? null,
       plan: reading.plan ?? null,
-      team: reading.team ?? null,
+      team,
       reason: null,
       checked_at: now(),
     });
@@ -1078,6 +1729,18 @@ export class AccountService {
           const last = this.computers.get(driver.id);
           const failed = 'failed' in reading ? reading.failed : null;
           const ok = 'failed' in reading ? null : reading;
+          const sameWorkspace =
+            driver.id === 'codex' &&
+            ok?.signedIn &&
+            last?.identity &&
+            identityOf(ok) === last.identity &&
+            (!ok.plan || isSharedPlan(ok.plan));
+          const team =
+            sameWorkspace && last?.account.team && !isFallbackTeam(last.account.team)
+              ? last.account.team
+              : ok
+                ? (ok.team ?? null)
+                : (last?.account.team ?? null);
           // A read that failed says nothing about the login, so the last answer stands. With
           // none yet, "new" means not known.
           const computer: Computer = {
@@ -1086,10 +1749,12 @@ export class AccountService {
             account: {
               id: null,
               providerId: driver.id,
-              label: COMPUTER_LABEL,
+              label: ok
+                ? (ok.signedIn && ok.email) || COMPUTER_LABEL
+                : (last?.account.label ?? COMPUTER_LABEL),
               email: ok ? (ok.email ?? null) : (last?.account.email ?? null),
               plan: ok ? (ok.signedIn && ok.plan) || null : (last?.account.plan ?? null),
-              team: ok ? (ok.team ?? null) : (last?.account.team ?? null),
+              team,
               status: ok ? (ok.signedIn ? 'ready' : 'signed-out') : (last?.account.status ?? 'new'),
               reason: failed ?? (ok && !ok.signedIn ? (driver.without ?? null) : null),
               checkedAt: now(),
@@ -1099,6 +1764,14 @@ export class AccountService {
               usageError: null,
             },
           };
+          if (
+            !this.stopped &&
+            last &&
+            (last.identity !== computer.identity || last.account.plan !== computer.account.plan)
+          )
+            this.models.forget(driver.id, null);
+          if (driver.id === 'codex' && last?.identity !== computer.identity)
+            this.nextWorkspaceCheck.delete(null);
           this.computers.set(driver.id, computer);
           return computer;
         })
@@ -1112,6 +1785,28 @@ export class AccountService {
     if (!driver.status) {
       const look = home ? undefined : this.options.look?.[driver.id];
       return look ? look() : driver.look!(home);
+    }
+    if (driver.id === 'muse') {
+      // Usage has no identity and can be offline. The usage book checks the plan separately.
+      const account = await readMuse('account/read', ([, ...args], timeout, read) =>
+        this.spawn(driver, args, home, timeout, read),
+      ).catch(() => null);
+      if (
+        account?.state === 'loggedOut' ||
+        account?.state === 'envKey' ||
+        account?.state === 'apiKey'
+      )
+        return { signedIn: false };
+      if (account?.state === 'accountLogin') {
+        const label = typeof account.label === 'string' ? account.label.trim() : '';
+        if (label || !home) return { signedIn: true, museLabel: label };
+      }
+      // Older hosts can still show the computer's login. A saved login needs an identity.
+      if (home)
+        return {
+          failed:
+            'Muse could not identify the signed-in account. Check your Muse version and sign in again.',
+        };
     }
     const result = await this.command(driver, driver.status, home);
     if ('failed' in result) return result;
@@ -1151,7 +1846,7 @@ export class AccountService {
     Object.assign(env, home ? driver.env(home) : {}, more);
     const command = [
       ...(this.options.commands?.[driver.id] ?? [driver.command]),
-      ...(home ? driver.args(home, args) : args),
+      ...(home && !(driver.id === 'codex' && more.CODEX_API_KEY) ? driver.args(home, args) : args),
     ];
     const running = await run(command, env, timeoutMs, onOutput);
     this.children.add(running);
@@ -1192,7 +1887,7 @@ export class AccountService {
   }
 
   private poolMode(providerId: string): PoolMode {
-    if (this.driver(providerId).noPool) return 'order';
+    if (!this.pool(providerId)) return 'order';
     return getSetting<string>(this.db, `accounts-pool-mode-${providerId}`) === 'spread'
       ? 'spread'
       : 'order';
@@ -1223,14 +1918,40 @@ export class AccountService {
   }
 
   private withUsage(account: CliAccount): CliAccount {
+    const { providerId, id } = account;
+    // A signed-out added account cannot answer. Asking would cache a failure across Check it now.
+    const usage =
+      id === null || account.status === 'ready'
+        ? this.usage.get(providerId, id)
+        : this.usage.note(providerId, id).limits;
+    const verificationRequired =
+      providerId === 'antigravity' &&
+      ((account.status === 'signed-out' && googleRefused(account.reason)) ||
+        ((account.status === 'ready' || id === null) &&
+          this.usage.needsVerification(providerId, id)));
+    const plan = usage?.accountPlan ?? account.plan;
     return {
       ...account,
-      usage: this.usage.get(account.providerId, account.id),
-      usageError: this.usage.note(account.providerId, account.id).error,
+      plan,
+      team: account.providerId === 'codex' && plan && !isSharedPlan(plan) ? null : account.team,
+      usage: verificationRequired ? null : usage,
+      usageError: this.usage.note(providerId, id).error,
+      ...(this.usage.pending(providerId, id) && { usagePending: true }),
+      ...(verificationRequired && {
+        status: 'signed-out',
+        verificationRequired: true,
+        reason: 'Verify this account with Google, then check it again.',
+      }),
     };
   }
 
   private account(row: Row): CliAccount {
+    const removal = this.pendingRemoval.has(row.id)
+      ? 'waiting'
+      : this.removing.has(row.id)
+        ? 'removing'
+        : undefined;
+    const missing = this.missingLinked(row) && !this.isApiKey(row);
     const account: CliAccount = {
       id: row.id,
       providerId: row.provider_id,
@@ -1238,15 +1959,24 @@ export class AccountService {
       email: row.email_hint,
       plan: row.plan,
       team: row.team,
-      status: row.status,
-      reason: this.isComputers(row) ? `It ${COMPUTERS_NOW}` : row.reason,
+      status: missing ? 'signed-out' : row.status,
+      ...(removal && { removal }),
+      reason:
+        this.removalErrors.get(row.id) ??
+        (this.isComputers(row)
+          ? `It ${COMPUTERS_NOW}`
+          : missing
+            ? 'Its linked folder is no longer on this computer. Remove it or sign in here.'
+            : row.reason),
       checkedAt: row.checked_at,
       linked: !!row.linked_home,
       copied: !!row.source && row.provider_id === 'grok',
       usage: null,
       usageError: null,
     };
-    // It has no plan to use up, so there is nothing to ask for.
-    return this.isApiKey(row) ? { ...account, apiKey: true } : this.withUsage(account);
+    // It has no plan to use up, or its linked folder is gone so old readings are stale.
+    if (this.isApiKey(row)) return { ...account, apiKey: true };
+    if (missing || removal) return account;
+    return this.withUsage(account);
   }
 }

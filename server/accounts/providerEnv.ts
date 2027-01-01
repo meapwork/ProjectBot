@@ -90,11 +90,21 @@ export class ProviderEnvStore {
   /** Called with the tool whose variables changed. */
   changed?: (providerId: string) => void;
 
+  /** Extra per-provider env merged after stored variables (for OpenCode custom providers). */
+  extraEnv?: (providerId: string, env: Record<string, string>) => Promise<Record<string, string>>;
+
+  /** Extra hash part folded into `mark()` so running sessions restart on change. */
+  extraMark?: (providerId: string) => string;
+
   /** Another one after every change, and empty without variables. */
   mark(providerId: string): string {
     const bucket = isEnvProvider(providerId) ? this.load()[providerId] : undefined;
-    if (!bucket || !Object.keys(bucket).length) return '';
-    return `env:${createHash('sha256').update(JSON.stringify(bucket)).digest('hex').slice(0, 12)}`;
+    const extra = this.extraMark?.(providerId) ?? '';
+    if ((!bucket || !Object.keys(bucket).length) && !extra) return '';
+    return `env:${createHash('sha256')
+      .update(JSON.stringify(bucket ?? {}) + extra)
+      .digest('hex')
+      .slice(0, 12)}`;
   }
 
   private load(): StoredMap {
@@ -189,26 +199,28 @@ export class ProviderEnvStore {
   }
 
   async envFor(providerId: string): Promise<Record<string, string>> {
-    if (!isEnvProvider(providerId)) return {};
-    const bucket = this.load()[providerId];
-    if (!bucket) return {};
     const out: Record<string, string> = {};
-    for (const [name, item] of Object.entries(bucket)) {
-      if (isReservedProviderEnv(name) || !NAME_RE.test(name)) continue;
-      if (item.secret) {
-        if (!item.sealed) continue;
-        try {
-          out[name] = await this.key.open(
-            Buffer.from(item.sealed, 'base64'),
-            about(providerId, name),
-          );
-        } catch {
-          console.error(`[provider-env] could not decrypt ${name} for ${providerId}`);
+    if (isEnvProvider(providerId)) {
+      const bucket = this.load()[providerId];
+      if (bucket) {
+        for (const [name, item] of Object.entries(bucket)) {
+          if (isReservedProviderEnv(name) || !NAME_RE.test(name)) continue;
+          if (item.secret) {
+            if (!item.sealed) continue;
+            try {
+              out[name] = await this.key.open(
+                Buffer.from(item.sealed, 'base64'),
+                about(providerId, name),
+              );
+            } catch {
+              console.error(`[provider-env] could not decrypt ${name} for ${providerId}`);
+            }
+          } else if (item.value !== undefined) {
+            out[name] = item.value;
+          }
         }
-      } else if (item.value !== undefined) {
-        out[name] = item.value;
       }
     }
-    return out;
+    return this.extraEnv ? this.extraEnv(providerId, out) : out;
   }
 }

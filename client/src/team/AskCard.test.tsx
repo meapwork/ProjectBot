@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { BotAsk } from '../../../shared/team';
+import type { BotAsk, CommandScope } from '../../../shared/team';
+import * as remote from '../remote';
 import { AskCard } from './AskCard';
 import { teamApi } from './teamApi';
 
@@ -34,6 +35,71 @@ const show = (threadId = 1, question = 'Why?') =>
 afterEach(() => {
   cleanup();
   sessionStorage.clear();
+  vi.restoreAllMocks();
+});
+
+const command = (token: string, options: CommandScope[] = ['bot', 'project', 'global']) => (
+  <AskCard
+    threadId={7}
+    name="Atlas"
+    ask={{
+      id: 'card',
+      kind: 'approval',
+      title: 'Run a command',
+      detail: 'npm test',
+      questions: [],
+      commandChoice: token,
+      commandScopes: { project: 'Shop', options },
+    }}
+    act={async (send) => {
+      await send();
+    }}
+  />
+);
+
+it('saves the selected command scope only after a separate confirmation', async () => {
+  const save = vi.spyOn(teamApi, 'commandApproval').mockResolvedValue({} as never);
+  render(command('pending'));
+  expect(screen.getByText('This command only')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Approval scope' }));
+  fireEvent.click(screen.getByRole('option', { name: /This project/ }));
+  expect(screen.getByText(/future commands in Shop/)).toBeTruthy();
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Allow and save' }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith(7, 'pending', true, 'project'));
+});
+
+it('drops a broader choice when overrides change and starts each card with one command', () => {
+  const view = render(command('first'));
+  fireEvent.click(screen.getByRole('button', { name: 'Approval scope' }));
+  fireEvent.click(screen.getByRole('option', { name: 'All projects' }));
+  view.rerender(command('first', ['bot']));
+  expect(screen.queryByText('Allow and save')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Approval scope' }));
+  expect(screen.queryByText('All projects')).toBeNull();
+  expect(screen.queryByText('This project')).toBeNull();
+  fireEvent.click(screen.getByRole('option', { name: /This bot/ }));
+  view.rerender(command('next'));
+  expect(screen.getByText('This command only')).toBeTruthy();
+  expect(screen.queryByText('Allow and save')).toBeNull();
+});
+
+it('keeps all command scopes off a remote card', () => {
+  vi.spyOn(remote, 'isRemoteClient').mockReturnValue(true);
+  render(command('remote'));
+  expect(screen.getByRole('button', { name: 'Allow' })).toBeTruthy();
+  expect(screen.queryByText('Approval scope')).toBeNull();
+});
+
+it('never saves a selected default when the owner declines the command', async () => {
+  const save = vi.spyOn(teamApi, 'commandApproval').mockResolvedValue({} as never);
+  const decline = vi.spyOn(teamApi, 'answerAsk').mockResolvedValue({} as never);
+  render(command('pending'));
+  fireEvent.click(screen.getByRole('button', { name: 'Approval scope' }));
+  fireEvent.click(screen.getByRole('option', { name: 'All projects' }));
+  fireEvent.click(screen.getByRole('button', { name: /Don.t allow/ }));
+  await waitFor(() => expect(decline).toHaveBeenCalledWith(7, 'card', false, undefined));
+  expect(save).not.toHaveBeenCalled();
 });
 
 it('keeps an answer that was begun, for this question only', () => {
@@ -68,4 +134,39 @@ it('forgets it once it has arrived, and not before', async () => {
   send.mockResolvedValueOnce({} as never);
   fireEvent.click(button());
   await waitFor(() => expect(sessionStorage).toHaveLength(0));
+});
+
+it('renders file-change diffs and answers Allow', async () => {
+  const send = vi.spyOn(teamApi, 'answerAsk').mockResolvedValue({} as never);
+  render(
+    <AskCard
+      threadId={9}
+      name="Forge"
+      ask={{
+        id: 'edit-1',
+        kind: 'approval',
+        title: 'Change files',
+        detail: '',
+        questions: [],
+        files: [
+          {
+            path: '.temp/pb2-work/server/agents/supervisor.ts',
+            kind: 'change',
+            patch:
+              '@@ -10,3 +10,4 @@\n-  let level = work ? workLevel(row.provider_id, work) : effectiveLevel(getPermissions(this.db));\n+  let level = work && work !== "tool" ? workLevel(row.provider_id, work) : effectiveLevel(getPermissions(this.db));',
+          },
+        ],
+      }}
+      act={async (run) => {
+        await run();
+      }}
+    />,
+  );
+  expect(screen.getByText('Forge wants to change files')).toBeTruthy();
+  expect(screen.getByText('.temp/pb2-work/server/agents/supervisor.ts')).toBeTruthy();
+  expect(screen.getByLabelText('1 added')).toBeTruthy();
+  expect(screen.getByLabelText('1 removed')).toBeTruthy();
+  expect(document.querySelector('.team-ask-files .patch')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
+  await waitFor(() => expect(send).toHaveBeenCalledWith(9, 'edit-1', true, undefined));
 });

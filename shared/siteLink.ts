@@ -3,15 +3,14 @@ export interface SiteLinkStatus {
   /** The site it talks to, as an address. */
   site: string;
   /**
-   * off: not linked. waiting: it shows a code for the site. approved: somebody signed in typed the code, and this
-   * computer has the last word. linked: it belongs to the account.
+   * off: not signed in. waiting: waiting for account sign-in in the browser. approved: confirmed on the site and
+   * finishing connection. linked: signed in to the account.
    */
   state: 'off' | 'waiting' | 'approved' | 'linked';
-  /** While waiting: what to type on the site, where, and until when. */
-  code: string | null;
-  page: string | null;
+  /** While waiting: one-time address that opens the account page to confirm this computer, and until when. */
+  connectUrl: string | null;
   expiresAt: string | null;
-  /** The account's address, once somebody typed the code. */
+  /** The account's address. */
   email: string | null;
   /** The name this computer has in the account. */
   name: string | null;

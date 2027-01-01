@@ -1,14 +1,24 @@
 import { TUNNEL_PORTS } from './ownPorts.js';
 import { randomBytes } from 'node:crypto';
 import { PreviewError, parsePreviewPort } from './preview.js';
-import { Cdp, onTheApp, type PreviewCapture } from './previewCapture.js';
+import {
+  dispatchInput,
+  int,
+  isEditable,
+  num,
+  parseInput,
+  type StreamInput,
+} from './browser/input.js';
+import type { PipeSession } from './browser/pipe.js';
+import { preparePage, setTheme, setViewport, stepHistory } from './browser/page.js';
+import { onTheApp, type PreviewCapture } from './previewCapture.js';
 import type { PreviewStreamState } from '../shared/types.js';
 
 // Streamed preview (PM-693, docs/BUILT-IN-BROWSER.md). Off this computer (a phone, through the
 // site) the read-only path mode cannot load most apps: its frame has an opaque origin,
 // and Chrome sends no cookies at all on the requests such a frame makes, so a sign-in in
 // front of it refuses every script, style and image.
-// Instead, a headless Chrome on this computer (the capture browser) opens the app on its own
+// Instead, a dedicated headless browser on this computer opens the app on its own
 // loopback port, where it works exactly as it does locally, and the viewer sees its screen:
 //  - Frames come from Page.startScreencast and are pushed on one event stream under /api/ (PM-727),
 //    so the checks of a request from outside apply and no WebSocket is needed. Only the newest
@@ -37,8 +47,6 @@ const IDLE_MS = 45_000;
 const SWEEP_MS = 15_000;
 /** How long a frame request waits for something new before answering "nothing yet". */
 export const POLL_WAIT_MS = 20_000;
-const MAX_EVENTS = 64;
-const MAX_TEXT = 10_000;
 /** The pushed feed's limits (PM-727): frames a second, unacknowledged frames, heartbeat. */
 export const FEED_FPS = 60;
 export const FEED_WINDOW = 4;
@@ -58,12 +66,6 @@ const FEED_HEARTBEAT_MS = 15_000;
 const FEED_SLACK_MS = 4;
 /** An input post whose predecessor never arrives runs after this long anyway. */
 const INPUT_GAP_MS = 1_000;
-/**
- * The stream browser's switches (PM-730): render at 2x, so frames can match the viewer's screen,
- * and scroll without animation. Wheel turns arrive merged, and Chrome animated each merged jump
- * for up to 2 s after the hand stopped; the viewer's own device already smooths its wheel.
- */
-export const STREAM_BROWSER_ARGS = ['--force-device-scale-factor=2', '--disable-smooth-scrolling'];
 const RENDER_SCALE = 2;
 const MOTION_QUALITY = 70;
 /** The picture counts as settled after this long without a new frame, and gets an exact still. */
@@ -105,39 +107,6 @@ export interface StreamOpen {
   dark: boolean;
 }
 
-/** Modifier bits, as the DevTools protocol numbers them. */
-const ALT = 1;
-const CTRL = 2;
-const META = 4;
-const SHIFT = 8;
-
-export type StreamInput =
-  | {
-      type: 'mouse';
-      kind: 'down' | 'up' | 'move';
-      x: number;
-      y: number;
-      button: 'left' | 'middle' | 'right' | 'none';
-      buttons: number;
-      clickCount: number;
-      modifiers: number;
-    }
-  | { type: 'wheel'; x: number; y: number; deltaX: number; deltaY: number; modifiers: number }
-  | {
-      type: 'key';
-      kind: 'down' | 'up';
-      key: string;
-      code: string;
-      keyCode: number;
-      modifiers: number;
-    }
-  | { type: 'text'; text: string };
-
-const num = (n: unknown, lo: number, hi: number, fallback = lo) =>
-  typeof n === 'number' && Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback;
-const int = (n: unknown, lo: number, hi: number, fallback = lo) =>
-  Math.round(num(n, lo, hi, fallback));
-
 /** A stream request with the port checked, the path kept on the app and every number clamped. */
 export function parseOpen(body: unknown, blocked: ReadonlySet<number>): StreamOpen {
   const b = (body ?? {}) as Record<string, unknown>;
@@ -176,96 +145,10 @@ export function feedEvent(version: number, state: StreamState, image: string | n
   return `event: frame\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
-/** The input events of one post, validated; anything malformed refuses the whole batch. */
-export function parseInput(body: unknown): StreamInput[] {
-  const list = (body as { events?: unknown } | null)?.events;
-  if (!Array.isArray(list) || list.length === 0 || list.length > MAX_EVENTS)
-    throw new PreviewError(400, `Expected 1 to ${MAX_EVENTS} input events`);
-  return list.map((raw): StreamInput => {
-    const e = (raw ?? {}) as Record<string, unknown>;
-    const modifiers = int(e.modifiers, 0, 15, 0);
-    const x = num(e.x, 0, 4096, 0);
-    const y = num(e.y, 0, 4096, 0);
-    if (e.type === 'mouse' && (e.kind === 'down' || e.kind === 'up' || e.kind === 'move')) {
-      const button =
-        e.button === 'left' || e.button === 'middle' || e.button === 'right' ? e.button : 'none';
-      return {
-        type: 'mouse',
-        kind: e.kind,
-        x,
-        y,
-        button,
-        buttons: int(e.buttons, 0, 31, 0),
-        clickCount: int(e.clickCount, 0, 3, e.kind === 'move' ? 0 : 1),
-        modifiers,
-      };
-    }
-    if (e.type === 'wheel') {
-      return {
-        type: 'wheel',
-        x,
-        y,
-        deltaX: num(e.deltaX, -10_000, 10_000, 0),
-        deltaY: num(e.deltaY, -10_000, 10_000, 0),
-        modifiers,
-      };
-    }
-    if (
-      e.type === 'key' &&
-      (e.kind === 'down' || e.kind === 'up') &&
-      typeof e.key === 'string' &&
-      e.key.length > 0 &&
-      e.key.length <= 32
-    ) {
-      return {
-        type: 'key',
-        kind: e.kind,
-        key: e.key,
-        code: typeof e.code === 'string' ? e.code.slice(0, 32) : '',
-        keyCode: int(e.keyCode, 0, 255, 0),
-        modifiers,
-      };
-    }
-    if (e.type === 'text' && typeof e.text === 'string' && e.text.length <= MAX_TEXT) {
-      return { type: 'text', text: e.text };
-    }
-    throw new PreviewError(400, 'Unknown input event');
-  });
-}
-
-/** What a key press sends to the page: the typed text, and the editing command for a shortcut. */
-export function keyEvent(input: Extract<StreamInput, { type: 'key' }>): Record<string, unknown> {
-  const { key, code, keyCode, modifiers } = input;
-  const base = {
-    key,
-    code,
-    modifiers,
-    windowsVirtualKeyCode: keyCode,
-    nativeVirtualKeyCode: keyCode,
-  };
-  if (input.kind === 'up') return { type: 'keyUp', ...base };
-  const command = modifiers & (CTRL | META) && !(modifiers & ALT);
-  const lower = key.toLowerCase();
-  // Headless Chrome has no menu accelerators: editing shortcuts need their command named.
-  const commands = !command
-    ? []
-    : lower === 'a'
-      ? ['selectAll']
-      : lower === 'z'
-        ? [modifiers & SHIFT ? 'redo' : 'undo']
-        : lower === 'y'
-          ? ['redo']
-          : [];
-  const text = key === 'Enter' ? '\r' : key.length === 1 && !command ? key : undefined;
-  return text
-    ? { type: 'keyDown', ...base, text, unmodifiedText: text }
-    : { type: 'rawKeyDown', ...base, ...(commands.length ? { commands } : {}) };
-}
-
 /**
  * A document inside the page (an embedded video, a map) loads as it would locally, except on this
  * computer's own reserved ports: on loopback only 1024+ and never a port in `blocked` (this app's
- * own, and the preview browser's DevTools port).
+ * own). The browser has no debugging port.
  */
 export function subframeAllowed(url: string, blocked: ReadonlySet<number>): boolean {
   try {
@@ -301,8 +184,6 @@ const IN_PLACE = `(() => {
     if (f instanceof HTMLFormElement && f.target && !['_self', '_top', '_parent'].includes(f.target)) f.target = '_self';
   }, true);
 })();`;
-
-const EDITABLE = `(() => { const a = document.activeElement; return !!a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)); })()`;
 
 /**
  * The cursor a browser would show at (x, y) (PM-730): the element's own, else a text cursor over
@@ -427,10 +308,9 @@ export class Stream {
   constructor(
     readonly id: string,
     readonly port: number,
-    private cdp: Cdp,
+    private cdp: PipeSession,
     readonly targetId: string,
-    /** The browser's DevTools address, to close this tab. */
-    readonly http: string,
+    readonly closePage: () => Promise<void>,
     private blocked: () => ReadonlySet<number>,
     open: StreamOpen,
     public state: StreamState,
@@ -641,7 +521,6 @@ export class Stream {
     if (this.cursorTimer) clearTimeout(this.cursorTimer);
     this.dropHeld();
     this.bump();
-    this.cdp.close();
   }
 
   /** Resolves when there is something newer than `after`, the stream ends, or the wait is up. */
@@ -668,36 +547,31 @@ export class Stream {
 
   async setup(open: StreamOpen): Promise<void> {
     const cdp = this.cdp;
-    cdp.on((method, params) => void this.onEvent(method, params));
-    // Every main-frame document load is checked: the app's own pages pass, anything else is
-    // refused. Frames inside the page (an embedded video, a map) load as they would locally.
-    await this.send('Fetch.enable', { patterns: [{ resourceType: 'Document' }] });
-    await this.send('Page.enable');
+    await preparePage(
+      { id: this.targetId, session: cdp },
+      {
+        document: (url, main) =>
+          main ? onTheApp(url, this.port) : subframeAllowed(url, this.blocked()),
+        frame: (data) => this.onFrame(data),
+        event: (method, params) => this.onEvent(method, params),
+      },
+    );
     await this.send('Page.addScriptToEvaluateOnNewDocument', { source: IN_PLACE });
-    await this.send('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => undefined);
-    await this.send('Page.setDownloadBehavior', { behavior: 'deny' }).catch(() => undefined);
-    await this.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined);
+    await this.send('Runtime.runIfWaitingForDebugger');
     await this.theme(open.dark);
     await this.resize(this.size);
     await this.send('Page.navigate', { url: `http://127.0.0.1:${open.port}${open.path}` });
   }
 
   async theme(dark: boolean): Promise<void> {
-    await this.send('Emulation.setEmulatedMedia', {
-      features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }],
-    });
+    await setTheme(this.cdp, dark);
   }
 
   async resize(size: { width: number; height: number; scale: number }): Promise<void> {
     this.size = size;
     // The page always renders at 2x (the stream browser's switch makes that real pixels); the
     // screencast and stills scale it down to what the viewer's screen shows.
-    await this.send('Emulation.setDeviceMetricsOverride', {
-      width: size.width,
-      height: size.height,
-      deviceScaleFactor: RENDER_SCALE,
-      mobile: size.width < 600,
-    });
+    await setViewport(this.cdp, size, RENDER_SCALE, size.width < 600);
     await this.cast();
     this.state = { ...this.state, width: size.width, height: size.height };
     this.bump();
@@ -839,31 +713,7 @@ export class Stream {
 
   private async onEvent(method: string, params: Record<string, unknown>): Promise<void> {
     try {
-      if (method === 'Fetch.requestPaused') {
-        const url = String((params.request as { url?: string } | undefined)?.url ?? '');
-        const main = params.frameId === this.targetId;
-        const allowed = main
-          ? onTheApp(url, this.port)
-          : subframeAllowed(url, new Set([...this.blocked(), Number(new URL(this.http).port)]));
-        await this.send(
-          allowed ? 'Fetch.continueRequest' : 'Fetch.failRequest',
-          allowed
-            ? { requestId: params.requestId }
-            : { requestId: params.requestId, errorReason: 'BlockedByClient' },
-        );
-      } else if (method === 'Page.screencastFrame') {
-        // Acknowledge at once, or Chrome stops sending; only the newest frame is kept.
-        void this.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(
-          () => undefined,
-        );
-        this.onFrame(String(params.data));
-      } else if (method === 'Page.javascriptDialogOpening') {
-        // Nobody can see a dialog here: alerts are dismissed, confirms and prompts declined.
-        const type = String(params.type);
-        await this.send('Page.handleJavaScriptDialog', {
-          accept: type === 'alert' || type === 'beforeunload',
-        });
-      } else if (method === 'Page.frameStartedLoading' && params.frameId === this.targetId) {
+      if (method === 'Page.frameStartedLoading' && params.frameId === this.targetId) {
         this.state = { ...this.state, loading: true };
         this.bump();
       } else if (
@@ -877,7 +727,7 @@ export class Stream {
         );
       }
     } catch {
-      // The tab closed mid-event: the stream ends through the socket.
+      // The tab closed mid-event: the stream ends when the session closes.
     }
   }
 
@@ -903,16 +753,9 @@ export class Stream {
   }
 
   async step(delta: -1 | 1): Promise<void> {
-    const history = (await this.send('Page.getNavigationHistory')) as {
-      currentIndex: number;
-      entries: { id: number; url: string }[];
-    };
-    const entry = history.entries[history.currentIndex + delta];
-    if (entry && entry.url !== 'about:blank')
-      await this.send('Page.navigateToHistoryEntry', { entryId: entry.id });
+    await stepHistory(this.cdp, delta);
   }
 
-  /** Replays a batch in order; says whether a text field has focus after a click. */
   /**
    * Wheel turns and pointer moves waiting to go (PM-730). Chrome takes ~25 ms to answer each one
    * and the viewer sends one every few ms, so replaying them one by one built a queue: the page
@@ -952,18 +795,10 @@ export class Stream {
         const { move, wheel } = this.motion;
         this.motion = { move: null, wheel: null };
         if (move) {
-          await this.dispatchMouse(move);
+          await dispatchInput(this.cdp, move);
           this.noteCursor(move.x, move.y);
         }
-        if (wheel)
-          await this.send('Input.dispatchMouseEvent', {
-            type: 'mouseWheel',
-            x: wheel.x,
-            y: wheel.y,
-            deltaX: wheel.deltaX,
-            deltaY: wheel.deltaY,
-            modifiers: wheel.modifiers,
-          });
+        if (wheel) await dispatchInput(this.cdp, wheel);
       }
     } finally {
       this.motionRun = null;
@@ -1009,18 +844,6 @@ export class Stream {
     while (this.motionRun) await this.motionRun.catch(() => undefined);
   }
 
-  private dispatchMouse(e: Extract<StreamInput, { type: 'mouse' }>) {
-    return this.send('Input.dispatchMouseEvent', {
-      type: e.kind === 'down' ? 'mousePressed' : e.kind === 'up' ? 'mouseReleased' : 'mouseMoved',
-      x: e.x,
-      y: e.y,
-      button: e.button,
-      buttons: e.buttons,
-      clickCount: e.clickCount,
-      modifiers: e.modifiers,
-    });
-  }
-
   async input(events: StreamInput[]): Promise<{ editable: boolean | null }> {
     let clicked = false;
     // Changes the viewer makes are not the page changing on its own: the still comes promptly.
@@ -1034,25 +857,14 @@ export class Stream {
         continue;
       }
       await this.settleMotion();
-      if (e.type === 'mouse') {
-        await this.dispatchMouse(e);
-        if (e.kind === 'up') clicked = true;
-      } else if (e.type === 'key') {
-        await this.send('Input.dispatchKeyEvent', keyEvent(e));
-      } else {
-        await this.send('Input.insertText', { text: e.text });
-      }
+      await dispatchInput(this.cdp, e);
+      if (e.type === 'mouse' && e.kind === 'up') clicked = true;
     }
-    if (!clicked) return { editable: null };
-    const result = await this.send('Runtime.evaluate', {
-      expression: EDITABLE,
-      returnByValue: true,
-    });
-    return { editable: (result.result as { value?: unknown } | undefined)?.value === true };
+    return { editable: clicked ? await isEditable(this.cdp) : null };
   }
 }
 
-/** Every streamed preview of this server, sharing the capture browser. */
+/** Every streamed preview of this server, sharing a dedicated 2x browser. */
 export class PreviewStreams {
   private streams = new Map<string, Stream>();
   private sweeper: ReturnType<typeof setInterval> | null = null;
@@ -1073,36 +885,43 @@ export class PreviewStreams {
 
   async open(body: unknown): Promise<{ id: string; state: StreamState }> {
     const request = parseOpen(body, this.blocked());
-    if (!this.capture.available) throw new PreviewError(502, 'No Chrome or Edge on this computer');
-    // A new one past the cap replaces the one used least recently.
-    while (this.streams.size >= MAX_STREAMS) {
-      const oldest = [...this.streams.values()].sort((a, b) => a.lastSeen - b.lastSeen)[0]!;
-      await this.close(oldest.id);
-    }
-    const http = await this.capture.acquire();
-    // The hold passes to the stream once it is registered; close() releases it from then on.
+    if (!this.capture.available)
+      throw new PreviewError(502, 'No Chrome, Edge or Brave on this computer');
+    const engine = await this.capture.acquire();
+    // The hold passes to the stream once it is registered. Close releases it from then on.
     let owned = false;
     let targetId: string | null = null;
     try {
-      const target = (await fetch(`${http}/json/new?about:blank`, { method: 'PUT' }).then((r) =>
-        r.json(),
-      )) as { id: string; webSocketDebuggerUrl: string };
-      targetId = target.id;
-      const cdp = await Cdp.open(target.webSocketDebuggerUrl);
+      const page = await engine.createPage();
+      targetId = page.id;
       const id = randomBytes(16).toString('base64url');
-      const stream = new Stream(id, request.port, cdp, target.id, http, this.blocked, request, {
-        url: `http://127.0.0.1:${request.port}${request.path}`,
-        title: '',
-        loading: true,
-        canGoBack: false,
-        canGoForward: false,
-        width: request.width,
-        height: request.height,
-      });
+      const stream = new Stream(
+        id,
+        request.port,
+        page.session,
+        page.id,
+        () => engine.closeTarget(page.id),
+        this.blocked,
+        request,
+        {
+          url: `http://127.0.0.1:${request.port}${request.path}`,
+          title: '',
+          loading: true,
+          canGoBack: false,
+          canGoForward: false,
+          width: request.width,
+          height: request.height,
+        },
+      );
       stream.lastSeen = this.now();
+      // Reserve the slot synchronously, even when several opens were waiting on the same launch.
+      if (this.streams.size >= MAX_STREAMS) {
+        const oldest = [...this.streams.values()].sort((a, b) => a.lastSeen - b.lastSeen)[0]!;
+        void this.close(oldest.id);
+      }
       this.streams.set(id, stream);
       owned = true;
-      void cdp.closed.then(() => this.close(id));
+      void page.session.closed.then(() => this.close(id));
       try {
         await stream.setup(request);
       } catch (error) {
@@ -1110,11 +929,11 @@ export class PreviewStreams {
         throw error;
       }
       this.sweep();
-      console.log(`[preview] streaming localhost:${request.port}${request.path}`);
+      console.log(`[preview] streaming localhost:${request.port}`);
       return { id, state: stream.state };
     } catch (error) {
       if (!owned) {
-        if (targetId) await fetch(`${http}/json/close/${targetId}`).catch(() => undefined);
+        if (targetId) await engine.closeTarget(targetId).catch(() => undefined);
         this.capture.release();
       }
       if (error instanceof PreviewError) throw error;
@@ -1209,12 +1028,15 @@ export class PreviewStreams {
     this.streams.delete(id);
     stream.end();
     // A browser that is gone took the tab with it, so a failed close is fine.
-    await fetch(`${stream.http}/json/close/${stream.targetId}`).catch(() => undefined);
+    await stream.closePage().catch(() => undefined);
     this.capture.release();
   }
 
-  closeAll(): void {
-    for (const id of [...this.streams.keys()]) void this.close(id);
+  async closeAll(): Promise<void> {
+    if (this.sweeper) clearInterval(this.sweeper);
+    this.sweeper = null;
+    await Promise.all([...this.streams.keys()].map((id) => this.close(id)));
+    await this.capture.close();
   }
 
   /** Streams nobody has polled for a while are closed; the sweep stops when none are left. */

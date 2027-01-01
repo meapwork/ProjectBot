@@ -44,7 +44,7 @@ its folder, call its write APIs or touch its data.
 | `server/team/memory.ts`, `server/team/lookBack.ts`, `shared/memory.ts` | What a bot keeps in mind in every thread, and finding what it missed (`docs/MEMORY.md`) |
 | `server/team/steps.ts` | What a bot did in a turn, masked, for that bot's own look-ups only (`docs/TEAM.md`) |
 | `server/backup/*`, `shared/backup.ts` | Daily copies of the data folder's database, and putting one back at the start (`docs/BACKUPS.md`) |
-| `server/usage/*`, `shared/usage.ts` | What each turn used, for Settings, Usage (`docs/USAGE.md`) |
+| `server/usage/*`, `shared/usage.ts`, `client/src/components/UsagePanel.tsx` | Settings, AI tools & usage. Tool rows show live limits beside the selected period's report (`docs/USAGE.md`) |
 | `server/accounts/*`, `server/specialists/*` | Several logins per CLI, linked logins and usage, and one-shot subagents ("subagents" on screen) |
 | `server/team/rooms.ts`, `shared/rooms.ts` | Channels: a view over the same messages. Called rooms in the code, because `channel` is the connection to a CLI |
 | `shared/team.ts`, `shared/teamMessage.ts` | Team types and the first line of every typed message |
@@ -137,10 +137,18 @@ A `PM-n` key in this section names the ProjectManager card a rule came from.
   `docs/DECISIONS.md` 20) and nothing that answers on this computer only; a browser can sign itself out, which
   forgets it here; a connection that names no sign-in is refused; no cookies
   either way, a short list of request headers, no redirects followed; each computer has an address of its own at the
-  site, apart from the account's, and an address of the app that is loaded there goes to the opening page behind the
-  `#`, never `/api/`. **Webhooks through the site** (PM-1842) use the same connection. Keep: they reach
+  site, apart from the account's, framed only by the account's `/app` page (`frame-ancestors` and `frame-src` locked
+  to the site and its subdomains), and an address of the app that is loaded directly there goes to the opening page
+  behind the `#`, never `/api/`. **Webhooks through the site** (PM-1842) use the same connection. Keep: they reach
   `RoutineHooks.receive` and never the app, only for a routine the owner allowed, and only signed (the site refuses a
   bare secret, which it could read); turning opening off sends every browser away by itself, since the connection may stay.
+- **Remote chat** (PM-1968) skips computer-only tool suggestions. Check `isRemoteClient()` before
+  mounting the tools and vault forms. Keep the server's route checks in place.
+- **Opening a computer** (PM-1967) gives each connection step 15 seconds. A retry uses a new
+  connection. Never replay a ticket, code or in-flight request. Only the current attempt may show
+  the app. Keep the frame during a network drop so the owner can keep typing.
+  Wait for the service worker to control the opening page. Only the site's `data-pb-missed` reply
+  permits one fresh frame for a page GET that never reached the computer (PM-1972).
 - **Never modify or delete files inside tracked projects** from ProjectBot itself. Only agent runs
   the user explicitly starts may change project files. The one other exception is a pull request
   action the user confirms in the Pull requests tab: it may delete the PR's _local_ branch, and only
@@ -170,8 +178,61 @@ A `PM-n` key in this section names the ProjectManager card a rule came from.
   position, so adding ours there would make the next one merged from upstream be skipped. Both lists
   are append only: never edit a migration that has shipped (this happened once upstream, and
   `repairSchema()` exists to clean up after it).
+- **Account pools** (PM-1955) use `server/accounts/pool.ts` for both new and continuing turns.
+  A null login means the computer's login. An empty list has no eligible login. Keep that distinction
+  through dispatch, including background work. The account list tells Settings who can change a
+  pool. Enforce that same rule on each write. Only the local owner or a signed-in remote session
+  may change it. Adding, removing or signing in to accounts stays local. Resolve a Codex workspace
+  by its own identity and workspace ID. Several workspaces can share an email address.
+  Model lists belong to individual logins. Use the account service's model book for the picker and
+  dispatch. Keep an explicit login, even when the owner leaves it out of the pool.
+- **Removing a login** (PM-1964) requires local confirmation. A pending removal stays in memory.
+  Keep the login out of new work, let active turns and subagents finish and leave terminals to the
+  owner. Release saved pins only on removal. Subagent account IDs are strings.
+- **Shared models** (PB-20) store the first model, ordered backups and switch point together.
+  Shared targets use automatic logins. Keep existing choices and pins until the owner opts in.
+  Update linked definitions in the same transaction as their settings. Only a confirmed global
+  **Apply to all** replaces custom definitions. Keep thread choices and running sessions intact.
+- **Phone plan limits** (PM-1965) show remaining allowance per login. Never combine windows from
+  different accounts or assume a fresh allowance after a reset. Keep API keys out of plan meters.
+- **Provider sign-in** (PM-1962) stays local. A code or cancellation belongs to one sign-in attempt.
+  Discard failed new logins, keep the original row on renewal and verify the CLI before reporting success.
+  Only reconnect the terminal login after a fresh check confirms it is signed out and idle.
+  Keep explicit login pins when changing models. A pool assignment belongs to the running session.
+  The picker and dispatch use the same saved OpenCode Go login outside a pool (PB-97).
+  A missing usage reading alone leaves a verified login available. Keep Google's explicit
+  verification refusal out of the pool through timeouts until the provider answers (PB-36).
+  For saved Muse logins, keep the config, data, cache and state folders together under that
+  login. Use `account/read` for identity and `model/list` for choices. Check bundled choices
+  against the login before offering them (PB-52, PB-56).
+- **Chat approvals** (PM-1954) use fresh card IDs in every owner view. Provider request IDs can repeat.
+  Only the local owner can save a command scope, and only for a command the adapter recognised.
+- **Pinned messages** (PM-1969) refer to one half of a turn in a bot's own thread. Keep the
+  message ID when moving queued work, leave pins behind on branches and cascade source deletion.
+- **Live activity** (PM-1966) belongs to one turn. Use provider summaries, public messages and
+  masked tool details. Ignore raw Codex reasoning. Mask tasks and updates before shortening them
+  and omit them while the masking keys are unavailable. Plans are snapshots, never commands.
+- **Chat sends** (PM-1953) carry a request ID. Check it before saving files or acting on Do it now.
+  Keep the ID on the original delivery. A branch, an explicit Send again or another message with
+  the same text is a new request.
+- **Interrupted turns** (PB-25) respect Stop across restarts. Only a confirmed empty provider
+  cancellation before work may recover automatically. Group direct retries by the saved lead
+  message, recheck membership on the server and queue all the messages together.
+  When a tool reconnects between polls (PB-110), take a final result only from the connection
+  that received that turn. Keep masked updates and require an explicit resume for an unknown result.
+- **Live follow-ups** (PB-37) stay on the active turn when its model and permissions still fit.
+  Keep pending questions open. Reserve messages before sending. Only a confirmed refusal can
+  put them back in the queue. An uncertain receipt must never repeat a command automatically.
+- **Public replies** (PB-63) stay with the delivery that prompted them. Move the boundary
+  only after a follow-up is accepted. Mask before saving and use reply IDs to avoid duplicates.
+  Keep completed replies outside the rolling limits on live activity, including between saves.
+- **Chat actions** (PB-54) belong to one part of a message in one direct thread. Resolve quoted
+  text on the server, keep reply IDs through promotion to an answer and drop deleted sources
+  from summaries. Reactions stay out of prompts. Read aloud uses only a local browser voice.
 - **UI:** follow `DESIGN.md`. Use token variables, not raw hex. Every drag interaction needs a
   keyboard alternative. Use `ConfirmDelete` for destructive actions, never `window.confirm`.
+- **Bot pictures** (PB-94) keep the twelve workshop hats in saved order, starting at zero.
+  Use the bot ID to look up its upload, portrait and colour. A name can recur in another project.
 - **Rare UI attribution** (licence requirement): keep the README credit (a visible link to rareui.com).
 - **Writing style (PM-314):** write prose, UI text, docs and commit messages like a person writing for
   one reader. No em dashes (use a period, comma, colon or parentheses), no stock openers or closers,
@@ -194,6 +255,14 @@ A `PM-n` key in this section names the ProjectManager card a rule came from.
 - **Screen Use** (`server/desktop/service.ts`) checks the window and control before each action, even when the last
   read is reused. A `desktop_steps` batch starting with `open` accepts only named presses and typing after it.
   Count the opening in all step and time limits, and end the batch when the owner is asked.
+  Fast control (PB-77) counts confirmed Windows actions separately from reads. Skip only the final scan
+  after success. Never replay a request through the CLI after trying an action or losing its reply.
+  A stalled direct request may hand off only the unfinished work after confirmed actions (PB-108).
+  Carry each confirmed step and discard the earlier window. An uncertain Windows reply ends the task.
+  Keep Esc twice and chat Stop available while a direct request waits for its model. Cancel that request
+  and its queued steps together. A correction gets its own window reading.
+  Keep Screen Use timing local to development. Record times and counts only. Compare direct Fast
+  control separately from bot turns and use paired readings for time after the first action.
 - Errors: API errors are `{ error: string }` with a fitting status code. The UI shows them in
   `.error-banner`. Log unexpected server errors with a `[area]` prefix.
 

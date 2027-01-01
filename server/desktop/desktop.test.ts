@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { keyOf, keyOfStartable, nameOf, neverUsed, type DeskWindow } from './apps.js';
 import { Refused, type Hands } from './helper.js';
-import { BotDesktops } from './service.js';
+import { BotDesktops, UnconfirmedAction } from './service.js';
 import { callDesktopTool, DESKTOP_TOOLS } from './tools.js';
 
 const win = (over: Partial<DeskWindow> = {}): DeskWindow => ({
@@ -42,6 +42,7 @@ class Fake implements Hands {
   title = 'Notes';
   focus = { name: 'Save', type: 'button', password: false };
   did: string[] = [];
+  skipped: unknown[] = [];
   stops = 0;
   hold: Promise<void> | null = null;
   press: () => string = () => 'asked';
@@ -55,6 +56,10 @@ class Fake implements Hands {
       ] as T;
     if (what === 'read')
       return { title: this.title, front: false, full: false, list: this.things } as T;
+    if (what === 'skipGlance') {
+      this.skipped.push(args.glance);
+      return true as T;
+    }
     if (what === 'front') return (args.focus === false ? true : this.focus) as T;
     if (what === 'at') return (args.x as number) < 5 ? (this.things[1] as T) : (null as T);
     if (what === 'picture')
@@ -379,6 +384,26 @@ describe('what the owner allows', () => {
     expect(fake.did).toEqual(['start Paint_1234567890abc!App']);
   });
 
+  it.each(['lost', 'timeout'])(
+    'keeps an unconfirmed launch pending after a %s reply',
+    async (how) => {
+      const { desktops, fake, now } = setup();
+      now.desktop = 'on';
+      now.turn = null;
+      const ask = fake.ask.bind(fake);
+      fake.ask = async <T>(what: string, args?: Record<string, unknown>) => {
+        const answer = await ask<T>(what, args);
+        if (what === 'start')
+          throw how === 'lost' ? new Error('The helper ended') : new Refused('slow');
+        return answer;
+      };
+      await expect(desktops.openEarly(1, 'Paint')).rejects.toBeInstanceOf(UnconfirmedAction);
+      fake.ask = ask;
+      await expect(desktops.open(1, 'Paint')).rejects.toThrow(/not started again/);
+      expect(fake.did).toEqual(['start Paint_1234567890abc!App']);
+    },
+  );
+
   it('does not start a slow app twice, and starts one again that could not be started', async () => {
     const { desktops, fake, now } = setup();
     now.desktop = 'on';
@@ -550,6 +575,114 @@ describe('Stop', () => {
     desktops.stopPressed();
     expect(stopped).toEqual([1]);
   });
+
+  it('keeps Esc armed during a direct model call, without a bot turn or another scan', async () => {
+    vi.useFakeTimers();
+    try {
+      const { desktops, fake, now, stopped } = setup();
+      now.turn = null;
+      now.desktop = 'on';
+      const calls = vi.spyOn(fake, 'ask');
+      const abort = new AbortController();
+      const control = { signal: abort.signal, stop: () => abort.abort() };
+      await desktops.directly(1, control, async () => {
+        expect(desktops.front()).toBe(1);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(calls.mock.calls).toEqual([['watch', { on: true }]]);
+        expect(fake.closed).toBe(0);
+        expect(await desktops.glance(1)).toBeNull();
+        expect(await desktops.plainly(1, press('Save'))).toBeNull();
+        expect(await desktops.openEarly(1, 'Paint')).toBeNull();
+        await expect(desktops.open(2, 'Notes')).rejects.toThrow(/Another bot/);
+        desktops.stopPressed();
+        expect(abort.signal.aborted).toBe(true);
+        expect(desktops.front()).toBeNull();
+      });
+      expect(stopped).toEqual([]);
+      expect(fake.did).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(calls.mock.calls.at(-1)).toEqual(['watch', { on: false }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops both the lookup in progress and the queued press when the next request takes over', async () => {
+    const { desktops, fake, now } = setup();
+    now.turn = null;
+    now.desktop = 'on';
+    fake.windows[0]!.front = true;
+    await desktops.glance(1);
+    const abort = new AbortController();
+    const control = { signal: abort.signal, stop: () => abort.abort() };
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const ask = fake.ask.bind(fake);
+    let inWindows = false;
+    fake.ask = async <T>(what: string, args?: Record<string, unknown>) => {
+      if (what === 'windows' && !inWindows) {
+        inWindows = true;
+        await held;
+      }
+      return ask<T>(what, args);
+    };
+    const first = desktops.directly(1, control, async () =>
+      Promise.allSettled([desktops.act(1, press('Send')), desktops.act(1, press('Send'))]),
+    );
+    await vi.waitFor(() => expect(inWindows).toBe(true));
+    expect(desktops.halt(1)).toBe(true);
+    expect(fake.stops).toBe(1);
+    const next = new AbortController();
+    const corrected = desktops.directly(
+      1,
+      { signal: next.signal, stop: () => next.abort() },
+      async () => {
+        await desktops.read(1);
+        await desktops.act(1, press('Save'));
+      },
+    );
+    release();
+    expect(await first).toMatchObject([{ status: 'rejected' }, { status: 'rejected' }]);
+    expect(desktops.driving(1)).toBe(true);
+    await corrected;
+    expect(fake.did).toEqual(['press 1']);
+    expect(desktops.front()).toBeNull();
+  });
+
+  it('does not scan or press again after stopping a direct batch at the first button', async () => {
+    const { desktops, fake, now } = setup();
+    now.turn = null;
+    now.desktop = 'on';
+    fake.windows[0]!.front = true;
+    await desktops.glance(1);
+    const calls = vi.spyOn(fake, 'ask');
+    const abort = new AbortController();
+    fake.press = () => {
+      desktops.stopPressed();
+      return 'asked';
+    };
+    const progress = { finish: true, completed: 0 };
+    const result = await desktops.directly(
+      1,
+      { signal: abort.signal, stop: () => abort.abort() },
+      () => desktops.steps(1, [press('Save'), press('Send')], progress),
+    );
+    expect(result).toMatch(/1 of 2 steps were done.*stopped you/);
+    expect(progress.completed).toBe(1);
+    expect(calls.mock.calls.map(([what]) => what)).toEqual(['windows', 'press']);
+    expect(fake.did).toEqual(['press 1']);
+  });
+
+  it('checks the bot is still idle after a plain request waits for the window list', async () => {
+    const { desktops, fake, now } = setup();
+    now.turn = null;
+    now.desktop = 'on';
+    fake.windows[0]!.front = true;
+    const pending = desktops.plainly(1, { do: 'scroll', direction: 'down' });
+    now.turn = 2;
+    expect(await pending).toBeNull();
+    expect(fake.did).toEqual([]);
+  });
 });
 
 describe('without waiting', () => {
@@ -575,12 +708,193 @@ describe('without waiting', () => {
     expect(calls.mock.calls.map(([what]) => what)).toEqual(['startable']);
   });
 
+  it.each(['same', 'pid', 'window', 'intervening', 'finished'] as const)(
+    'shares only an unfinished glance immediately before a press (%s)',
+    async (change) => {
+      const { desktops, fake } = on();
+      const ask = fake.ask.bind(fake);
+      let reads = 0;
+      let windows = 0;
+      let press: Promise<string | null> | undefined;
+      const save = () => desktops.plainly(1, { do: 'press', name: 'save' });
+      fake.ask = async <T>(what: string, args?: Record<string, unknown>) => {
+        if (what === 'windows') windows++;
+        if (what === 'read' && ++reads === 1 && change !== 'finished') {
+          if (change === 'pid' || change === 'window') fake.windows[0]![change]++;
+          if (change === 'intervening')
+            void desktops.plainly(1, { do: 'scroll', direction: 'down' });
+          press = save();
+        }
+        return ask<T>(what, args);
+      };
+      await desktops.glance(1);
+      if (change === 'finished') press = save();
+      expect(await press).toMatch(/Save/);
+      expect(reads).toBe(change === 'same' ? 1 : 2);
+      expect(windows).toBe(change === 'intervening' ? 3 : 2);
+      expect(fake.did).toEqual(change === 'intervening' ? ['scroll', 'press 1'] : ['press 1']);
+    },
+  );
+
+  it.each(['scroll', 'key', 'open', 'early'] as const)(
+    'drops only the speech read and checks the window again before a %s',
+    async (action) => {
+      const { desktops, fake } = on();
+      fake.things.push(thing(4, 'Print'));
+      const ask = fake.ask.bind(fake);
+      const suggest = vi.fn();
+      let next: Promise<string | null> | undefined;
+      let scan: unknown;
+      fake.ask = async <T>(what: string, args?: Record<string, unknown>) => {
+        if (what === 'read' && args?.glance !== undefined) {
+          scan = args.glance;
+          fake.windows = fake.windows.map((w) => ({ ...w, front: !w.front }));
+          if (action === 'early') next = desktops.openEarly(1, 'plan');
+          if (action === 'open') next = desktops.plainly(1, { do: 'open', app: 'plan' });
+          if (action === 'key') next = desktops.plainly(1, { do: 'key', key: 'Ctrl+C' });
+          if (action === 'scroll') {
+            next = desktops.plainly(1, { do: 'scroll', direction: 'down' });
+            throw new Refused('skipped');
+          }
+          // The old page may win the race against the request to drop it.
+        }
+        return ask<T>(what, args);
+      };
+      const calls = vi.spyOn(fake, 'ask');
+      const seen = await desktops.glance(1, suggest);
+      expect(seen).toContain('Notes');
+      expect(seen).not.toContain('Save');
+      expect(suggest.mock.calls[0]![0]).not.toContain('Save');
+      expect(scan).toBeTypeOf('number');
+      expect(fake.skipped).toEqual([scan]);
+      expect(await next).toMatch(/Paint|plan/i);
+      if (action === 'scroll' || action === 'key')
+        expect(calls).toHaveBeenCalledWith(
+          action === 'scroll' ? 'scroll' : 'keys',
+          expect.objectContaining({ window: 11, pid: 101 }),
+        );
+      expect(fake.stops).toBe(0);
+    },
+  );
+
+  it.each(['other thread', 'press waiting', 'bot at work'] as const)(
+    'keeps the speech read for %s',
+    async (reason) => {
+      const { desktops, fake, now } = on();
+      fake.things.push(thing(4, 'Print'));
+      const ask = fake.ask.bind(fake);
+      const work: Promise<string | null>[] = [];
+      fake.ask = async <T>(what: string, args?: Record<string, unknown>) => {
+        if (what === 'read' && args?.glance !== undefined) {
+          if (reason === 'bot at work') now.turn = 1;
+          if (reason === 'press waiting')
+            work.push(desktops.plainly(1, { do: 'press', name: 'save' }));
+          work.push(
+            desktops.plainly(reason === 'other thread' ? 2 : 1, {
+              do: 'scroll',
+              direction: 'down',
+            }),
+          );
+        }
+        return ask<T>(what, args);
+      };
+      const seen = await desktops.glance(1);
+      await Promise.all(work);
+      expect(fake.skipped).toEqual([]);
+      if (reason !== 'bot at work') expect(seen).toContain('Save');
+      if (reason === 'bot at work') expect(fake.did).toEqual([]);
+      else
+        expect(fake.did).toEqual(reason === 'press waiting' ? ['press 1', 'scroll'] : ['scroll']);
+    },
+  );
+
+  it.each(['queued', 'reading', 'press waiting', 'previous'] as const)(
+    'expires only the optional read for the message that missed its deadline (%s)',
+    async (when) => {
+      const { desktops, fake } = on();
+      fake.things.push(thing(4, 'Print'));
+      const previous = new AbortController();
+      if (when === 'previous') await desktops.glance(1, undefined, undefined, previous.signal);
+      const current = new AbortController();
+      const ask = fake.ask.bind(fake);
+      let reads = 0;
+      let action: Promise<string | null> | undefined;
+      fake.ask = async <T>(what: string, args?: Record<string, unknown>) => {
+        if (what === 'read') {
+          reads++;
+          if (when === 'press waiting') action = desktops.plainly(1, { do: 'press', name: 'save' });
+          if (when === 'previous') previous.abort();
+          else current.abort();
+        }
+        return ask<T>(what, args);
+      };
+      const suggest = vi.fn();
+      const title = vi.fn(() => {
+        if (when === 'queued') current.abort();
+      });
+      const seen = await desktops.glance(1, suggest, title, current.signal);
+      expect(title).toHaveBeenCalledWith(expect.stringContaining('Notes'));
+      expect(reads).toBe(when === 'queued' ? 0 : 1);
+      expect(fake.skipped).toHaveLength(when === 'reading' ? 1 : 0);
+      if (when === 'previous') expect(seen).toContain('Print');
+      else {
+        expect(seen).toBeNull();
+        expect(suggest).not.toHaveBeenCalled();
+      }
+      if (when === 'press waiting') {
+        expect(await action).toMatch(/Save/);
+        expect(fake.did).toEqual(['press 1']);
+        expect(reads).toBe(1);
+      }
+    },
+  );
+
+  it('honours Stop between dropping the speech read and starting the scroll', async () => {
+    const { desktops, fake } = on();
+    const ask = fake.ask.bind(fake);
+    let next: Promise<string | null> | undefined;
+    fake.ask = async <T>(what: string, args?: Record<string, unknown>) => {
+      if (what === 'read') {
+        next = desktops.plainly(1, { do: 'scroll', direction: 'down' });
+        desktops.halt(1);
+        throw new Refused('skipped');
+      }
+      return ask<T>(what, args);
+    };
+    await desktops.glance(1);
+    await expect(next).rejects.toThrow(/stop/i);
+    expect(fake.skipped).toHaveLength(1);
+    expect(fake.did).toEqual([]);
+  });
+
   it('does a plain request at once, in the window in front', async () => {
     const { desktops, fake } = on();
     expect(await desktops.plainly(1, { do: 'key', key: 'Ctrl+C' })).toBe('pressed Ctrl+C in Notes');
     expect(await desktops.plainly(1, { do: 'scroll', direction: 'down' })).toMatch(/scrolled down/);
     expect(await desktops.plainly(1, { do: 'press', name: 'save' })).toMatch(/“Save” in Notes/);
     expect(fake.did).toEqual(['keys 17,67', 'scroll', 'press 1']);
+  });
+
+  it('never sends a plain press to a control with a different number or a similar sound', async () => {
+    const { desktops, fake } = on();
+    fake.things = [thing(1, 'Delete 1'), thing(2, 'Sound')];
+    expect(await desktops.plainly(1, press('Delete 2'))).toBeNull();
+    expect(await desktops.plainly(1, press('Send'))).toBeNull();
+    expect(fake.did).toEqual([]);
+  });
+
+  it('reports an uncertain or slow plain press without marking it done', async () => {
+    const { desktops, fake } = on();
+    fake.press = () => 'unsure';
+    expect(await desktops.plainly(1, { do: 'press', name: 'save' })).toEqual({
+      did: 'pressed “Save” in Notes, which has not said whether it worked',
+      say: 'Pressed “Save” in Notes, which has not said whether it worked.',
+    });
+    fake.press = () => 'slow';
+    expect(await desktops.plainly(1, { do: 'press', name: 'save' })).toEqual({
+      did: 'tried to press “Save” in Notes, which took too long to answer',
+      say: '“Save” in Notes took too long to answer. Nothing was pressed.',
+    });
   });
 
   it('uses one foreground window and no control tree to scroll', async () => {
@@ -735,6 +1049,36 @@ describe('without waiting', () => {
     expect(desktops.state(1)?.app).toBe('Paint');
     now.turn = 3;
     expect(await desktops.openEarly(1, 'notes')).toBeNull();
+  });
+
+  it('confirms an early switch before a slow or missing read and keeps that confirmation', async () => {
+    const { desktops, fake } = on();
+    const shown = vi.fn();
+    const ask = fake.ask.bind(fake);
+    fake.ask = async <T>(what: string, args?: Record<string, unknown>) => {
+      if (what === 'read') {
+        expect(shown).toHaveBeenCalledWith('ProjectBot has opened Plan for them already.');
+        throw new Refused('slow');
+      }
+      return ask<T>(what, args);
+    };
+    await expect(desktops.openEarly(1, 'plan', shown)).resolves.toBe(
+      'ProjectBot has opened Plan for them already.',
+    );
+    expect(shown).toHaveBeenCalledOnce();
+  });
+
+  it('does not claim to have opened a window when Windows did not confirm the switch', async () => {
+    const { desktops, fake } = on();
+    const shown = vi.fn();
+    const ask = fake.ask.bind(fake);
+    fake.ask = async <T>(what: string, args?: Record<string, unknown>) =>
+      what === 'front' ? (false as T) : ask<T>(what, args);
+    await expect(desktops.openEarly(1, 'plan', shown)).rejects.toBeInstanceOf(UnconfirmedAction);
+    await expect(desktops.plainly(1, { do: 'open', app: 'plan' })).rejects.toBeInstanceOf(
+      UnconfirmedAction,
+    );
+    expect(shown).not.toHaveBeenCalled();
   });
 
   it('reads once for a longer request and needs no controls just to open an app', async () => {
@@ -998,6 +1342,278 @@ describe('open and act in one call', () => {
 });
 
 describe('acting', () => {
+  it('stops the entire fast batch after a lost reply or uncertain invocation', async () => {
+    for (const response of ['unsure', 'slow', 'lost', 'timeout']) {
+      const { desktops, fake, now } = setup();
+      now.desktop = 'on';
+      await desktops.open(1, 'Notes');
+      fake.press = () => {
+        if (response === 'lost') throw new Error('helper exited');
+        if (response === 'timeout') throw new Refused('slow');
+        return response;
+      };
+      const progress = { finish: true, completed: 0 };
+      await expect(
+        callDesktopTool(
+          desktops,
+          1,
+          'desktop_steps',
+          { steps: [press('Save'), press('Send')] },
+          progress,
+        ),
+      ).rejects.toThrow(/not confirm|not said|took too long/);
+      expect(progress.completed).toBe(0);
+      expect(fake.did).toEqual(['press 1']);
+    }
+  });
+  it('can finish a confirmed action without a final scan and forgets its old numbers', async () => {
+    const { desktops, fake, now } = setup();
+    now.desktop = 'on';
+    await desktops.open(1, 'Notes');
+    const calls = vi.spyOn(fake, 'ask');
+    const progress = { finish: true, completed: 0 };
+    await callDesktopTool(desktops, 1, 'desktop_press', { name: 'Save' }, progress);
+    expect(progress.completed).toBe(1);
+    expect(calls.mock.calls.map(([what]) => what)).toEqual(['windows', 'press']);
+    expect(fake.did).toEqual(['press 1']);
+    await expect(desktops.act(1, { do: 'press', n: 1 })).rejects.toThrow(/no \[1\]/);
+    await expect(
+      callDesktopTool(desktops, 1, 'desktop_press', { n: 1, finish: true }),
+    ).rejects.toThrow();
+    expect(fake.did).toHaveLength(1);
+  });
+
+  it.each(['window', 'screen'])(
+    'skips the unused picture after a final %s click',
+    async (where) => {
+      const { desktops, fake, now } = setup();
+      now.desktop = 'on';
+      await desktops.open(1, 'Notes');
+      await desktops.look(1, where === 'screen' ? { screen: true } : {});
+      const calls = vi.spyOn(fake, 'ask');
+      const progress = { finish: true, completed: 0 };
+      const result = await callDesktopTool(
+        desktops,
+        1,
+        'desktop_click_at',
+        { x: 10, y: 10 },
+        progress,
+      );
+      expect(result).toEqual([{ type: 'text', text: 'Done.' }]);
+      expect(progress.completed).toBe(1);
+      const commands = calls.mock.calls.map(([what]) => what);
+      expect(commands).toEqual(where === 'screen' ? ['clickAt'] : ['windows', 'at', 'clickAt']);
+      // Coordinates from the previous task cannot be used again.
+      progress.completed = 0;
+      const stale = await callDesktopTool(
+        desktops,
+        1,
+        'desktop_click_at',
+        { x: 10, y: 10 },
+        progress,
+      );
+      expect(stale[0]).toMatchObject({ text: expect.stringContaining('Nothing was clicked') });
+      expect(progress.completed).toBe(0);
+      expect(fake.did.filter((what) => what.startsWith('clickAt'))).toHaveLength(1);
+    },
+  );
+
+  it.each([1, 2])('leaves the next picture to Fast control after %i clicks', async (count) => {
+    const { desktops, fake, now } = setup();
+    now.desktop = 'on';
+    await desktops.open(1, 'Notes');
+    await desktops.look(1, {});
+    const calls = vi.spyOn(fake, 'ask');
+    const progress = { finish: false, completed: 0 };
+    const point = { x: 10, y: 10 };
+    const click = { do: 'click', ...point };
+    const reply = await callDesktopTool(
+      desktops,
+      1,
+      count === 1 ? 'desktop_click_at' : 'desktop_steps',
+      count === 1 ? point : { steps: [click, click] },
+      progress,
+    );
+    expect(progress.completed).toBe(count);
+    expect(reply).toEqual([{ type: 'text', text: expect.any(String) }]);
+    expect(calls.mock.calls.map(([what]) => what)).not.toContain('picture');
+    // A fresh reading can supply new controls without ever needing a picture.
+    fake.things = [thing(7, 'Playback')];
+    expect(await desktops.read(1)).toContain('Playback');
+    const stale = await desktops.clickAt(1, point.x, point.y);
+    expect(stale.text).toContain('Nothing was clicked');
+    expect(fake.did.filter((what) => what.startsWith('clickAt'))).toHaveLength(count);
+    expect(calls.mock.calls.filter(([what]) => what === 'picture')).toHaveLength(1);
+  });
+
+  it('waits between clicks but returns as soon as Windows confirms the last one', async () => {
+    const { desktops, fake, now } = setup();
+    now.desktop = 'on';
+    await desktops.open(1, 'Notes');
+    await desktops.look(1, {});
+    const click = { do: 'click', x: 10, y: 10 };
+    const progress = { finish: true, completed: 0 };
+    vi.useFakeTimers();
+    try {
+      const result = callDesktopTool(
+        desktops,
+        1,
+        'desktop_steps',
+        { steps: [click, click] },
+        progress,
+      );
+      await vi.advanceTimersByTimeAsync(39);
+      expect(fake.did).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fake.did).toHaveLength(2);
+      expect(progress.completed).toBe(2);
+      expect(await result).toEqual([{ type: 'text', text: 'All 2 steps were done.' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still waits for a change between steps, even when the last step needs no scan', async () => {
+    const { desktops, fake, now } = setup();
+    now.desktop = 'on';
+    await desktops.open(1, 'Notes');
+    const calls = vi.spyOn(fake, 'ask');
+    fake.press = () => {
+      fake.things = [thing(6, 'Close')];
+      return 'asked';
+    };
+    const progress = { finish: true, completed: 0 };
+    await callDesktopTool(
+      desktops,
+      1,
+      'desktop_steps',
+      { steps: [press('Save'), press('Close')] },
+      progress,
+    );
+    expect(progress.completed).toBe(2);
+    expect(fake.did).toEqual(['press 1', 'press 6']);
+    expect(calls.mock.calls.filter(([what]) => what === 'read')).toHaveLength(1);
+    expect(calls.mock.calls.filter(([what]) => what === 'windows')).toHaveLength(2);
+  });
+
+  it('passes the full fresh window to the next decision and reports only completed steps', async () => {
+    const { desktops, fake, now } = setup();
+    now.desktop = 'on';
+    await desktops.open(1, 'Notes');
+    fake.press = () => {
+      fake.things = [...fake.things, thing(9, 'Saved', { type: 'text', usable: false })];
+      return 'asked';
+    };
+    const first = { finish: false, completed: 0 };
+    await callDesktopTool(desktops, 1, 'desktop_press', { name: 'Save' }, first);
+    expect(first).toMatchObject({
+      completed: 1,
+      reading: expect.stringMatching(/App: Notes[^]*Subject[^]*Saved/),
+    });
+    const second = { finish: true, completed: 0 };
+    await callDesktopTool(
+      desktops,
+      1,
+      'desktop_steps',
+      { steps: [press('Save'), press('Missing')] },
+      second,
+    );
+    expect(second).toMatchObject({ completed: 1, reading: expect.stringContaining('Saved') });
+    expect(fake.did).toEqual(['press 1', 'press 1']);
+  });
+
+  it('reads the window at once for fast control instead of waiting for the app to settle', async () => {
+    const fake = new Fake();
+    const desktops: BotDesktops = new BotDesktops({
+      hands: fake,
+      rules: () => ({ desktop: 'on', serious: 'ask' }),
+      turn: () => 1,
+      resume: () => undefined,
+      stop: () => undefined,
+      waits: { open: 50, settle: 5_000, idle: 0 },
+      address: () => 'http://127.0.0.1:5480',
+    });
+    made.push(desktops);
+    await desktops.open(1, 'Notes');
+    fake.press = () => {
+      fake.things = [...fake.things, thing(9, 'Saved', { type: 'text', usable: false })];
+      return 'asked';
+    };
+    vi.useFakeTimers();
+    try {
+      const changed = { finish: false, completed: 0 };
+      await callDesktopTool(desktops, 1, 'desktop_press', { name: 'Save' }, changed);
+      expect(changed).toMatchObject({
+        completed: 1,
+        reading: expect.stringContaining('Saved'),
+      });
+      fake.press = () => 'asked';
+      const same = { finish: false, completed: 0 };
+      let settled = false;
+      const pending = callDesktopTool(desktops, 1, 'desktop_press', { name: 'Save' }, same);
+      void pending.then(() => (settled = true));
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      await pending;
+      expect(same.completed).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads the window at once after a fast control click instead of waiting for the app to settle', async () => {
+    const fake = new Fake();
+    const desktops: BotDesktops = new BotDesktops({
+      hands: fake,
+      rules: () => ({ desktop: 'on', serious: 'ask' }),
+      turn: () => 1,
+      resume: () => undefined,
+      stop: () => undefined,
+      waits: { open: 50, settle: 5_000, idle: 0 },
+      address: () => 'http://127.0.0.1:5480',
+    });
+    made.push(desktops);
+    await desktops.open(1, 'Notes');
+    await desktops.look(1, {});
+    const ask = fake.ask.bind(fake);
+    vi.spyOn(fake, 'ask').mockImplementation(async (what, args) => {
+      const out = await ask(what, args);
+      if (what === 'clickAt')
+        fake.things = [...fake.things, thing(9, 'Played', { type: 'text', usable: false })];
+      return out;
+    });
+    vi.useFakeTimers();
+    try {
+      const progress = { finish: false, completed: 0 };
+      await callDesktopTool(desktops, 1, 'desktop_click_at', { x: 10, y: 10 }, progress);
+      expect(progress).toMatchObject({
+        completed: 1,
+        reading: expect.stringContaining('Played'),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cannot finish a press awaiting approval or a click with an old picture', async () => {
+    const { desktops, fake, now, allowed } = setup();
+    await allowed();
+    const progress = { finish: true, completed: 0 };
+    await expect(
+      callDesktopTool(desktops, 1, 'desktop_press', { name: 'Send' }, progress),
+    ).rejects.toThrow(/owner is asked/);
+    expect(progress.completed).toBe(0);
+    expect(desktops.state(1)?.asked?.kind).toBe('press');
+    now.turn = null;
+    now.desktop = 'on';
+    const reply = await callDesktopTool(desktops, 2, 'desktop_click_at', { x: 1, y: 2 }, progress);
+    expect(reply[0]).toMatchObject({ text: expect.stringContaining('Nothing was clicked') });
+    expect(progress.completed).toBe(0);
+    expect(fake.did.some((what) => what.startsWith('clickAt'))).toBe(false);
+  });
+
   it('says so when an app does not confirm a press, and does not press again', async () => {
     const { desktops, allowed, fake } = setup();
     await allowed();

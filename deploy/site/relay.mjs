@@ -126,6 +126,10 @@ export function fromBrowser(hub, sock, conn, message) {
 }
 
 export function fromComputer(hub, sock, message, calls = new Map()) {
+  // A text "ping" is the computer asking whether the way still works. The runtime answers it itself
+  // while this room sleeps (the auto-response in the constructor); if one reaches here awake, it is
+  // still a keepalive, not a reason to throw the computer off.
+  if (typeof message === 'string') return;
   const bytes = bytesOf(message);
   const said = bytes && bytes.length <= MOST_FRAME + 5 ? unframed(bytes) : null;
   if (!said || (said.kind !== DATA && said.kind !== CLOSE && said.kind !== HOOKED))
@@ -429,8 +433,8 @@ async function hook(request, env, id, address) {
 // ---- A computer's own address: <16 letters>.projectbot.me
 
 /** The policy of the one page at a computer's address. The app it shows comes through the connection. */
-const shellPolicy = (url) =>
-  `default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; connect-src 'self' ${url.protocol === 'https:' ? 'wss:' : 'ws:'}//${url.host}; frame-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const shellPolicy = (url, rest) =>
+  `default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; connect-src 'self' ${url.protocol === 'https:' ? 'wss:' : 'ws:'}//${url.host}; frame-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors ${url.protocol}//${rest}`;
 
 /** Which browser this is at this address: the sign-in it came from still holds, and the computer is still its. */
 async function opened(request, env, now, host) {
@@ -448,12 +452,18 @@ async function opened(request, env, now, host) {
     .first();
 }
 
+// Local http://<16>.localhost is treated as cross-site from http://localhost by Chromium.
+const cookieSite = (url) =>
+  url.protocol === 'http:' && url.hostname.endsWith('.localhost')
+    ? 'SameSite=None; Partitioned'
+    : 'SameSite=Strict';
+
 async function enter(request, env, now, host, account) {
   fromOurPage(request);
   await slowDown(request, env);
   const pass = (await body(request)).ticket;
   const openCookie = (value, seconds) =>
-    `${OPEN_COOKIE}=${value}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${seconds}`;
+    `${OPEN_COOKIE}=${value}; Path=/; Secure; HttpOnly; ${cookieSite(new URL(request.url))}; Max-Age=${seconds}`;
   if (typeof pass === 'string' && pass) {
     const used = await env.DB.prepare(
       'DELETE FROM tickets WHERE hash = ? AND expires_at > ? RETURNING computer_id, session_id',
@@ -499,7 +509,9 @@ async function leave(request, env) {
   return answer(
     200,
     { ok: true },
-    { 'Set-Cookie': `${OPEN_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0` },
+    {
+      'Set-Cookie': `${OPEN_COOKIE}=; Path=/; Secure; HttpOnly; ${cookieSite(new URL(request.url))}; Max-Age=0`,
+    },
   );
 }
 
@@ -520,19 +532,42 @@ async function place(request, env, now, host, rest) {
   // An address of the app that somebody kept or was sent. The app is shown inside this place's one page, which
   // reads where to go from the part after the #. Nothing of the app is ever served from here.
   const loads = request.headers.get('Sec-Fetch-Dest');
-  if (
-    m === 'GET' &&
-    !pathname.startsWith('/__pb/') &&
-    !pathname.startsWith('/api/') &&
-    !pathname.startsWith('//') &&
-    (loads === null || loads === 'document')
-  )
+  const appPage =
+    m === 'GET' && !pathname.startsWith('//') && !/^\/(__pb|api)(\/|$)/.test(pathname);
+  // An app frame that reached the site missed its service worker. Only this reply tells the
+  // opening page that the computer never saw the GET. Keep the requested address out of it.
+  if (appPage && loads === 'iframe')
+    return new Response(
+      '<!doctype html><html lang="en" data-pb-missed><meta name="viewport" content="width=device-width, initial-scale=1"><title>ProjectBot</title><p>Reload this tab to open ProjectBot again.</p></html>',
+      {
+        status: 404,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Security-Policy': `default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' ${url.protocol}//${rest}`,
+          'Cache-Control': 'no-store',
+          'Referrer-Policy': 'no-referrer',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      },
+    );
+  if (appPage && (loads === null || loads === 'document'))
     return new Response(null, {
       status: 302,
       headers: {
         Location:
           pathname === '/' && !url.search ? '/__pb/open' : `/__pb/open#${pathname}${url.search}`,
         'Cache-Control': 'no-store',
+      },
+    });
+  // Top-level browser visits to a computer's own address belong under projectbot.me/app, which frames this page
+  // and keeps the browser's address bar clean. The redirect leaves out # so the browser keeps any #/path fragment.
+  if (pathname === '/__pb/open' && m === 'GET' && loads === 'document')
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: `${account}?open=${host}`,
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
       },
     });
   const file = Object.hasOwn(FILES, pathname) ? FILES[pathname] : null;
@@ -543,7 +578,7 @@ async function place(request, env, now, host, rest) {
     const headers = new Headers(page.headers);
     headers.set('X-Content-Type-Options', 'nosniff');
     if (pathname === '/__pb/open') {
-      headers.set('Content-Security-Policy', shellPolicy(url));
+      headers.set('Content-Security-Policy', shellPolicy(url, rest));
       headers.set('Cache-Control', 'no-store');
       headers.set('Referrer-Policy', 'no-referrer');
     }

@@ -8,7 +8,7 @@ import type { VaultInput } from '../../shared/vault.js';
 import { BotBrowsers } from '../browser/service.js';
 import { callBrowserTool } from '../browser/tools.js';
 import { openDb, type Db } from '../db.js';
-import { findBrowser } from '../previewCapture.js';
+import { findBrowser } from '../chromium.js';
 import { insertProject } from '../store.js';
 import { migrateTeam } from '../team/schema.js';
 import { VaultKey } from './key.js';
@@ -369,6 +369,23 @@ describe.skipIf(!findBrowser())('filling them in', () => {
     const page = await tool('browser_sign_in', { name: 'Shop' });
     expect(page).toContain('Go on to the password');
     expect(page).toContain('value "mo@shop.com"');
+  });
+
+  it('keeps approval for the username separate from the password on the next page', async () => {
+    await save({ ask: true });
+    await tool('browser_open', { url: at('/step') });
+    await tool('browser_sign_in', { name: 'Shop' });
+    const first = browsers.state(1)!.signIn!.id;
+    const window = browsers.find(1)!;
+    await window.allow(first, true);
+    expect(said.at(-1)).toContain('Go on to the password');
+    await tool('browser_open', { url: at('/login') });
+    await tool('browser_sign_in', { name: 'Shop' });
+    const second = browsers.state(1)!.signIn!.id;
+    expect(second).not.toBe(first);
+    await expect(window.allow(first, true)).rejects.toThrow('not asking');
+    await window.allow(second, false);
+    expect(said.at(-1)).toContain('No, do not use');
   });
 
   it('fills in the one-time code the website asks for, in one field or in boxes', async () => {

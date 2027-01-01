@@ -108,12 +108,25 @@ export function ProjectPage() {
     return onBack(load);
   }, [load]);
 
-  // On a phone the strip is wider than the screen: show the tab that is open.
+  // The strip can get narrower when the phone turns or the keyboard opens.
+  // Centre the active tab without scrolling the project vertically.
   const strip = useRef<HTMLDivElement>(null);
   const loaded = project !== null;
   useEffect(() => {
-    const open = strip.current?.querySelector<HTMLElement>('[aria-selected="true"]');
-    open?.scrollIntoView?.({ block: 'nearest', inline: 'center' });
+    const tabs = strip.current;
+    const open = tabs?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!tabs || !open) return;
+    const center = () => {
+      if (tabs.scrollWidth <= tabs.clientWidth) return;
+      const row = tabs.getBoundingClientRect();
+      const active = open.getBoundingClientRect();
+      tabs.scrollLeft += active.left - row.left + (active.width - row.width) / 2;
+    };
+    center();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(center);
+    observer.observe(tabs);
+    return () => observer.disconnect();
   }, [tab, loaded]);
 
   const underWay = project?.scan.status === 'scanning';

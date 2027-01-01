@@ -1,8 +1,124 @@
-// The page of the account (docs/WEB-APP.md): sign in, see your computers, add one by its code.
+// The page of the account (docs/WEB-APP.md): sign in, see your computers, and add new ones through your account.
 // Everything is put on the page as text, never as markup, so a computer's name cannot do anything here.
 
 const root = document.getElementById('app');
+const OPEN_COMPUTER = 'pb.open';
+const OPEN_HOST = 'pb.open.host';
+const OPEN_PATH = 'pb.open.path';
+const CONNECT_TOKEN = 'pb.connect';
+const HOST_RE = /^[a-z2-9]{16}$/;
+const CONNECT_RE = /^#connect=([A-Za-z0-9_-]{24,64})$/;
 let timer = 0;
+let openedFrame = null;
+let openedOrigin = '';
+let pendingPath = '/';
+let opening = 0;
+const fallback = document.createElement('button');
+fallback.type = 'button';
+fallback.className = 'button back-to-account';
+fallback.textContent = 'Go to your account';
+fallback.addEventListener('click', closeComputer);
+
+function shellStarted() {
+  clearTimeout(timer);
+  fallback.remove();
+}
+
+function cleanAppPath(raw) {
+  if (typeof raw !== 'string' || !raw.startsWith('/') || raw.startsWith('//')) return null;
+  let url;
+  try {
+    url = new URL(raw, location.origin);
+  } catch {
+    return null;
+  }
+  if (url.origin !== location.origin || /^\/(__pb|api)(\/|$)/.test(url.pathname)) return null;
+  return url.pathname + url.search + url.hash;
+}
+function appPathFromLocation() {
+  const { pathname, search, hash } = location;
+  const sub =
+    pathname === '/app' || pathname === '/app/'
+      ? '/'
+      : pathname.startsWith('/app/')
+        ? pathname.slice(4)
+        : '/';
+  return cleanAppPath(`${sub}${search}${hash}`) ?? '/';
+}
+function closeComputer() {
+  shellStarted();
+  openedFrame?.remove();
+  openedFrame = null;
+  openedOrigin = '';
+  document.body.classList.remove('opened');
+  sessionStorage.removeItem(OPEN_COMPUTER);
+  sessionStorage.removeItem(OPEN_HOST);
+  sessionStorage.removeItem(OPEN_PATH);
+  document.title = 'Your computers · ProjectBot';
+  if (location.pathname !== '/app' || location.search || location.hash)
+    history.replaceState(null, '', '/app');
+  void start();
+}
+
+async function openComputer(c, initialPath = '/') {
+  const attempt = ++opening;
+  let reply;
+  try {
+    reply = await askToOpen('POST', `/api/computers/${c.id}/open`);
+  } catch (e) {
+    if (attempt !== opening) return;
+    throw e;
+  }
+  if (attempt !== opening) return;
+  const { address, ticket } = reply;
+  // Its own address is a name under this site's, and nothing else is followed.
+  const target = new URL(address);
+  if (!target.host.endsWith(`.${location.host}`)) throw new Error('That did not work. Try again.');
+  const clean = cleanAppPath(initialPath) ?? '/';
+  sessionStorage.setItem(OPEN_COMPUTER, c.id);
+  sessionStorage.setItem(OPEN_PATH, clean);
+  const hash = clean !== '/' ? `${ticket}|${clean}` : ticket;
+  openedFrame?.remove();
+  openedOrigin = target.origin;
+  openedFrame = el('iframe', {
+    class: 'whole',
+    title: c.name,
+    src: `${address}#${hash}`,
+    allow: 'clipboard-read; clipboard-write; fullscreen',
+  });
+  // The computer's page may never load its script. Leave an exit in the parent in that case.
+  shellStarted();
+  timer = setTimeout(() => document.body.append(fallback), 15000);
+  document.body.append(openedFrame);
+  document.body.classList.add('opened');
+  if (location.pathname !== '/app' || location.search || location.hash)
+    history.replaceState(null, '', '/app');
+  openedFrame.focus();
+}
+
+window.addEventListener('message', (event) => {
+  if (!openedFrame || event.source !== openedFrame.contentWindow || event.origin !== openedOrigin)
+    return;
+  if (event.data?.t === 'pb-account') closeComputer();
+  else if (event.data?.t === 'pb-ready') shellStarted();
+  else if (event.data?.t === 'pb-title' && typeof event.data.title === 'string') {
+    shellStarted();
+    const title = event.data.title.trim().slice(0, 120);
+    if (title) document.title = title;
+  } else if (event.data?.t === 'pb-path') {
+    shellStarted();
+    const next = cleanAppPath(event.data.path);
+    if (next) sessionStorage.setItem(OPEN_PATH, next);
+  }
+});
+
+window.addEventListener('popstate', () => {
+  if (openedFrame && openedOrigin)
+    openedFrame.contentWindow?.postMessage(
+      { t: 'pb-go', path: appPathFromLocation() },
+      openedOrigin,
+    );
+});
 
 function el(tag, props = {}, ...kids) {
   const node = document.createElement(tag);
@@ -20,15 +136,32 @@ const show = (...nodes) => {
   root.replaceChildren(...nodes.flat().filter(Boolean));
 };
 
-async function ask(method, path, body) {
+/** A silent account lookup or ticket request must not leave the page waiting forever. */
+async function askToOpen(method, path) {
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), 15000);
+  try {
+    return await ask(method, path, undefined, controller.signal);
+  } catch (e) {
+    if (controller.signal.aborted)
+      throw new Error('The site took too long to answer. Try again.', { cause: e });
+    throw e;
+  } finally {
+    clearTimeout(deadline);
+  }
+}
+
+async function ask(method, path, body, signal) {
   const write = method !== 'GET';
   const res = await fetch(path, {
     method,
     credentials: 'same-origin',
+    signal,
     headers: write ? { 'Content-Type': 'application/json', 'X-ProjectBot': '1' } : {},
     body: write ? JSON.stringify(body ?? {}) : undefined,
   });
   const said = await res.json().catch(() => ({}));
+  signal?.throwIfAborted();
   if (!res.ok)
     throw Object.assign(new Error(said.error ?? 'That did not work. Try again.'), {
       status: res.status,
@@ -107,12 +240,15 @@ function signIn(ways, first) {
       typeCode(ways, address, said);
     }),
   );
+  const connecting = !!sessionStorage.getItem(CONNECT_TOKEN);
   show(
     el('h1', {}, 'Sign in to ProjectBot'),
     el(
       'p',
       { class: 'lead' },
-      'See the computers that run your ProjectBot, at home or on a server.',
+      connecting
+        ? 'Sign in to add your computer to your account.'
+        : 'See the computers that run your ProjectBot, at home or on a server.',
     ),
     ways.google &&
       el(
@@ -237,11 +373,7 @@ function computerRow(c) {
   open?.addEventListener(
     'click',
     doing(open, openProblem, async () => {
-      const { address, ticket } = await ask('POST', `/api/computers/${c.id}/open`);
-      // Its own address is a name under this site's, and nothing else is followed.
-      if (!new URL(address).host.endsWith(`.${location.host}`))
-        throw new Error('That did not work. Try again.');
-      location.assign(`${address}#${ticket}`);
+      await openComputer(c, pendingPath);
     }),
   );
   const rename = el('button', { type: 'button', class: 'plain' }, 'Rename');
@@ -280,76 +412,106 @@ function computerRow(c) {
   return row;
 }
 
-/** Add a computer by the code it shows. The computer itself is asked once more before it belongs to the account. */
-function addComputer(given) {
+/** Confirms adding a computer opened from ProjectBot on that computer. No codes to copy or type. */
+function connectBanner(me, token) {
   const problem = problemLine();
-  const box = el('div', { class: 'stack' });
-  const code = el('input', {
-    id: 'link',
-    name: 'link',
-    autocomplete: 'off',
-    autocapitalize: 'characters',
-    spellcheck: 'false',
-    maxlength: '12',
-    class: 'code',
-    placeholder: 'ABCD-EFGH',
-    value: given ?? '',
-  });
-  const find = el('button', { type: 'submit', class: 'button' }, 'Find it');
-  const form = el(
-    'form',
-    { class: 'stack', novalidate: true },
-    el('label', { for: 'link' }, 'The code on that computer'),
-    el('div', { class: 'row' }, code, find),
-  );
-  form.addEventListener(
-    'submit',
-    doing(find, problem, async () => {
-      const typed = code.value;
-      const found = await ask('POST', '/api/link/look', { code: typed });
-      const yes = el('button', { type: 'button', class: 'button' }, 'Yes, add it');
-      const no = el(
-        'button',
-        { type: 'button', class: 'plain', on: { click: () => start() } },
-        'No',
-      );
-      yes.addEventListener(
-        'click',
-        doing(yes, problem, async () => {
-          await ask('POST', '/api/link/approve', { code: typed });
-          box.replaceChildren(
-            el(
-              'p',
-              { class: 'well', role: 'status' },
-              `Now go to ${found.name}. It shows your address and asks once more. It appears here as soon as you say yes there.`,
-            ),
-          );
-          timer = setTimeout(start, 5000);
-        }),
-      );
+  const box = el('div', { class: 'well stack', role: 'region', 'aria-label': 'Add computer' });
+  box.append(el('p', {}, 'Checking your computer…'));
+
+  const dismiss = () => {
+    sessionStorage.removeItem(CONNECT_TOKEN);
+    void start();
+  };
+
+  void (async () => {
+    let found;
+    try {
+      found = await ask('POST', '/api/link/look', { token });
+    } catch (e) {
+      sessionStorage.removeItem(CONNECT_TOKEN);
+      if (e.status === 401) return void start();
       box.replaceChildren(
+        el('p', { class: 'problem', role: 'alert' }, e.message),
         el(
-          'p',
-          { class: 'well' },
-          el('strong', {}, found.name),
-          ` (${found.platform}) asks to join your account. Go on only if it is yours and shows this code now.`,
+          'div',
+          { class: 'row' },
+          el('button', { type: 'button', class: 'plain', on: { click: dismiss } }, 'Dismiss'),
         ),
-        el('div', { class: 'row' }, yes, no),
       );
-      yes.focus();
-    }),
-  );
-  box.append(
+      return;
+    }
+
+    const beforeIds = new Set(me.computers.map((c) => c.id));
+    const yes = el('button', { type: 'button', class: 'button' }, 'Add computer');
+    const no = el('button', { type: 'button', class: 'plain', on: { click: dismiss } }, 'Cancel');
+
+    yes.addEventListener(
+      'click',
+      doing(yes, problem, async () => {
+        await ask('POST', '/api/link/approve', { token });
+        sessionStorage.removeItem(CONNECT_TOKEN);
+        box.replaceChildren(
+          el(
+            'p',
+            { role: 'status' },
+            `Adding ${found.name} to ${me.email}… It will appear below in a moment.`,
+          ),
+        );
+        // Poll until the computer finishes linking and comes online.
+        let tries = 0;
+        const poll = async () => {
+          tries += 1;
+          try {
+            const next = await askToOpen('GET', '/api/me');
+            const added = next.computers.find((c) => !beforeIds.has(c.id));
+            if (added && (added.opens || tries >= 5)) {
+              account(next);
+              return;
+            }
+          } catch (e) {
+            if (e.status === 401) return void start();
+          }
+          if (tries < 12) timer = setTimeout(() => void poll(), 1200);
+          else void start();
+        };
+        timer = setTimeout(() => void poll(), 1200);
+      }),
+    );
+
+    box.replaceChildren(
+      el(
+        'p',
+        {},
+        'Add ',
+        el('strong', {}, found.name),
+        ` (${found.platform}) to `,
+        el('strong', {}, me.email),
+        '?',
+      ),
+      el(
+        'p',
+        { class: 'note' },
+        'You will be able to open this computer from your account at projectbot.me.',
+      ),
+      el('div', { class: 'row' }, yes, no),
+      problem,
+    );
+    yes.focus();
+  })();
+
+  return box;
+}
+
+/** Instructions for adding another computer through the account, without pairing codes. */
+function addComputer(email) {
+  return [
+    el('h2', {}, 'Add a computer'),
     el(
       'p',
       {},
-      'In ProjectBot on that computer, open Settings, Access, and press Sign in. It opens this page with its code. If it did not, type the code it shows.',
+      `Open ProjectBot on the computer you want to add, go to Settings, Access, and click Sign in with ${email}. It connects to your account automatically.`,
     ),
-    form,
-  );
-  // A code that came with the link was not typed here: the computer is looked up without another press.
-  if (given) queueMicrotask(() => form.requestSubmit());
-  return [el('h2', {}, 'Add a computer'), box, problem];
+  ];
 }
 
 function account(me) {
@@ -357,30 +519,32 @@ function account(me) {
   document.body.classList.add('mine');
   const out = el('button', { type: 'button', class: 'plain' }, 'Sign out');
   const outProblem = el('span', { class: 'problem', role: 'alert' });
+  const openProblem = problemLine();
   out.addEventListener(
     'click',
     doing(out, outProblem, async () => {
+      sessionStorage.removeItem(CONNECT_TOKEN);
       await ask('POST', '/api/sign-out');
       await start();
     }),
   );
-  // The code may come with the link, after the #, where no server sees it.
-  const given = /^#([A-Za-z0-9-]{8,12})$/.exec(location.hash)?.[1];
-  if (given) history.replaceState(null, '', location.pathname);
+  const connectToken = sessionStorage.getItem(CONNECT_TOKEN);
   show(
     el('h1', {}, 'Your computers'),
     el('p', { class: 'lead' }, `Signed in as ${me.email}. `, out, outProblem),
+    openProblem,
+    connectToken && connectBanner(me, connectToken),
     me.computers.length
       ? el('ul', { class: 'list' }, me.computers.map(computerRow))
-      : el('p', { class: 'well' }, 'No computer yet. Add the first one below.'),
+      : !connectToken && el('p', { class: 'well' }, 'No computer yet. Add the first one below.'),
     me.computers.length > 0 &&
       !me.computers.some((c) => c.opens) &&
       el(
         'p',
         { class: 'note' },
-        'To open a computer from here, turn that on under Settings, Access, on the computer itself.',
+        'To open a computer from here, turn on Open from projectbot.me under Settings, Access on that computer.',
       ),
-    addComputer(given),
+    addComputer(me.email),
     el('h2', {}, 'Where you are signed in'),
     el(
       'ul',
@@ -420,17 +584,70 @@ function account(me) {
   );
   // A computer that was just switched on shows by itself.
   timer = setTimeout(() => {
-    if (!root.querySelector('form:focus-within, .sure .danger')) start();
+    if (
+      !openedFrame &&
+      !sessionStorage.getItem(CONNECT_TOKEN) &&
+      !root.querySelector('form:focus-within, .sure .danger, button:disabled')
+    )
+      start();
   }, 60000);
+  if (connectToken) return;
+  const fromUrl = appPathFromLocation();
+  const savedPath = cleanAppPath(sessionStorage.getItem(OPEN_PATH) ?? '') ?? '/';
+  const wanted = fromUrl !== '/' ? fromUrl : savedPath;
+  pendingPath = wanted;
+  const saved = sessionStorage.getItem(OPEN_COMPUTER);
+  const savedHost = sessionStorage.getItem(OPEN_HOST);
+  sessionStorage.removeItem(OPEN_HOST);
+  const openable = me.computers.filter((c) => c.opens);
+  const target =
+    (savedHost ? openable.find((c) => c.host === savedHost) : null) ??
+    (saved ? openable.find((c) => c.id === saved) : null) ??
+    ((wanted !== '/' || savedHost) && openable.length === 1 ? openable[0] : null);
+  if (target) {
+    openComputer(target, wanted).catch((e) => {
+      if (openedFrame || !openProblem.isConnected) return;
+      sessionStorage.removeItem(OPEN_COMPUTER);
+      sessionStorage.removeItem(OPEN_HOST);
+      sessionStorage.removeItem(OPEN_PATH);
+      if (e.status === 401) void start();
+      else openProblem.textContent = e.message;
+    });
+  }
 }
 
 async function start() {
+  const attempt = ++opening;
   const params = new URLSearchParams(location.search);
   const first = PROBLEMS[params.get('problem')];
-  if (params.has('problem')) history.replaceState(null, '', location.pathname + location.hash);
+  const askedHost = params.get('open');
+  const connectMatch = CONNECT_RE.exec(location.hash);
+  if (connectMatch) sessionStorage.setItem(CONNECT_TOKEN, connectMatch[1]);
+  const hashAppPath = location.hash.startsWith('#/') ? cleanAppPath(location.hash.slice(1)) : null;
+  if (askedHost && HOST_RE.test(askedHost)) {
+    sessionStorage.setItem(OPEN_HOST, askedHost);
+    if (!hashAppPath) sessionStorage.removeItem(OPEN_PATH);
+  }
+  if (hashAppPath) sessionStorage.setItem(OPEN_PATH, hashAppPath);
+  if (
+    params.has('problem') ||
+    params.has('open') ||
+    hashAppPath ||
+    connectMatch ||
+    location.pathname === '/link'
+  ) {
+    params.delete('problem');
+    params.delete('open');
+    const nextSearch = params.toString();
+    const nextPath = location.pathname === '/link' ? '/app' : location.pathname;
+    const nextHash = hashAppPath || connectMatch ? '' : location.hash;
+    history.replaceState(null, '', nextPath + (nextSearch ? `?${nextSearch}` : '') + nextHash);
+  }
   try {
-    account(await ask('GET', '/api/me'));
+    const me = await askToOpen('GET', '/api/me');
+    if (attempt === opening) account(me);
   } catch (e) {
+    if (attempt !== opening) return;
     if (e.status === 401) return signIn(e.said.ways ?? {}, first);
     if (e.status === 503) return signIn({}, null);
     show(

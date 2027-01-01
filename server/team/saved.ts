@@ -93,7 +93,9 @@ function ofThread(store: TeamStore, thread: ThreadRow, me: string): Entry[] {
           ? `${from.name} answered ${me}`
           : `${from.name} ${m.kind === 'update' ? 'told' : 'asked'} ${me}`;
     const note = m.answer && m.status === 'completed' ? null : noteOf(m);
-    return [{ who, at: m.createdAt, text: m.body, files: m.files, note }, ...answer];
+    const replies = (m.replies ?? []).map(({ at, text }) => ({ who: me, at, text }));
+    const text = m.quote ? `> ${m.quote.text}\n\n${m.body}` : m.body;
+    return [{ who, at: m.createdAt, text, files: m.files, note }, ...replies, ...answer];
   });
 }
 

@@ -1,21 +1,95 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import type { ProviderAccounts } from '../../../shared/accounts';
+import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  BOT_COLORS,
+  CREW_AVATAR_COUNT,
   type BotDraft,
-  MAX_BACKUPS,
-  TEAM_PROVIDERS,
   type TeamAgent,
   type TeamAgentInput,
   type TeamThread,
 } from '../../../shared/team';
 import { BOT_LISTINGS } from '../../../shared/marketplace';
-import { accountsApi } from '../components/accountsApi';
 import { Dropdown } from '../components/Dropdown';
-import { RobotIcon } from '../components/icons';
-import { TargetList, SWITCH_WHEN } from '../components/TargetList';
+import {
+  CheckIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  ImageIcon,
+  PlusIcon,
+  RefreshIcon,
+  RobotIcon,
+  TrashIcon,
+} from '../components/icons';
+import { ModelFields } from '../components/ModelFields';
+import {
+  accentForPortrait,
+  AgentAvatar,
+  PORTRAITS,
+  portraitForAccent,
+  portraitIndex,
+} from './AgentAvatar';
 import { OwnRules } from './BotRules';
 import { teamApi } from './teamApi';
 import { useProjectNames } from './useProjectNames';
+import './team-forms.css';
+
+const AVATAR_SIZE = 192;
+const MAX_AVATAR_BYTES = 200_000;
+const COLOR_NAMES = [
+  'Red',
+  'Orange',
+  'Amber',
+  'Green',
+  'Teal',
+  'Sky',
+  'Blue',
+  'Indigo',
+  'Violet',
+  'Magenta',
+  'Pink',
+  'Slate',
+];
+
+/** Keep the picture shown by New bot when the server assigns the bot its ID. */
+function nextPortrait(team: TeamAgent[], projectId: number) {
+  const bots = team.filter((a) => a.projectId === projectId && !a.avatarImage);
+  const taken = new Set(bots.map((a) => a.avatar ?? portraitIndex(a.id)));
+  const free = PORTRAITS.findIndex((_, index) => !taken.has(index));
+  return free < 0 ? portraitIndex(bots.length) : free;
+}
+
+/** Square-crops and scales an uploaded image into a compact data URL. */
+async function readAvatarFile(file: File): Promise<string> {
+  if (!/^image\/(?:png|jpeg|gif|webp)$/.test(file.type)) {
+    throw new Error('Choose a PNG, JPEG, GIF or WebP image.');
+  }
+  const raw = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Could not read that image.'));
+    reader.readAsDataURL(file);
+  });
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Could not decode that image.'));
+    el.src = raw;
+  });
+  // Preserve animation only after verifying the browser can display the file.
+  if (file.type === 'image/gif' && raw.length <= MAX_AVATAR_BYTES) return raw;
+  const canvas = document.createElement('canvas');
+  canvas.width = AVATAR_SIZE;
+  canvas.height = AVATAR_SIZE;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Could not resize that image.');
+  const side = Math.min(img.width, img.height);
+  const sx = Math.floor((img.width - side) / 2);
+  const sy = Math.floor((img.height - side) / 2);
+  ctx.drawImage(img, sx, sy, side, side, 0, 0, AVATAR_SIZE, AVATAR_SIZE);
+  const webp = canvas.toDataURL('image/webp', 0.86);
+  const out = webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/png');
+  if (out.length > 290_000) throw new Error('That image is too large. Choose a smaller one.');
+  return out;
+}
 
 /** `does` is for the owner; the agent reads its instructions. */
 export const STARTERS = [
@@ -63,39 +137,53 @@ export function AgentDialog({
   onClose: () => void;
   onSaved: (agent: TeamAgent) => void;
 }) {
+  const [projectId, setProjectId] = useState(startIn);
   const [draft, setDraft] = useState<TeamAgentInput>(() =>
     agent
       ? {
           name: initial?.name ?? agent.name,
           title: initial?.title ?? agent.title,
           instructions: initial?.instructions ?? agent.instructions,
+          avatar: agent.avatar ?? null,
+          avatarImage: agent.avatarImage ?? null,
+          color: agent.color ?? null,
           targets: agent.targets,
+          inheritModels: !!agent.inheritModels,
           switchAtPercent: agent.switchAtPercent,
           rules: agent.rules,
         }
-      : { ...blank, ...initial },
+      : { ...blank, inheritModels: !initial?.targets, ...initial },
   );
-  const [projectId, setProjectId] = useState(startIn);
+  const portrait =
+    draft.avatar ?? (agent ? portraitIndex(agent.id) : nextPortrait(team, projectId));
+  const colorName = COLOR_NAMES[BOT_COLORS.findIndex((hex) => hex === draft.color)];
+  const [showLook, setShowLook] = useState(false);
+  const [readingImage, setReadingImage] = useState(false);
+  const [imageError, setImageError] = useState('');
+  const fileInput = useRef<HTMLInputElement>(null);
+  const onPickImage = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setReadingImage(true);
+    setImageError('');
+    try {
+      const dataUrl = await readAvatarFile(file);
+      set({ avatarImage: dataUrl });
+    } catch (err) {
+      setImageError((err as Error).message);
+    } finally {
+      setReadingImage(false);
+    }
+  };
   const projects = useProjectNames(!!chooseProject);
-  const [accounts, setAccounts] = useState<ProviderAccounts[]>([]);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const ids = useId();
   useEffect(() => {
     if (!dialog.current?.open) dialog.current?.showModal();
-    // Without the account list every model uses this computer's own login.
-    accountsApi.list().then(setAccounts, () => undefined);
   }, []);
-  const chosen = !!agent || !!initial?.targets;
-  useEffect(() => {
-    if (chosen) return;
-    // It takes the place of the first guess only, never of what the owner picked meanwhile.
-    teamApi.newBotModel().then(
-      (t) => t && setDraft((d) => (d.targets === blank.targets ? { ...d, targets: [t] } : d)),
-      () => undefined,
-    );
-  }, [chosen]);
   const set = (patch: Partial<TeamAgentInput>) => setDraft((d) => ({ ...d, ...patch }));
   /** The project whose rules it has now. Without them it would get more rights than the listing says. */
   const [ruledBy, setRuledBy] = useState<number | null>(null);
@@ -118,13 +206,14 @@ export function AgentDialog({
 
   async function save(event: FormEvent) {
     event.preventDefault();
+    if (readingImage) return;
     setSaving(true);
     setError('');
     try {
       onSaved(
         agent
           ? await teamApi.updateAgent(agent.id, draft)
-          : await teamApi.createAgent(projectId, draft),
+          : await teamApi.createAgent(projectId, { ...draft, avatar: portrait }),
       );
       onClose();
     } catch (e) {
@@ -136,16 +225,195 @@ export function AgentDialog({
   return (
     <dialog
       ref={dialog}
-      className="confirm-dialog team-dialog"
+      className="confirm-dialog team-dialog is-bot-drawer"
       aria-labelledby={`${ids}-title`}
+      onClick={(e) => {
+        if (e.target === dialog.current) dialog.current?.close();
+      }}
       onClose={onClose}
     >
       <form onSubmit={save}>
-        <div className="dialog-body">
+        <header className="bot-drawer-head">
           <h2 id={`${ids}-title`}>
             <RobotIcon size={16} className="team-head-icon" />
-            <span>{agent ? `Edit ${agent.name}` : 'New bot'}</span>
+            <span className="truncate">{agent ? `Edit ${agent.name}` : 'New bot'}</span>
           </h2>
+          <button
+            type="button"
+            className="icon-round"
+            aria-label="Close"
+            onClick={() => dialog.current?.close()}
+          >
+            <CloseIcon size={16} />
+          </button>
+        </header>
+        <div className="dialog-body">
+          <div className="bot-appearance">
+            <button
+              type="button"
+              className="bot-appearance-trigger"
+              aria-expanded={showLook}
+              aria-label={showLook ? 'Done' : 'Customize avatar and color'}
+              aria-describedby={`${ids}-picture`}
+              onClick={() => setShowLook((v) => !v)}
+            >
+              <AgentAvatar
+                id={agent?.id ?? 0}
+                size={64}
+                avatar={portrait}
+                image={draft.avatarImage}
+                color={draft.color}
+              />
+              <span className="bot-appearance-summary">
+                <strong>Appearance</strong>
+                <span className="muted" id={`${ids}-picture`}>
+                  {readingImage
+                    ? 'Reading image…'
+                    : draft.avatarImage
+                      ? 'Custom image'
+                      : PORTRAITS[portrait]}
+                  {draft.color && ` · ${colorName ?? draft.color}`}
+                </span>
+              </span>
+              <span className="btn btn-sm">{showLook ? 'Done' : 'Customize'}</span>
+            </button>
+            {showLook && (
+              <div className="bot-appearance-panel" role="region" aria-label="Bot appearance">
+                <div className="bot-appearance-section">
+                  <div className="bot-appearance-row">
+                    <strong>Portrait</strong>
+                    <div className="bot-appearance-actions">
+                      <input
+                        ref={fileInput}
+                        type="file"
+                        accept="image/png,image/jpeg,image/gif,image/webp"
+                        hidden
+                        onChange={(e) => void onPickImage(e)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={readingImage}
+                        onClick={() => fileInput.current?.click()}
+                      >
+                        <ImageIcon size={14} /> {draft.avatarImage ? 'Replace' : 'Upload'}
+                      </button>
+                      {draft.avatarImage && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={readingImage}
+                          onClick={() => {
+                            setImageError('');
+                            set({ avatarImage: null });
+                          }}
+                        >
+                          <TrashIcon size={14} /> Remove
+                        </button>
+                      )}
+                      {!draft.avatarImage && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={readingImage}
+                          onClick={() => {
+                            setImageError('');
+                            const next = portraitIndex(
+                              portrait + 1 + Math.floor(Math.random() * (CREW_AVATAR_COUNT - 1)),
+                            );
+                            set({ avatar: next, color: accentForPortrait(next) });
+                          }}
+                        >
+                          <RefreshIcon size={13} /> Random
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="bot-avatar-grid" role="group" aria-label="Crew portraits">
+                    {PORTRAITS.map((name, idx) => {
+                      const selected = !draft.avatarImage && portrait === idx;
+                      return (
+                        <button
+                          key={name}
+                          type="button"
+                          className="bot-avatar-pick"
+                          aria-label={name}
+                          title={name}
+                          aria-pressed={selected}
+                          disabled={readingImage}
+                          onClick={() => {
+                            setImageError('');
+                            set({ avatar: idx, avatarImage: null, color: accentForPortrait(idx) });
+                          }}
+                        >
+                          <AgentAvatar id={idx} size={56} />
+                          {selected && (
+                            <span className="bot-avatar-check">
+                              <CheckIcon size={12} />
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="bot-appearance-section">
+                  <strong>Accent color</strong>
+                  <div className="bot-color-grid" role="group" aria-label="Accent color">
+                    <button
+                      type="button"
+                      className="bot-color-swatch is-auto"
+                      aria-label="Default color"
+                      aria-pressed={!draft.color}
+                      title="Default"
+                      onClick={() => set({ color: null })}
+                    >
+                      <span />
+                    </button>
+                    {BOT_COLORS.map((hex, index) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        className="bot-color-swatch"
+                        aria-label={COLOR_NAMES[index]}
+                        aria-pressed={draft.color === hex}
+                        title={COLOR_NAMES[index]}
+                        onClick={() => {
+                          const match = portraitForAccent(hex);
+                          set({
+                            color: hex,
+                            ...(match >= 0 ? { avatar: match, avatarImage: null } : {}),
+                          });
+                        }}
+                      >
+                        <span style={{ background: hex }} />
+                      </button>
+                    ))}
+                    <label className="bot-color-swatch is-custom" title="Custom color">
+                      {draft.color && !colorName ? (
+                        <span className="is-selected" style={{ background: draft.color }} />
+                      ) : (
+                        <span>
+                          <PlusIcon size={14} />
+                        </span>
+                      )}
+                      <input
+                        type="color"
+                        aria-label="Custom color"
+                        value={draft.color ?? BOT_COLORS[6]}
+                        onChange={(e) => set({ color: e.target.value.toLowerCase() })}
+                      />
+                    </label>
+                  </div>
+                </div>
+              </div>
+            )}
+            {imageError && (
+              <div className="error-banner" role="alert">
+                {imageError}
+              </div>
+            )}
+          </div>
           {suggestedBy && (
             <div className="team-notice is-inline">
               {agent
@@ -185,46 +453,45 @@ export function AgentDialog({
             <textarea
               id={`${ids}-about`}
               className="textarea"
-              rows={4}
+              rows={3}
               maxLength={8000}
               placeholder="Build the features I ask for, and test them before saying they are done."
               value={draft.instructions}
               onChange={(e) => set({ instructions: e.target.value })}
             />
           </div>
-          <TargetList
-            legend="Runs on"
-            targets={draft.targets}
-            providers={TEAM_PROVIDERS}
-            accounts={accounts}
-            max={1 + MAX_BACKUPS}
-            onChange={(targets) => set({ targets })}
+          <ModelFields
+            kind="bot"
+            projectId={projectId}
+            plan={draft}
+            following={!!draft.inheritModels}
+            onChange={({ targets, switchAtPercent }, inheritModels) =>
+              set({ targets, switchAtPercent, inheritModels })
+            }
           />
           <details className="team-more">
-            <summary>More options: role, when to use a backup</summary>
-            <div className="field">
-              <label htmlFor={`${ids}-role`}>Role, shown next to its name</label>
-              <input
-                id={`${ids}-role`}
-                className="input"
-                maxLength={40}
-                placeholder="Reviewer"
-                value={draft.title}
-                onChange={(e) => set({ title: e.target.value })}
-              />
-            </div>
-            <div className="field">
-              <label>Use a backup</label>
-              <Dropdown
-                label="Use a backup"
-                value={draft.switchAtPercent ?? 0}
-                options={SWITCH_WHEN}
-                onChange={(value) => set({ switchAtPercent: value || null })}
-              />
+            <summary>
+              <ChevronRightIcon size={14} className="team-more-chevron" />
+              <span>Role</span>
+              {draft.title.trim() && <span className="team-more-meta">{draft.title.trim()}</span>}
+            </summary>
+            <div className="team-more-body">
+              <div className="field">
+                <label htmlFor={`${ids}-role`}>Role, shown next to its name</label>
+                <input
+                  id={`${ids}-role`}
+                  className="input"
+                  maxLength={40}
+                  placeholder="Reviewer"
+                  value={draft.title}
+                  onChange={(e) => set({ title: e.target.value })}
+                />
+              </div>
             </div>
           </details>
           <OwnRules
             projectId={projectId}
+            browserOverride={agent?.browserOverride}
             others={team.filter((a) => a.projectId === projectId && a.id !== agent?.id)}
             rules={draft.rules}
             onChange={(rules) => set({ rules })}
@@ -242,7 +509,11 @@ export function AgentDialog({
           <button type="button" className="btn" onClick={() => dialog.current?.close()}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary" disabled={saving || waits}>
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={saving || waits || readingImage}
+          >
             {agent ? 'Save' : 'Create bot'}
           </button>
         </div>

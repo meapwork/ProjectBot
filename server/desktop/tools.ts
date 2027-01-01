@@ -6,6 +6,7 @@ import {
   type BatchStep,
   type BotDesktops,
   type Click,
+  type DesktopProgress,
   type Step,
 } from './service.js';
 
@@ -243,23 +244,34 @@ export async function callDesktopTool(
   threadId: number,
   name: string,
   args: Record<string, unknown>,
+  progress?: DesktopProgress,
 ): Promise<ToolContent[]> {
-  const said = await (async (): Promise<string | { text: string; image: string }> => {
+  const said = await (async (): Promise<string | { text: string; image?: string }> => {
     switch (name) {
       case 'desktop_apps':
         return desktops.apps(threadId);
-      case 'desktop_open':
-        return desktops.open(threadId, shapes.open.parse(args).app);
+      case 'desktop_open': {
+        const reading = await desktops.open(threadId, shapes.open.parse(args).app);
+        if (progress) {
+          progress.completed = 1;
+          progress.reading = reading;
+        }
+        return reading;
+      }
       case 'desktop_read':
         return desktops.read(threadId, shapes.read.parse(args).find);
       case 'desktop_press':
-        return desktops.act(threadId, { do: 'press', ...shapes.press.parse(args) } as Step);
+        return desktops.act(
+          threadId,
+          { do: 'press', ...shapes.press.parse(args) } as Step,
+          progress,
+        );
       case 'desktop_type':
-        return desktops.act(threadId, { do: 'type', ...shapes.type.parse(args) } as Step);
+        return desktops.act(threadId, { do: 'type', ...shapes.type.parse(args) } as Step, progress);
       case 'desktop_key':
-        return desktops.act(threadId, { do: 'key', ...shapes.key.parse(args) });
+        return desktops.act(threadId, { do: 'key', ...shapes.key.parse(args) }, progress);
       case 'desktop_steps':
-        return desktops.steps(threadId, stepsOf(args));
+        return desktops.steps(threadId, stepsOf(args), progress);
       case 'desktop_scroll': {
         const { direction, n, x, y } = shapes.scroll.parse(args);
         const spot = x !== undefined && y !== undefined ? { x, y } : undefined;
@@ -271,13 +283,14 @@ export async function callDesktopTool(
       }
       case 'desktop_click_at': {
         const { x, y, how, to } = shapes.clickAt.parse(args);
-        return desktops.clickAt(threadId, x, y, how as Click, to);
+        return desktops.clickAt(threadId, x, y, how as Click, to, progress);
       }
       default:
         throw new Error(`Unknown tool ${name}`);
     }
   })();
   if (typeof said === 'string') return [{ type: 'text', text: said }];
+  if (!said.image) return [{ type: 'text', text: said.text }];
   return [
     { type: 'text', text: said.text },
     { type: 'image', mimeType: 'image/jpeg', data: said.image },

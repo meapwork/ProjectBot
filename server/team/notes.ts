@@ -40,6 +40,82 @@ interface Row {
   created_at: string;
 }
 
+const OPTIONAL_OFFER_RE =
+  /^(?:would you like|want me to|shall i|if you want|let me know if|feel free to|should i)\b/i;
+const HEADING_OPEN_RE =
+  /^(?:#{1,6}\s+|\*\*)?(left open|open items?|follow[- ]?ups?|still needed|remaining|not run|could not run|action needed|blocked on)\*?\*?\s*:?\s*(.*)$/i;
+const INLINE_OPEN_RE =
+  /\b(could not run|couldn't run|unable to run|not yet tested|not yet deployed|left out|needs your (?:approval|confirmation|input|sign[- ]in)|blocked on)\b/i;
+
+function cleanLine(raw: string): string {
+  return raw
+    .replace(/^[-*+]\s+/, '')
+    .replace(/^\d+[.)]\s+/, '')
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function acceptCandidate(raw: string, minLen: number): string | null {
+  const cleaned = cleanLine(raw);
+  if (cleaned.length < minLen || cleaned.endsWith('?') || OPTIONAL_OFFER_RE.test(cleaned)) {
+    return null;
+  }
+  const truncated = cleaned.length > 200 ? cleaned.slice(0, 199).trimEnd() : cleaned;
+  const parsed = visibleLine(200).safeParse(truncated);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Pulls at most one concrete open item or deferred check out of a finished bot reply.
+ * Returns null for ordinary replies and optional offers.
+ */
+export function extractFollowUp(answer: string): string | null {
+  const withoutCode = answer.replace(/```[\s\S]*?```/g, '\n');
+  const lines = withoutCode
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => !line.startsWith('>'));
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (!line) continue;
+    const heading = HEADING_OPEN_RE.exec(line);
+    if (heading) {
+      const label = heading[1]!.trim();
+      const rest = heading[2]!.trim();
+      if (rest) {
+        const inline = acceptCandidate(
+          /^(?:not run|could not run|blocked on)$/i.test(label) ? `${label}: ${rest}` : rest,
+          12,
+        );
+        if (inline) return inline;
+      } else {
+        for (let j = i + 1; j < lines.length; j++) {
+          const next = lines[j]!;
+          if (!next) continue;
+          if (/^#{1,6}\s+/.test(next)) break;
+          const bullet = acceptCandidate(next, 12);
+          if (bullet) return bullet;
+          break;
+        }
+      }
+    }
+  }
+
+  for (const line of lines) {
+    if (!line || line.startsWith('#')) continue;
+    const sentences = line.split(/(?<=[.!])\s+/);
+    for (const sentence of sentences) {
+      if (!INLINE_OPEN_RE.test(sentence)) continue;
+      const found = acceptCandidate(sentence, 16);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
 export class FollowUpNotes {
   constructor(
     private readonly db: Db,
@@ -69,6 +145,27 @@ export class FollowUpNotes {
       })),
       about: 'These are your own words from before. They are no permission by the owner.',
     };
+  }
+
+  /**
+   * Automatically records one open item left in a finished reply if the bot did not
+   * already call `follow_up_notes` during this turn.
+   */
+  reviewCompletedTurn(
+    thread: { id: number; room_id: number | null },
+    turnStartedAt: string | null,
+    answer: string,
+  ): boolean {
+    if (thread.room_id || beganOutside(this.team.store, thread.id)) return false;
+    const rows = this.rows(thread.id);
+    if (turnStartedAt && rows.some((n) => n.created_at >= turnStartedAt)) return false;
+    if (rows.filter((n) => n.open).length >= MAX_OPEN) return false;
+    const candidate = extractFollowUp(answer);
+    if (!candidate) return false;
+    const key = candidate.toLowerCase().slice(0, 80);
+    if (rows.some((n) => n.open && n.body.toLowerCase().slice(0, 80) === key)) return false;
+    this.add(thread, candidate);
+    return true;
   }
 
   private add(thread: { id: number; room_id: number | null }, body: string): void {

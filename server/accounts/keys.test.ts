@@ -75,7 +75,7 @@ describe('OpenCode logins by key', () => {
     const account = JSON.parse(text) as CliAccount;
     expect(account).toMatchObject({ label: 'Work', status: 'ready', plan: 'Go' });
     expect(account.usage?.windows[0]?.usedPercent).toBe(20);
-    const listed = JSON.stringify(await service.list());
+    const listed = JSON.stringify(await service.list('opencode'));
     // What a session saves with itself.
     expect(service.env(account.id)).toEqual({});
     expect(service.homeEnv(account.id!)).toEqual({});
@@ -87,6 +87,18 @@ describe('OpenCode logins by key', () => {
     const saved = files.map((f) => readFileSync(path.join(dir, f), 'latin1')).join();
     for (const place of [text, listed, saved]) expect(place).not.toContain(KEY);
     expect(await keyOf(account.id!)).toBe(KEY);
+  });
+
+  it('counts added keys toward the cap, but allows replacing a key at the cap', async () => {
+    const { id } = await service.saveKey(at, KEY);
+    const add = db.prepare(
+      "INSERT INTO cli_accounts(provider_id,label,created_at) VALUES ('opencode',?,?)",
+    );
+    for (let i = 2; i < 100; i++) add.run(String(i), new Date().toISOString());
+    await expect(service.saveKey(at, 'fake-go-key-two')).rejects.toThrow('up to 100 accounts');
+    expect(await keyOf(id!)).toBe(KEY);
+    await service.saveKey(id!, 'fake-go-key-two');
+    expect(await keyOf(id!)).toBe('fake-go-key-two');
   });
 
   it('saves nothing of a key that was refused or could not be checked', async () => {
@@ -113,6 +125,20 @@ describe('OpenCode logins by key', () => {
       service.saveKey({ ...at, label: 'Again' }, KEY),
     ]);
     expect(both.map((b) => b.status).sort()).toEqual(['fulfilled', 'rejected']);
+  });
+
+  it('uses the saved Go login outside a pool and respects explicit pins and other models', async () => {
+    const one = await service.saveKey(at, KEY);
+    const two = await service.saveKey({ ...at, label: 'Home' }, 'fake-go-key-two');
+    const go = { model: 'opencode-go/glm' };
+    expect(service.inTurn('opencode', go)).toEqual([one.id]);
+    expect(service.pick('opencode', { ...go, pinned: 'computer' })).toBeNull();
+    expect(service.pick('opencode', { ...go, pinned: two.id })).toBe(two.id);
+    expect(service.pick('opencode', { ...go, avoid: () => true })).toBeUndefined();
+    expect(service.pick('opencode', { model: 'other/model' })).toBeNull();
+    expect(
+      (await service.list('opencode'))[0]!.accounts.filter((a) => a.inUse).map((a) => a.id),
+    ).toEqual([one.id]);
   });
 
   it('gives each login its own key, and takes turns when one is used up', async () => {

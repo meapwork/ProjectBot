@@ -23,7 +23,7 @@ import {
   getProvider,
   supportsAutonomy,
 } from './providers.js';
-import { parseNpmShim, resolveArgv } from './resolve.js';
+import { parseNpmShim, parsePowerShellShim, resolveArgv } from './resolve.js';
 
 const NODE = process.execPath;
 const PROMPT = 'Task PM-1: do it\n\nmulti-line "quoted" & <special>';
@@ -65,6 +65,20 @@ describe('buildDispatchArgv', () => {
       PROMPT,
     ]);
     expect(buildInteractiveArgv(getProvider('grok')!)).toEqual(['grok']);
+    expect(
+      buildDispatchArgv(getProvider('muse')!, '--example', 'read', [], null, {
+        model: 'muse-spark-1.3',
+      }),
+    ).toEqual([
+      'muse',
+      'exec',
+      '--model',
+      'muse-spark-1.3',
+      '--disable-write',
+      '--disable-shell',
+      '--',
+      '--example',
+    ]);
     expect(buildResumeArgv(getProvider('grok')!)).toBeNull();
     expect(supportsAutonomy(getProvider('grok')!, 'read')).toBe(true);
     expect(supportsAutonomy(getProvider('grok')!, 'full')).toBe(true);
@@ -124,6 +138,33 @@ describe('Windows npm shim unwrapping', () => {
     expect(parseNpmShim(shim, dir)).toEqual([
       path.join(dir, 'node_modules', 'opencode-ai', 'bin', 'opencode.exe'),
     ]);
+  });
+
+  it('runs PowerShell launcher shims directly without cmd.exe and rejects traversal', () => {
+    const museDir = path.join('S:', 'Program Files', 'MuseCode');
+    const shim =
+      '@echo off\r\nsetlocal\r\n"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0.muse-launcher.ps1" %*\r\nexit /b %ERRORLEVEL%\r\n';
+    const parsed = parsePowerShellShim(shim, museDir);
+    expect(parsed).toEqual([
+      path.join(
+        process.env.SystemRoot || 'C:\\Windows',
+        'System32',
+        'WindowsPowerShell',
+        'v1.0',
+        'powershell.exe',
+      ),
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      path.join(museDir, '.muse-launcher.ps1'),
+    ]);
+    expect(
+      parsePowerShellShim('powershell.exe -NoProfile -File "%~dp0..\\outside.ps1" %*\r\n', museDir),
+    ).toBeNull();
+    expect(
+      parsePowerShellShim('powershell.exe -NoProfile -File "%~dp0run.bat" %*\r\n', museDir),
+    ).toBeNull();
   });
 
   it('refuses batch files it cannot unwrap', () => {

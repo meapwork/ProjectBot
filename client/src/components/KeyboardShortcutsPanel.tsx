@@ -101,9 +101,8 @@ export function KeyboardShortcutsPanel({ onError }: { onError: (message: string)
         )}
       </div>
       <p className="faint shortcuts-intro">
-        Act on the selected item without the mouse; the key also shows in each button&rsquo;s
-        tooltip. Keys with Ctrl, Alt or ⌘ also work while its terminal has focus; other keys only
-        work outside text fields and terminals.
+        On Bots, the list keys move between visible bots across projects. In a session list they
+        move between sessions. Keys with Ctrl, Alt or ⌘ also work while a terminal has focus.
       </p>
       {groups.map((group) => (
         <div key={group} className="shortcuts-group">

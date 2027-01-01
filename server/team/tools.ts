@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { BODY_CHARS, type TeamService } from './service.js';
 
 // The messaging tools an agent's CLI gets (server/boardMcp.ts). Who is calling comes from the
-// session's own grant, so an agent can only speak for itself and only within its project.
+// session's own grant. Only a link set by the owner opens a destination outside its project.
 
 const text = { type: 'string', minLength: 1, maxLength: BODY_CHARS };
 const schema = (properties: object, required: string[] = []) => ({
@@ -16,13 +16,13 @@ export const TEAM_TOOLS = [
   {
     name: 'list_agents',
     description:
-      'The agents of this project: names, what they do, which threads they have and whether each is idle, working or waiting. Also says who you are.',
+      'The agents of this project, their threads and status, and who you are. When the owner links other projects, linked lists the names, projects and exact addresses you may message there.',
     inputSchema: schema({}),
   },
   {
     name: 'send_message',
     description:
-      'Send work, a question or news to other agents of this project. `to` takes names from list_agents: "Forge" is its main thread, "Forge / Pricing page" a side thread. Each agent sees only your message, so include the goal, the facts and what a good answer has. With expectsReply (the default) finish your turn after sending: the answers start a new turn here, together when you asked several at once. Use expectsReply false for news. Give newThreadTitle to start separate work in one agent without disturbing its main thread.',
+      'Send work, a question or news. Use names from list_agents in `to`. "Forge" is a local main thread, "Forge / Pricing page" a local side thread. For another project use only an exact linked address from list_agents. Include the goal, facts and what a good answer has. With expectsReply (the default) finish your turn after sending. The answers start a new turn here, together when you asked several at once. Use expectsReply false for news. Give newThreadTitle to start separate work with one local agent.',
     inputSchema: schema(
       {
         to: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 8 },
@@ -48,7 +48,7 @@ export const TEAM_TOOLS = [
   {
     name: 'read_conversation',
     description:
-      'Read the newest part of the conversation of another agent, by the same names as send_message. Works only when the owner allows it. To know what it thinks, ask it with send_message.',
+      'Read the newest part of another conversation in this project when the owner allows it. Linked addresses cannot read chats. To know what an agent thinks, ask it with send_message.',
     inputSchema: schema({ from: { type: 'string', minLength: 1, maxLength: 160 } }, ['from']),
   },
   {

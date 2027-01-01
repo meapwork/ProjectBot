@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { openDb } from '../db.js';
 import { insertProject } from '../store.js';
 import { FollowUps } from './followUps.js';
-import { FollowUpNotes } from './notes.js';
+import { extractFollowUp, FollowUpNotes } from './notes.js';
 import type { TeamService } from './service.js';
 import { TeamStore } from './store.js';
 
@@ -103,4 +103,67 @@ it('lists what every bot left open, newest first, without archived chats', () =>
   expect(notes.all()).toHaveLength(1);
   db.prepare("UPDATE team_threads SET archived_at = 'x' WHERE id = ?").run(side);
   expect(notes.all()).toEqual([]);
+});
+
+it('extracts concrete open items and ignores normal answers, offers, code, and quotes', () => {
+  expect(
+    extractFollowUp('Done. Tests pass.\n\nLeft open: Test Telegram with a real bot token.'),
+  ).toBe('Test Telegram with a real bot token.');
+  expect(
+    extractFollowUp('Changes pushed.\n\n## Action needed\n- Sign in to Cloudflare and deploy.'),
+  ).toBe('Sign in to Cloudflare and deploy.');
+  expect(extractFollowUp('Finished the refactor. Could not run the Windows installer build.')).toBe(
+    'Could not run the Windows installer build.',
+  );
+  expect(extractFollowUp('Everything is updated and all tests pass.')).toBeNull();
+  expect(extractFollowUp('Done. Would you like me to update the README next?')).toBeNull();
+  expect(
+    extractFollowUp('```md\nLeft open: Not a real follow-up\n```\n> Left open: Quoted.'),
+  ).toBeNull();
+});
+
+it('reviews completed turns proactively without duplicating bot notes or exceeding limits', async () => {
+  const thread = store.thread(main)!;
+  expect(
+    notes.reviewCompletedTurn(
+      thread,
+      '2026-12-30T00:00:00.000Z',
+      'All set.\n\nLeft open: Run the live deploy check on projectbot.me.',
+    ),
+  ).toBe(true);
+  expect(notes.all()).toMatchObject([
+    { threadId: main, text: 'Run the live deploy check on projectbot.me.' },
+  ]);
+  expect((await followUps.list(project, main)).items[0]?.title).toBe(
+    'Run the live deploy check on projectbot.me.',
+  );
+
+  // Duplicate is ignored.
+  expect(
+    notes.reviewCompletedTurn(
+      thread,
+      '2026-12-30T00:00:00.000Z',
+      'Left open: Run the live deploy check on projectbot.me.',
+    ),
+  ).toBe(false);
+
+  // If the bot already wrote a note during the turn, review skips.
+  const before = new Date(Date.now() - 5000).toISOString();
+  add(main, 'Bot already noted this');
+  expect(
+    notes.reviewCompletedTurn(thread, before, 'Left open: Something else from the reply.'),
+  ).toBe(false);
+
+  // Channels and MAX_OPEN are skipped cleanly.
+  expect(
+    notes.reviewCompletedTurn({ id: main, room_id: 9 }, null, 'Left open: Ignored in channel.'),
+  ).toBe(false);
+  add(side, 'One');
+  add(side, 'Two');
+  add(side, 'Three');
+  add(side, 'Four');
+  add(side, 'Five');
+  expect(
+    notes.reviewCompletedTurn(store.thread(side)!, null, 'Left open: Sixth item should skip.'),
+  ).toBe(false);
 });

@@ -89,6 +89,14 @@ export const backupAlerts = (text: string | null | undefined): InboxAlert[] =>
       ]
     : [];
 
+/** A nearly full drive. It comes back once a day while it stays so. */
+export const diskKey = (text: string, now: number): string =>
+  `disk:${new Date(now).toDateString()}:${text}`;
+export const diskAlerts = (text: string | null | undefined, now: number): InboxAlert[] =>
+  text
+    ? [{ key: diskKey(text, now), title: 'The disk is nearly full', body: text, path: '/bots' }]
+    : [];
+
 export const browserAlerts = (browsers: readonly SiteBrowser[] | undefined): InboxAlert[] =>
   (browsers ?? []).map((b) => ({
     key: `browser:${b.id}`,

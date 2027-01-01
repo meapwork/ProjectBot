@@ -3,16 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PreviewStreamState } from '../../../shared/types';
 import { api } from '../api';
-import {
-  InputQueue,
-  PreviewStream,
-  frameUrl,
-  inputInFlight,
-  modifiersOf,
-  parseFeed,
-  streamPath,
-  toStreamPoint,
-} from './PreviewStream';
+import { PreviewStream, parseFeed, streamPath } from './PreviewStream';
+import { InputQueue, frameUrl, inputInFlight, modifiersOf, toStreamPoint } from './useBrowserInput';
 
 vi.mock('../api', () => ({
   api: {

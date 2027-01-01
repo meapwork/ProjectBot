@@ -33,8 +33,9 @@ import { specialistsApi } from '../components/specialistsApi';
 import { serialPoll } from '../lib/serialPoll';
 import { Changes } from './Changes';
 import { Did } from './Did';
-import { useKept } from './useKept';
-import { AgentAvatar } from './AgentAvatar';
+import { LiveSteps, TaskList } from './LiveSteps';
+import { prefetchKept, useKept } from './useKept';
+import { TeamAvatar } from './AgentAvatar';
 import { AskCard } from './AskCard';
 import { BrowserPanel } from './BrowserPanel';
 import { Composer, JumpToBottom, PageCard, Relay, Status, SubagentCall } from './Conversation';
@@ -53,7 +54,7 @@ export function RoomFaces({ room, compact = false }: { room: Room; compact?: boo
   return (
     <span className={`room-faces${compact ? ' is-compact' : ''}`} aria-hidden="true">
       {room.members.slice(0, 2).map((m) => (
-        <AgentAvatar key={m.agentId} id={m.agentId} size={size} />
+        <TeamAvatar key={m.agentId} id={m.agentId} size={size} />
       ))}
     </span>
   );
@@ -72,11 +73,18 @@ export function RoomRow({
   onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void;
 }) {
   const unread = current ? 0 : room.unread;
+  const warm = () => {
+    if (current) return;
+    prefetchKept(`room ${room.id}`, () => teamApi.posts(room.id));
+    prefetchKept(`room calls ${room.id}`, () => specialistsApi.runsOfRoom(room.id));
+  };
   return (
     <button
       type="button"
       className={`team-row${unread ? ' is-unread' : ''}`}
       aria-current={current || undefined}
+      onPointerEnter={warm}
+      onFocus={warm}
       onClick={onOpen}
       onContextMenu={onContextMenu}
     >
@@ -193,7 +201,12 @@ export function RoomView({
   useEffect(() => {
     if (visible && room.unread > 0) void teamApi.readRoom(room.id).catch(() => undefined);
   }, [visible, room.id, room.unread]);
-  const moving = room.members.map((m) => `${m.state}${m.live.length}${m.asks.length}`).join();
+  const moving = room.members
+    .map(
+      (m) =>
+        `${m.state}:${m.live.length}:${m.asks.length}:${m.progress?.count ?? 0}:${m.progress?.recent.at(-1)?.detail?.length ?? 0}`,
+    )
+    .join();
   const sig = `${room.id}:${posts?.length ?? 0}:${moving}`;
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -346,7 +359,7 @@ export function RoomView({
                 <div className="team-hello">
                   <span className="room-faces is-large" aria-hidden="true">
                     {room.members.slice(0, 4).map((m) => (
-                      <AgentAvatar key={m.agentId} id={m.agentId} size={64} />
+                      <TeamAvatar key={m.agentId} id={m.agentId} size={64} />
                     ))}
                   </span>
                   <h3>Say what you need</h3>
@@ -390,10 +403,32 @@ export function RoomView({
               ))}
               {room.members.map((m) => (
                 <Fragment key={m.threadId}>
+                  {m.state === 'working' && m.progress?.tasks && (
+                    <TaskList key={m.progress.startedAt} tasks={m.progress.tasks} who={m.name} />
+                  )}
                   {m.live && (
                     <Said id={m.agentId} name={m.name} live>
                       {renderText(m.live)}
                     </Said>
+                  )}
+                  {m.state === 'working' && m.progress && m.progress.recent.length > 0 && (
+                    <div className="team-now is-working" role="status">
+                      <span className="team-dots" aria-hidden="true">
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                      <LiveSteps
+                        key={`${m.threadId}-${m.progress.startedAt ?? ''}`}
+                        agentId={m.agentId}
+                        progress={m.progress}
+                        who={m.name}
+                        onToggle={() => {
+                          const el = scroller.current;
+                          if (el && following.current) el.scrollTop = el.scrollHeight;
+                        }}
+                      />
+                    </div>
                   )}
                   {m.browser && (
                     <PageCard
@@ -435,13 +470,6 @@ export function RoomView({
                           ? `${names(waiting.map((m) => m.name))} ${waiting.length > 1 ? 'wait' : 'waits'} for an answer`
                           : 'Getting started'}
                   </span>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => void act(() => teamApi.stopRoom(room.id))}
-                  >
-                    Stop all
-                  </button>
                 </div>
               )}
             </div>
@@ -466,6 +494,7 @@ export function RoomView({
           bots={picked === -1 ? room.members.map((m) => m.agentId) : [picked || (room.leadId ?? 0)]}
           idea={waits.idea}
           onStop={room.busy ? () => void act(() => teamApi.stopRoom(room.id)) : undefined}
+          stopLabel="Stop all"
           mentions={[
             ...(lead
               ? [
@@ -473,7 +502,7 @@ export function RoomView({
                     id: lead.agentId,
                     name: lead.name,
                     sub: 'Leads this channel',
-                    icon: <AgentAvatar id={lead.agentId} size={22} />,
+                    icon: <TeamAvatar id={lead.agentId} size={22} />,
                   },
                 ]
               : []),
@@ -482,7 +511,7 @@ export function RoomView({
               .map((m) => ({
                 id: m.agentId,
                 name: m.name,
-                icon: <AgentAvatar id={m.agentId} size={22} />,
+                icon: <TeamAvatar id={m.agentId} size={22} />,
               })),
             {
               id: -1,
@@ -503,7 +532,7 @@ export function RoomView({
                     {
                       value: 0,
                       label: lead ? `To ${lead.name}, who leads` : 'To the lead',
-                      icon: lead ? <AgentAvatar id={lead.agentId} size={18} /> : undefined,
+                      icon: lead ? <TeamAvatar id={lead.agentId} size={18} /> : undefined,
                     },
                     { value: -1, label: 'To everyone', icon: <TeamIcon size={16} /> },
                     ...room.members
@@ -511,7 +540,7 @@ export function RoomView({
                       .map((m) => ({
                         value: m.agentId,
                         label: `To ${m.name}`,
-                        icon: <AgentAvatar id={m.agentId} size={18} />,
+                        icon: <TeamAvatar id={m.agentId} size={18} />,
                       })),
                   ]}
                   onChange={setTo}
@@ -591,14 +620,16 @@ function Said({
 }) {
   return (
     <article className={`team-answer${live ? ' is-live' : ''}`} aria-hidden={live || undefined}>
-      <AgentAvatar id={id} size={32} />
+      <TeamAvatar id={id} size={32} />
       <div>
-        <div className="team-answer-head">
-          <strong>{name}</strong>
-          {at && <time dateTime={at}>{clock(at)}</time>}
-          {copy && <CopyButton text={copy} what="answer" />}
+        <div className="team-answer-bubble">
+          <div className="team-answer-head">
+            <strong>{name}</strong>
+            {at && <time dateTime={at}>{clock(at)}</time>}
+            {copy && <CopyButton text={copy} what="answer" />}
+          </div>
+          <div className="team-text">{children}</div>
         </div>
-        <div className="team-text">{children}</div>
       </div>
     </article>
   );
@@ -628,6 +659,8 @@ const Post = memo(function Post({
       </p>
     );
   if (!p.author) {
+    if (p.parts.length > 0 && p.parts.every((m) => m.again && !m.answer && !m.work && !m.did))
+      return null;
     const over = p.parts.length > 0 && p.parts.every((m) => m.endedAt);
     const toLead = p.to.length === 1 && p.to[0]!.agentId === leadId;
     return (
@@ -656,7 +689,7 @@ const Post = memo(function Post({
               onDismiss={() => setDeleting(false)}
               label="Delete this message"
               heading="Delete this message and what was said for it?"
-              message="The bots’ answers go too, and what they asked each other for it. Every bot here goes on from a summary of the rest. This cannot be undone. The AI tools’ own history and notes on this computer and the services behind them may still have it, so change a password that was in it."
+              message="The bots’ answers go too, and what they asked each other for it. Every bot here goes on from a summary of the rest. This cannot be undone. The AI providers’ own history and notes on this computer and the services behind them may still have it, so change a password that was in it."
               onConfirm={async () => {
                 await teamApi.removeMessage(p.parts[0]!.id);
                 await act(async () => undefined);

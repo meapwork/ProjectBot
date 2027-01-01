@@ -59,6 +59,15 @@ pub struct Card {
     pub id: i64,
     pub key: String,
     pub title: String,
+    /// Its notes.
+    #[serde(default)]
+    pub description: String,
+    /// The project it belongs to. 0: none, a card of the board for all projects.
+    #[serde(default, rename = "projectId")]
+    pub project_id: i64,
+    /// Only the board for all projects says it.
+    #[serde(default, rename = "projectName")]
+    pub project_name: Option<String>,
     pub status: String,
     pub position: f64,
 }
@@ -74,6 +83,98 @@ pub struct Thread {
     pub state: String,
     #[serde(default)]
     pub unread: i64,
+    /// What its bot waits for the owner to allow or answer.
+    #[serde(default)]
+    pub asks: Vec<Ask>,
+    /// Its bot's own browser, when a page is open in it.
+    #[serde(default)]
+    pub browser: Option<Page>,
+    /// The apps of this computer its bot works in, or wants to (Screen Use).
+    #[serde(default)]
+    pub desktop: Option<Apps>,
+}
+
+/// A page in a bot's own browser, as `browser` of `TeamThread` in `shared/team.ts`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Page {
+    pub title: String,
+    pub url: String,
+    /// bot or owner: who works in it now.
+    pub control: String,
+    /// What the bot needs the owner for.
+    pub asked: Option<String>,
+    pub wants_sign_in: bool,
+    /// The id of the question whether it may use a saved sign-in.
+    pub sign_in: Option<String>,
+    /// The id of a press that pays, sends, publishes or deletes, waiting for a yes.
+    pub press: Option<String>,
+    /// Something the bot marked on the page for the owner.
+    pub mark: Option<String>,
+}
+
+/// What a bot does in the apps of this computer, as `DesktopState` in `shared/desktop.ts`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Apps {
+    pub asked: Option<AppAsk>,
+}
+
+/// May it use this app (app), or press this (press).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AppAsk {
+    pub id: String,
+    pub kind: String,
+    pub text: String,
+    #[serde(default)]
+    pub about: String,
+}
+
+/// Something a bot waits for the owner to allow or answer, as `BotAsk` in `shared/team.ts`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Ask {
+    pub id: String,
+    /// approval or question.
+    pub kind: String,
+    #[serde(default)]
+    pub title: String,
+    /// The command, file or address it is about.
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub files: Vec<AskFile>,
+    #[serde(default)]
+    pub questions: Vec<AskQuestion>,
+}
+
+/// A file a bot wants to change.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AskFile {
+    pub path: String,
+    /// add, change or delete.
+    pub kind: String,
+    pub patch: Option<String>,
+    #[serde(default)]
+    pub cut: bool,
+    /// outside or guarded.
+    pub place: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AskQuestion {
+    pub id: String,
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<AskOption>,
+    #[serde(default)]
+    pub several: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AskOption {
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -83,7 +184,37 @@ pub struct Bot {
     pub name: String,
     #[serde(default)]
     pub title: String,
+    #[serde(default)]
+    pub instructions: String,
+    /// Its models, when it moves on and its rules, kept as they came: the form gives them back.
+    #[serde(default)]
+    pub targets: serde_json::Value,
+    #[serde(default)]
+    pub switch_at_percent: serde_json::Value,
+    #[serde(default)]
+    pub rules: serde_json::Value,
     pub threads: Vec<Thread>,
+}
+
+/// The AI tools with their names for people, in the owner's order (`TOOL_ORDER`, `shared/tools.ts`).
+pub const TOOLS: [(&str, &str); 10] = [
+    ("claude", "Claude Code"),
+    ("codex", "Codex"),
+    ("antigravity", "Antigravity"),
+    ("grok", "Grok"),
+    ("muse", "Muse"),
+    ("opencode", "OpenCode"),
+    ("copilot", "GitHub Copilot"),
+    ("cline", "Cline"),
+    ("devin", "Devin"),
+    ("mistral", "Mistral Vibe"),
+];
+
+pub fn tool_name(id: &str) -> &str {
+    TOOLS
+        .iter()
+        .find(|(tool, _)| *tool == id)
+        .map_or(id, |(_, name)| name)
 }
 
 /// The bots of one project.
@@ -261,6 +392,52 @@ impl Server {
         self.json("PATCH", &format!("/api/cards/{card}"), Some(&body))
     }
 
+    /// Every project's cards, and those that belong to none.
+    pub fn all_cards(&self) -> Result<Vec<Card>, String> {
+        self.json("GET", "/api/cards", None)
+    }
+
+    /// A card that belongs to no project.
+    pub fn add_loose_card(&self, title: &str, status: &str) -> Result<Card, String> {
+        let body = serde_json::json!({ "title": title, "status": status }).to_string();
+        self.json("POST", "/api/cards", Some(&body))
+    }
+
+    /// Changes what is named in a card: its title, its notes (`description`) or its column.
+    pub fn change_card(&self, card: i64, patch: &serde_json::Value) -> Result<Card, String> {
+        self.json(
+            "PATCH",
+            &format!("/api/cards/{card}"),
+            Some(&patch.to_string()),
+        )
+    }
+
+    pub fn delete_card(&self, card: i64) -> Result<(), String> {
+        self.done("DELETE", &format!("/api/cards/{card}"), None)
+    }
+
+    /// A yes or no to what a bot asks in its browser ("browser") or in Screen Use ("desktop").
+    pub fn allow(&self, thread: i64, place: &str, id: &str, allow: bool) -> Result<(), String> {
+        let body = serde_json::json!({ "id": id, "allow": allow }).to_string();
+        self.done(
+            "POST",
+            &format!("/api/team/threads/{thread}/{place}/allow"),
+            Some(&body),
+        )
+    }
+
+    /// A request the server answers with no words at all (204).
+    fn done(&self, method: &str, path: &str, body: Option<&str>) -> Result<(), String> {
+        let (status, text) = self.send(method, path, body, ANSWER)?;
+        if (200..300).contains(&status) {
+            return Ok(());
+        }
+        let said = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned));
+        Err(said.unwrap_or_else(|| format!("The server answered {status}")))
+    }
+
     pub fn add_card(&self, project: i64, title: &str, status: &str) -> Result<Card, String> {
         let body = serde_json::json!({ "title": title, "status": status }).to_string();
         self.json(
@@ -303,6 +480,54 @@ impl Server {
     pub fn tell(&self, what: &str, id: i64, to: &str) -> Result<(), String> {
         self.json::<serde_json::Value>("POST", &format!("/api/team/{what}/{id}/{to}"), Some("{}"))
             .map(|_| ())
+    }
+
+    /// What the owner chose for new bots to start with. None: no AI tool is installed.
+    pub fn new_bot_model(&self) -> Result<Option<serde_json::Value>, String> {
+        self.json("GET", "/api/team/new-bot-model", None)
+    }
+
+    /// Makes a bot in a project, or changes the one named.
+    pub fn save_bot(
+        &self,
+        project: i64,
+        bot: Option<i64>,
+        body: &serde_json::Value,
+    ) -> Result<Bot, String> {
+        let body = body.to_string();
+        match bot {
+            Some(bot) => self.json("PUT", &format!("/api/team/agents/{bot}"), Some(&body)),
+            None => self.json(
+                "POST",
+                &format!("/api/projects/{project}/team/agents"),
+                Some(&body),
+            ),
+        }
+    }
+
+    pub fn delete_bot(&self, bot: i64) -> Result<(), String> {
+        self.json::<serde_json::Value>("DELETE", &format!("/api/team/agents/{bot}"), None)
+            .map(|_| ())
+    }
+
+    /// The owner's yes or no to what a bot asked, with the answers to its questions.
+    pub fn answer_ask(
+        &self,
+        thread: i64,
+        ask: &str,
+        allow: bool,
+        answers: Option<&std::collections::BTreeMap<String, String>>,
+    ) -> Result<(), String> {
+        let mut body = serde_json::json!({ "ask": ask, "allow": allow });
+        if let Some(answers) = answers {
+            body["answers"] = serde_json::json!(answers);
+        }
+        self.json::<serde_json::Value>(
+            "POST",
+            &format!("/api/team/threads/{thread}/asks"),
+            Some(&body.to_string()),
+        )
+        .map(|_| ())
     }
 
     /// A second conversation with a bot. Gives the new thread's id.

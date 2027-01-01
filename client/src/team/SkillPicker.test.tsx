@@ -70,7 +70,9 @@ it('leaves everything else that begins with a slash alone', async () => {
   expect(box.value).toBe('/');
   type(box, '/etc/hosts is wrong');
   fireEvent.keyDown(box, { key: 'Enter' });
-  await waitFor(() => expect(onSend).toHaveBeenCalledWith('/etc/hosts is wrong', []));
+  await waitFor(() =>
+    expect(onSend).toHaveBeenCalledWith('/etc/hosts is wrong', [], expect.any(String)),
+  );
 });
 
 it('offers a channel only what everyone who gets the message may use, and says when there is nothing', async () => {

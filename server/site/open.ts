@@ -46,6 +46,11 @@ const MOST_SIGNED_OUT = 200;
 const SESSION = /^[\w-]{6,60}$/;
 const BEAT_MS = 30_000;
 const QUIET_MS = 75_000;
+/** A dial that has not opened in this long is taken down and made again. Without a bound, one stalled
+ * handshake wedges every later sync: the socket exists, so sync does nothing, until the owner toggles. */
+const HANDSHAKE_MS = 15_000;
+/** How often the connection is checked against what is set, whatever last tried to bring it up. */
+const WATCH_MS = 20_000;
 const RETRY_MS = 2_000;
 const RETRY_MOST_MS = 60_000;
 const REPLACED_MS = 5 * 60_000;
@@ -376,9 +381,14 @@ export class SiteOpen {
   private socket: RelaySocket | null = null;
   private connected = false;
   private heardAt = 0;
+  /** When the present socket was dialled, for a handshake that never answers. */
+  private dialedAt = 0;
   private tries = 0;
   private retryTimer?: ReturnType<typeof setTimeout>;
   private beatTimer?: ReturnType<typeof setInterval>;
+  private watchTimer?: ReturnType<typeof setInterval>;
+  /** One sync at a time: a second caller joins the first instead of dialling twice. */
+  private syncing: Promise<void> | null = null;
   private readonly browsers = new Map<number, Browser>();
   private local: string | null = null;
   private stopped = false;
@@ -409,7 +419,13 @@ export class SiteOpen {
     this.clock = options.clock ?? Date.now;
     this.retryMs = options.retryMs ?? RETRY_MS;
     link.opens = () => this.load().on;
-    link.changed = () => void this.sync();
+    link.changed = () => void this.sync().catch(() => {});
+    // The connection heals itself: whatever wedged the last attempt (a stalled handshake, a lost retry,
+    // a dial that threw), this asks again on a short cadence until the socket is there and answering.
+    this.watchTimer = setInterval(() => {
+      if (!this.stopped) void this.sync().catch(() => {});
+    }, WATCH_MS);
+    this.watchTimer.unref?.();
   }
 
   private load(): Stored {
@@ -423,6 +439,10 @@ export class SiteOpen {
 
   async status(): Promise<SiteOpenStatus> {
     const s = this.load();
+    // Asking how things stand is also a chance to put them right: opening Settings used to appear to
+    // reconnect the computer, and now it really does, for the same reason (sync is a no-op while a
+    // healthy socket is there).
+    if (s.on && this.local && !this.connected && !this.socket) void this.sync().catch(() => {});
     const secrets = await this.link.secrets().catch(() => null);
     if (secrets && !this.print) this.print = fingerprint(secrets.identity);
     if (!secrets) this.print = null;
@@ -720,7 +740,14 @@ export class SiteOpen {
    * Brings the connection in line with what is set: there while this computer is linked and may be opened, or
    * while a routine may be called from the internet. Gone otherwise.
    */
-  async sync(): Promise<void> {
+  sync(): Promise<void> {
+    this.syncing ??= this.syncInner().finally(() => {
+      this.syncing = null;
+    });
+    return this.syncing;
+  }
+
+  private async syncInner(): Promise<void> {
     const s = this.load();
     const secrets = this.stopped ? null : await this.link.secrets().catch(() => null);
     if (!secrets) {
@@ -736,13 +763,25 @@ export class SiteOpen {
     if (this.stopped || this.load().on !== s.on) return;
     if (!s.on) this.dropAll();
     if (!this.local || !(s.on || this.hooks?.wanted())) return this.close();
-    if (this.socket) return;
+    if (this.socket) {
+      // A dial that never opened is replaced here, not waited on forever.
+      if (this.connected || this.clock() - this.dialedAt <= HANDSHAKE_MS) return;
+      this.close();
+    }
     this.identity = secrets.identity;
-    const sock = this.socketFn(`${this.link.site.replace(/^http/, 'ws')}/api/computer/relay`, [
-      'pb-relay',
-      secrets.key,
-    ]);
+    let sock: RelaySocket;
+    try {
+      sock = this.socketFn(`${this.link.site.replace(/^http/, 'ws')}/api/computer/relay`, [
+        'pb-relay',
+        secrets.key,
+      ]);
+    } catch {
+      // A dial that throws used to escape and leave nothing retrying. The watchdog would come back
+      // anyway; this brings the next try sooner.
+      return this.later(this.retryMs);
+    }
     this.socket = sock;
+    this.dialedAt = this.clock();
     sock.binaryType = 'arraybuffer';
     sock.onopen = () => {
       this.connected = true;
@@ -793,6 +832,7 @@ export class SiteOpen {
 
   stop(): void {
     this.stopped = true;
+    clearInterval(this.watchTimer);
     this.close();
   }
 }

@@ -18,6 +18,8 @@ import type { SpecialistService } from './specialists/service.js';
 import { callSpecialistTool, SPECIALIST_TOOLS } from './specialists/tools.js';
 import type { RoutineService } from './routines/service.js';
 import { type FollowUpNotes, NOTES_TOOL } from './team/notes.js';
+import { callKeyAskTool, KEY_ASK_TOOL } from './vault/asks.js';
+import type { VaultKeys } from './vault/keys.js';
 import { callMemoryTool, MEMORY_TOOL } from './team/memory.js';
 import { BOT_DRAFT_TOOL, callBotDraftTool } from './team/botDrafts.js';
 import { callDraftTool, callSkillTool, DRAFT_TOOL, SKILL_TOOL } from './team/skills.js';
@@ -284,6 +286,7 @@ const NO_APPROVAL = [
   SKILL_TOOL,
   DRAFT_TOOL,
   BOT_DRAFT_TOOL,
+  KEY_ASK_TOOL,
   MEMORY_TOOL,
   ...BOARD_TOOLS.filter((t) => READS.includes(t.name)),
 ];
@@ -580,6 +583,7 @@ export function registerBoardMcp(
   notes?: FollowUpNotes,
   desktops?: BotDesktops,
   realtime?: RealtimeService,
+  keys?: VaultKeys,
 ): void {
   app.post('/board-mcp', async (c) => {
     const token = c.req.header('authorization')?.replace(/^Bearer /, '') ?? '';
@@ -649,6 +653,7 @@ export function registerBoardMcp(
               ...(inTeam && routines ? ROUTINE_TOOLS : []),
               ...(inTeam && suggestions ? [SUGGEST_TOOL] : []),
               ...(inTeam && notes ? [NOTES_TOOL] : []),
+              ...(inTeam && keys ? [KEY_ASK_TOOL] : []),
               ...(inTeam ? [SKILL_TOOL, DRAFT_TOOL, BOT_DRAFT_TOOL, MEMORY_TOOL] : []),
               ...(inTeam && browsers?.available && team.mayBrowse(owner.id)
                 ? [
@@ -716,6 +721,10 @@ export function registerBoardMcp(
       }
       if (team && owner.kind === 'session' && call.name === BOT_DRAFT_TOOL.name) {
         const text = callBotDraftTool(db, team, owner.id, call.arguments);
+        return reply({ content: [{ type: 'text', text }] });
+      }
+      if (team && keys && owner.kind === 'session' && call.name === KEY_ASK_TOOL.name) {
+        const text = callKeyAskTool(db, team, keys, owner.id, call.arguments);
         return reply({ content: [{ type: 'text', text }] });
       }
       if (team && browsers && owner.kind === 'session' && BROWSER_TOOL_NAMES.has(call.name)) {

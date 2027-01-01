@@ -4,6 +4,76 @@
 `server/team/routes.ts`, the messaging tools agents get through the board bridge in
 `server/team/tools.ts`, and the screen (a project's Bots tab) in `client/src/team/`.
 
+**Change a bot's picture.** Open **Edit bot**, then **Customize** under
+[Appearance](screenshots/bot-appearance.png). Choose a workshop hat or use **Random** to
+try a different one. **Upload** accepts PNG, JPEG, GIF and WebP. **Remove** brings back
+the portrait underneath. To try a colour of your own, choose the plus sign under **Accent
+color**. The crossed circle restores the default. **Done** folds the choices away.
+**Save** applies them. **Cancel** keeps the previous look.
+
+The picture belongs to the bot's ID. Two projects can each have an Atlas with a different
+picture. An upload stays with the bot on this computer and travels with the team to its
+connected browsers. The Inbox asks for pictures when you open it with bot items waiting.
+
+**Reply and react.** In a direct chat, hover over a message, focus its buttons or tap **More**.
+Choose **Reply** to keep writing with a short quote above the box. Escape or **Cancel reply**
+removes the quote and keeps your draft. Select a sent quote to see the original. You can
+reply to your own message, a finished answer or a public update while the bot works.
+
+Only the message number and part travel with the request. The server checks the thread,
+looks up the words and sends up to 320 characters as background. The send ID covers the
+reference. A branch points to its own copies. Removing the source clears its preview.
+**React** saves one choice per part for you. Select the reaction again to clear it.
+Reactions stay in this chat and never call the model. A public update keeps its ID when
+it becomes the final answer.
+
+**Mark unread** includes the chosen answer and later replies until you return to the chat
+or send another message. **Read aloud** appears when a local browser voice is available.
+It starts only when you select it. Use **Stop reading** to end it.
+
+**Pinned messages.** Choose **Pin message** or **Pin answer** under **More**. Open **Pinned messages**
+in the bot menu to see the newest pins first, including those in archived threads. Select a row
+to jump to that part of the conversation. Select its pin to remove it from the list.
+If more than 5,000 messages would have to load, the older turn appears above the recent messages.
+
+Each pin refers to the original message and its part on the computer. The list reads previews
+in groups of 50. Moving a queued message moves its pin. Branching leaves pins in the original
+chat. A pinned message stays visible after a retry even if the first attempt had no reply.
+Deleting the message removes both pins. Only the owner controls pins. They stay out of
+bot memory, channel conversations and prompts.
+
+**Desktop bot shortcuts** (PB-60). Ctrl+↑ and Ctrl+↓ follow the displayed bot order, including
+other project groups. They skip channels and closed folders. They also work in the message box
+unless the draft has several lines. Change the keys under Settings, Shortcuts.
+
+**Pinned bots.** Choose **Pin to the top** to move a bot into the horizontal row above the list
+on any screen. Only pinned bots appear there. A shortcut opens a question or unread thread
+first, then active work or the latest open conversation. Its menu includes **Unpin**.
+
+**Bots on a phone.** Browsing the list leaves messages unread.
+Tap Search to the right of **All** and **Unread** to find a name or
+recent preview. Type `@` and choose a bot to create a thread without sending a message.
+
+Tap the rings to see **Plan limits**. For each tool the header uses the login with the most room
+in its tightest reported window. It shows up to two tools, starting with the lower allowance.
+This is separate from the pool's choice for the next turn. Open the sheet for all signed-in
+plan accounts in tool order, including those left out of rotation. The bar shows allowance left.
+The tick shows the time left as a fraction of the window. Reset times use the phone's time zone.
+While the list is visible it reads the saved account reports every 30 seconds and when the sheet
+opens. An expired window waits for the provider's next report.
+
+**Phone chat.** Tap the bot's name for the thread list, including New thread and the archive.
+The row above the composer opens **Thinking**. It follows new steps until you scroll up.
+Close the sheet with its button, Escape or a downward swipe on its heading. Each failed tool
+can show the error excerpt if one is available. Desktop keeps its inline disclosure.
+
+**Live tasks and updates.** A Codex `turn/plan/updated`, an ACP `plan` or a Claude Code
+`TodoWrite` replaces the current turn's checklist. The server accepts up to 40 entries and
+shows up to 240 characters of each after masking. An empty plan clears it. This display has
+no effect on board cards, permissions or retries. The last five public updates can appear
+between the steps that produced them. Codex supplies public summaries only. The list and
+updates disappear when the turn ends. If masking keys cannot be loaded the server omits them.
+
 **What has been checked (2026-12-25), with real CLIs:** Claude Code and Codex agents asking and
 answering each other over the direct connection; approvals, a question to the owner, Stop, and a restart
 in the middle of a turn; a message held for the owner and let through; recent context going along; reading
@@ -57,7 +127,7 @@ draws them. Each shows once, where it was said last, and leads to that message. 
 opened and stored nowhere, so what is deleted is gone from it. The last 2,000 messages and 2,000 names are looked through, and
 it says when there is more. A file that changed without being named is under its answer only.
 
-Every answer and every block of code has a Copy button. It takes an answer as the bot wrote it, Markdown included.
+Choose **Copy message** under **More** for the original text, Markdown included. A code block has its own Copy button.
 **Save as a file** in the menu of a chat or a channel gives the whole conversation as Markdown (`server/team/saved.ts`): who
 said what and when, what the bots asked each other for it, and the names of files, not the files.
 
@@ -66,7 +136,7 @@ answered until then into a new one. The bot begins there in a new session with a
 so in a long conversation it knows the last part in full and can miss the oldest. Failed messages, and what the bot asked its
 teammates, are not copied. `copy_of` marks a copy, and search leaves it out. A channel has no such button.
 
-**Deleting a message** (`DELETE /team/messages/:id`, the bin next to your own message) removes it with its answer and its
+**Deleting a message** (`DELETE /team/messages/:id`, under **More** on your message) removes it with its answer and its
 files, from every thread it was copied to. What bots asked each other for it goes too, over any number of them (`origin_id`),
 and those bots start a new session as well. It also goes from the name of a thread that was called after it, from what the
 bot passed to teammates as background since then, and from the logs of ended sessions that had it. The bot leaves its session and goes on
@@ -98,9 +168,14 @@ and the message that waited goes to a new one (`goOnAnew`). A tool that stays ru
 (`Channel.lost`). For Claude Code and Grok the app looks before the start, and never starts a bot's session afresh by
 itself: that one would know neither the chat nor who it is. A limit or a missing sign-in is not a lost conversation.
 
-**On a backup.** A bot that runs on another login or tool than its own says so above its chat, with the reason and when it
-goes back: a limit it met, or that less was left than the owner wants to keep ("only 22% left (Weekly)", `spared` in
-`models.ts`). With every model under that mark, its own is used up to the limit.
+**On a backup.** The chat header and model picker show the active tool, model, effort and login.
+Hover over the header button for the reason and the expected return time, when known.
+Opening the picker or choosing the checked backup leaves the saved order alone.
+Changing effort keeps an automatic login in the pool. Changing the login or effort updates
+that backup for the next turn. A thread with its own model shows the bot's backup settings
+read-only. Use **Backups and more** to edit the bot's list.
+When the first choice has room again the picker follows it, even while open.
+If every model is below the chosen allowance threshold, the first can run up to its limit.
 
 **The bell** (`GET /team/waiting`, `client/src/team/WaitingBots.tsx`) lists, from every project and on every page, what bots ask,
 which of them cannot go on (every model at its limit or not usable) with the reason and the time, and which chats and channels have an answer that was not read. A permission or a question is answered there with the same
@@ -109,7 +184,7 @@ well. With "Notify me" on, each of them is one desktop notification, once per br
 Browsers allow that on this computer and over https only, so not on a phone in the local network. Terminals keep their own
 part of the list.
 
-**Editing a message** (`POST /team/messages/:id/edit`, the pencil next to your own message) opens a new thread with everything
+**Editing a message** (`POST /team/messages/:id/edit`, under **More** on your message) opens a new thread with everything
 that came before it, and puts the text and the files back in the box. Nothing is sent until you send it, and the first
 thread stays as it was. Files are not uploaded again: they go along by the name they are stored under (`kept`), which is
 taken only when a message has that file. The files in the box are kept in the page, so a reload before sending loses
@@ -139,6 +214,86 @@ In a terminal a message is typed, and the CLI's own transcript shows what happen
 started in one before their CLI had a connection stay there until they are started over. The rest of this
 document says "typed" for both.
 
+### Adding to a request while the bot works
+
+Write in the same chat. Claude Code and Codex can take the follow-up directly.
+Grok uses its interject request. Antigravity from 1.5 can take a second prompt
+after the first update. Devin and OpenCode must offer the feature when they connect.
+An active backup keeps the turn even if the first choice becomes available again.
+Changing the model, login eligibility, access or keys takes effect between turns.
+
+In a direct chat, each accepted follow-up adds context to the same job. Completed public
+messages stay beside the request the bot was answering. A new reply appears below your
+follow-up, including after a reload. The unfinished text belongs to the message where it
+started. A batch of follow-ups can share one answer.
+
+The service saves masked public messages in `team_messages.replies_json` on each pass
+and promotes the last reply for each request to its answer when the turn ends (PB-63).
+The reply ID distinguishes two messages with the same words. A long turn keeps every
+completed public reply, including bursts between saves. Each reply uses the same
+8,000-character limit as an answer, applied after masking. If the keys are still loading
+when a turn ends, other bots can keep working. If the keys cannot be read, the chat shows
+an error and leaves the unchecked text out. A branch or saved chat keeps the same order.
+Tool activity and private reasoning stay out of those messages.
+
+When a bot must finish first, you can cancel any waiting message. A direct chat
+gives consecutive messages to the provider together in order, up to ten messages,
+30,000 characters and the usual attachment limits. The final answer belongs to the
+last message. Channels, routines and messages with their own context stay separate.
+
+A question still needs an answer on its card. Only one follow-up at a time can be
+in transit per thread. If the provider refuses it, the bot can take it next turn.
+If the receipt is lost, check the answer before you retry. Other bots keep working.
+
+### Command approvals in direct chats
+
+**Settings, AI tools & usage, Bot command approvals** (PM-1945) controls how ProjectBot answers identifiable native shell questions. The bot overrides its project, which overrides the global default of Ask. Inherit follows later parent changes independently of other bot rules. Deleting a project or bot clears its command overrides in the same database operation. A tool can already allow commands on its own. Ask cannot force that tool to ask.
+
+Only the local owner can save these choices or approve the remaining commands of a turn. Allow covers pending and future eligible commands when selected on the card. Commands can access files outside the project and use the network. Ask again pauses automatic approval for the turn. A refusal, Stop or a new turn ends a temporary grant. Read-only bots, channels, routines, messages from other bots and external apps are excluded. Tool connections, file approvals, separate access requests and questions retain their own checks.
+
+In a direct chat, **Approval scope** starts at **This command only** (PM-1954). Choose
+**This turn only** for temporary permission. **Allow and save** changes the selected default
+and releases eligible waiting commands that inherit it, just like a change in Settings. An
+explicit bot rule hides the project and global choices. An explicit project rule hides the
+global choice. The server checks again before saving. A paused turn stays paused until the
+owner grants it another approval for multiple commands or the turn ends.
+
+The inbox, chat and Screen Use share a fresh ID for each question. If the tool withdraws or
+replaces it, a reply to the old card expires even when the provider repeats its request ID.
+
+### When a direct chat tries again
+
+The browser gives each send a new `requestId` (PM-1953). If the network loses the response, it
+tries once more with that ID. An unchanged text draft keeps it across a reload. Attachments and
+their retry ID last while the page is open, including a switch between chats. A completed send
+frees the composer for new work, even if the next message has the same words.
+
+The server records the ID and a digest of the text, files and **Do it now** choice on the message
+itself. A repeat in the same thread returns the current delivery before saving files, interrupting
+work or adding anything to the queue. A different payload with the same ID gets a 409. Deleting
+the message removes the receipt. Clients that omit the ID still submit a new message each time.
+
+### When an AI tool stops during a request
+
+The original message stays in the queue. It keeps its recovery count across restarts (PM-1947).
+
+| What the AI tool reports                                                                              | What ProjectBot does                                                                                               |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| An empty final result or a recognized temporary connection error before any work                      | Tries up to two available backups. If none is ready at the first failure, waits three seconds and tries once more. |
+| A missing conversation before any work                                                                | Opens a replacement once, using the saved chat.                                                                    |
+| A connection error or overload after an action, a tool result, an approval request or a written reply | Stops and keeps the result so far. Check the last step before sending another request.                             |
+| A provider cancellation with a final result and no work, reply or approval                            | Tries a direct chat once more in place, including follow-ups accepted in that turn.                                |
+| You pressed Stop, the connection closed, or the provider interrupted work in progress                 | Keeps the partial reply and waits for you.                                                                         |
+| An explicit usage limit                                                                               | Uses the bot's backup order and tells the next model if work began.                                                |
+
+ProjectBot records Stop before asking the tool to stop. A restart while the tool is responding
+respects that choice. Automatic recovery uses the same deliveries and attachments.
+
+If you added messages to a direct chat while the tool was working on an earlier one, you may
+see one **Retry** button with a message count. It covers only messages the tool accepted into
+that turn. ProjectBot checks that they still belong together and queues them all in order in a
+single transaction. A repeated click cannot queue another copy. Separate turns keep their own buttons.
+
 ### Who decides over the Agent Client Protocol
 
 These three CLIs ask before they act, and `acpPolicy.ts` answers with the bot's rules. What the rules leave
@@ -148,7 +303,8 @@ open is shown to the owner. The app only ever answers "this once".
 | ------------------------------------------------ | -------------------------------------------------------- | ------------------------------------------------- | --------------- |
 | Only read                                        | messages to teammates                                    | reading, searching or fetching, when the CLI asks | everything else |
 | Change files in the project, or decide by itself | messages, and changes whose every file is in the project | everything else                                   |                 |
-| As its AI tool is set up                         | messages                                                 | what the CLI asks                                 |                 |
+| As its AI tool is set up                         | follows Settings -> Permissions for that tool            | what that level leaves open                       |                 |
+| Full access (local computer only)                | everything the CLI asks to run or change                 | only questions the bot puts to the owner          |                 |
 
 - **A request to change files** shows each file with the lines that go and come (`asked` in `edits.ts`), in the chat, in a
   channel and in the bell. `placed` adds a word for a file outside the project, also through a link, and for one that git
@@ -159,6 +315,8 @@ open is shown to the owner. The app only ever answers "this once".
   project (seen live). "Change files, and ask me for the rest" sends them to the owner.
 - A file counts as in the project only after links are followed. `.git` and the CLIs' own settings
   (`.claude`, `opencode.json` and the like) always ask, because they decide what may run.
+- **Codex** can start in a sandbox that only reads, and then took that for the answer about one time in three. A bot that may
+  ask is told so with its first message (`ASK_PAST_SANDBOX`, PM-1939): twelve of twelve then asked, and wrote the file.
 - **Grok** is started with `--permission-mode default`. Without it the owner's `always-approve` setting
   applies and nothing is asked, which is what "As its AI tool is set up" means. It runs a few harmless commands,
   such as `git status`, without asking.
@@ -174,8 +332,25 @@ open is shown to the owner. The app only ever answers "this once".
 - A sign-in or quota error is passed on in the CLI's own words. Which words each uses for a spent quota has
   not been seen yet over this connection.
 
-A message that was under way over a direct connection when the app stopped is `interrupted` and is not
-sent again by itself. **Send again** makes a new message of it with the same files. When work on it had begun, the bot is
+A message that was under way over a direct connection when the app stopped **goes on by itself** once the app is there again
+(PM-1934, PM-1938, PB-4, `cutOffByRestart` in `service.ts`), whoever sent it: you, a teammate, a channel, another program or a
+routine. It is the same message, put back before what waits with the note to check what is done already, so nothing shows
+twice and nobody hears of a failure. Only once the CLI had confirmed it, up to 8 app restarts within a day, so repeated
+restarts do not cut off work in progress. After that cap, or when the CLI alone restarted without the app restarting, it
+becomes `interrupted`. A routine's run goes on only when a missed one would be made up for (PM-1936): not at an interval, and
+not with the next one less than an hour away.
+
+When a tool reconnects between checks, ProjectBot reads the result from the connection that
+received the message. A confirmed answer stays complete. An unfinished turn keeps its public
+updates and offers **Resume**. This sends the request again with a reminder to check the work
+already done. Only the owner can start that retry. A line at the end of a transcript cannot
+confirm the result of a particular turn.
+
+A subagent that was at work then is failed with "ProjectBot stopped while it ran", and the bot that goes on can ask it
+again. Its process can outlive an app that was stopped hard, so the next start ends it first
+(`server/specialists/leftover.ts`, PM-1937): only one with the noted number and the noted start time.
+
+**Send again** makes a new message of it with the same files. When work on it had begun, the bot is
 told so, and to check what is done already before it goes on. The old message then says that it was sent again, and is not
 offered a second time (`again_id`).
 
@@ -223,6 +398,19 @@ may already have done part of the work (next section).
 
 ## Models and backups
 
+Each saved Muse login has separate config, data, cache and state folders. A short-lived
+`muse serve` process answers `account/read` with experimental features on. A saved login needs
+the `accountLogin` state and a label. Muse supplies a display label, so two identical labels
+count as one login. ProjectBot stores its hash for duplicate checks. Plan usage can arrive later.
+
+Muse can show only the current model in an ACP session. For each login ProjectBot asks
+`muse serve` for `model/list` without experimental features. With fewer than two results or
+a bundled list it also tries `muse exec --list-models`. Bundled names can label choices the
+login offers. If neither lists an available model, it asks a temporary ACP session.
+None of these checks sends a prompt.
+The selected ID goes to `muse acp --model` for chats and `muse exec --model` for one-shot runs.
+A resumed conversation with a different model has to accept the selection before it gets the prompt.
+
 A side thread can have a model of its own (**Only for this thread** in the list of models), and so can a routine (**On which
 model?** in its form), which gives it to the thread its runs are in. It comes first there, and the bot's own models are its
 backups. The main chat and channels use the bot's model (`targetsIn` in `server/team/store.ts`).
@@ -241,14 +429,44 @@ that is free first, and looks again every 10 minutes: a limit can end early, by 
 OpenCode says nothing in the protocol when its provider refuses it, and waits as long as the provider asks, which can be
 hours. So it is started with its error log on (`--print-logs`), and `streamError` in `proc.ts` reads it. A used-up limit
 ends the turn at once; any other error gets a minute, because OpenCode often gets over it (PM-1746).
+Antigravity ends such a turn as if it were done, with "⚠ Individual quota reached … Resets in 33m38s." as its last words.
+`server/agents/limitSaid.ts` takes that line, and only as the last one, for a used-up limit with the end it names, for
+bots and for subagents (PM-1929).
 
-With **Pool accounts** on for a CLI, each model in the list is tried on every login before the next model. **Use accounts**
-says which login new work gets (`inTurn` in `server/accounts/service.ts`). **Fill first**: one is used until 5% is left of a limit,
-then the one whose longest limit resets first. It is kept until it is nearly full itself, or chosen by hand with **Use first**.
-**Spread**: the one with the most room left. A running chat stays on its login when readings change,
-moving only when that login hits a limit or drops below the switch mark.
+#### Pool accounts
 
-Claude Code, Codex and Antigravity also accept **Environment variables** under **Settings, AI tools**
+On the computer running ProjectBot or in a signed-in session at projectbot.me, open **Settings,
+AI tools & usage** and choose a tool. When the tool
+supports pooling and has more than one plan login, turn on **Pool accounts**. Each model gets a
+chance on each eligible login before a backup takes over. A bot with a chosen login keeps that pin.
+**Leave out of pool** reserves a login for explicit choices. **Put back in pool** makes it available
+again and rechecks waiting messages. With no eligible login a bot uses a backup or waits. Turning the
+pool off clears exclusions and the strategy. The next pool starts with **Fill first**.
+
+The count includes signed-in members, even when their allowance has run out. The switch and
+strategy update as you select them. If the server refuses the change, Settings restores the
+previous choice and shows the error. The account list and each write use the same access check.
+Adding accounts, signing in, removing logins and changing keys still require this computer.
+
+- **Fill first** uses the login whose longest active window resets soonest. Resets less than ten
+  minutes apart count as a tie. A chat keeps its current login on a tie. **Use this one first**
+  overrides the order until the login runs low, you select **Choose automatically** or you switch to Spread.
+- **Spread** divides each login's remaining allowance before its buffer by the number of other bots
+  assigned to it plus one. Starts in progress count. Unread logins get the mean allowance among
+  eligible peers, or 50 percentage points when none have readings. A chat with room stays on its
+  login unless another offers over 25% more per bot.
+
+Both strategies reserve 15% for windows up to one day, 5% for longer ones and 10% for an unknown
+duration. An expired reading counts as zero used. A known Free Codex login comes after other open
+plans, including unknown plans. When all are near their limits the least used login goes first.
+Remaining credits can keep a login available. A provider refusal still holds it.
+
+`server/accounts/pool.ts` ranks eligible logins. A queued message can change logins only between
+turns and after background work in that CLI finishes. The Next badge describes a new task. An existing
+chat may stay on its login. All five providers support pooling. Pay-per-use keys
+stay outside the pool.
+
+Claude Code, Codex and Antigravity also accept **Environment variables** under **Settings, AI tools & usage**
 (`server/accounts/providerEnv.ts`, local computer only). Secret values are sealed with the vault key,
 never shown again and excluded from backups. Names owned by the computer, ProjectBot or login home
 isolation are refused. Changes take effect on the next start of a bot, subagent or terminal.
@@ -257,16 +475,58 @@ Claude Code, Codex and OpenCode resume the same conversation when only the model
 ends the session, and the next one starts from an extract of the conversation.
 
 The models to choose from are the tool's own list, with its names and effort levels
-(`server/agents/models.ts`, `GET /api/agents/models/:tool`). It is read on this computer's login without
-sending a message, kept for 6 hours, and renewed behind the form. Another login may have other models.
+(`server/agents/models.ts`, `GET /api/agents/models/:tool`). Each login has its own list. A request with
+`accountId=0` uses this computer's login. A positive id selects a saved login for that tool.
+With a pool and no id, the picker combines eligible members' models and effort levels. It can show
+the first results while other logins answer. The server asks up to three CLIs at a time without
+sending a message. It keeps each list for six hours, refreshes it after a tool update and discards
+it when the login changes.
+
+On a phone, tap the tool icon in the chat header. With more than six model groups, **Search models**
+also searches the older models. Long names wrap so you can read the part that distinguishes two versions.
+
+Chat, terminals, subagents and memory reviews check the model before applying Fill first or Spread.
+When a current list names the model, the pool uses only members that offer it. When some also list
+the requested effort, those members take precedence. If the only match is excluded, work can wait
+or use a backup. A custom name absent from all current lists still goes to the CLI. A pinned target
+keeps its login. A routine can discover the models before anyone opens the picker.
+
+### Shared choices
+
+In **Settings → AI tools & usage → Models & backups**, choose **All projects** or a project.
+Open **Bots** or **Subagents** to pick the first model, order up to eight backups and choose when to
+switch. A regular save updates everyone following that list. The project's **What bots may do** dialog
+applies its edits when you save the project rules. The Subagents panel edits the same subagent list.
+
+- A bot follows its project's choices, then the shared bot list. A subagent follows its project's
+  subagent list, then its project's bot list, then the shared subagent list, then the shared bot list.
+  An all-projects subagent uses the shared lists directly. With no usable choice the first installed
+  tool in the owner's order supplies the starting model.
+- New bots and subagents follow their list unless a template supplies models. Existing definitions
+  keep their models and pins. Editing a model, effort, login, backup or switch point gives that bot
+  or subagent its own list. **Use project models** or **Use shared models** restores inheritance.
+- To replace custom lists and login pins together, open **All projects → Bots**, check
+  **Use for all bots and subagents** and confirm **Apply to all**. Review the counts first.
+  Running attempts and the choices of individual threads and routines stay in place.
+
+`GET/PUT /api/team/defaults` and `GET/PUT /api/projects/:id/team/defaults` return `botPlan` and
+`subagentPlan`. Each holds ordered targets and `switchAtPercent`. Shared targets always use
+`accountId: null`. Only the global bot list accepts `applyToAll`. In `server/team/newBots.ts`
+one transaction updates settings and the targets of definitions with `inherit_models` set.
+The server resolves the current list again when a form joins it. Older clients can still read and
+write a single first choice, including through `/api/team/new-bot-model`, without losing backups.
 
 ## Context
 
-A thread shows how full its context is when the CLI records it, and nothing when it does not. Codex is
-compacted from 80% full, right after an answer; the other CLIs decide that themselves. **Free up memory** on the page of
-a tool under Settings sets another mark, for any of them (`compactAt` in `server/team/service.ts`). A message sent meanwhile waits. The owner can also ask
-for a compaction or start fresh (a new session with the last part of the conversation). After a
-compaction the next message repeats who the agent is.
+A thread shows how full its context is when the CLI records it, and nothing when it does not. Codex
+and OpenCode compact automatically from 80% full, right after a turn or before the next message.
+Antigravity reports fill without a compact command, so it rotates to a fresh session with a history
+handoff at 80% full instead. Claude manages compaction natively; if it stops with "Autocompact is
+thrashing", ProjectBot rotates to a fresh session with a history handoff and retries the message.
+**Free up memory** on the page of a tool under Settings sets another mark, for any of them
+(`compactAt` in `server/team/service.ts`). A message sent meanwhile waits. The owner can also ask
+for a compaction or start fresh from the thread menu. After a compaction the next message repeats
+who the agent is.
 
 ## When a message waits
 
@@ -362,7 +622,8 @@ routine's address) may not search at all.
 `yourSteps`: the command, file or tool, whether it failed, and the start and end of the error. So a bot can look up how
 something went wrong the last time.
 
-- The owner sees them under the answer (PM-1795, `Did.tsx`): how many, how many failed, and the list when it is opened.
+- During a turn the chat and channel views keep the live step list collapsed by default (`LiveSteps.tsx`, PB-2). While reasoning, the summary line shows a short plain-text preview of the latest thinking paragraph; while a tool or command runs, it shows the fixed action label and step count without exposing command text. Expanding it reveals up to 40 recent masked thinking notes and tool steps with elapsed duration and an expandable error snippet on failed steps (falling back to fixed action labels alone if the bot's vault and environment keys are still loading or unreadable).
+- The owner sees saved thinking notes and tool steps in chronological order under the answer (`Did.tsx`, PM-1795, PB-2): step count (or "Thought" for thinking-only turns), failed count, elapsed duration, and the masked list when opened. `find_in_chats` searches only tool steps (`kind = 'tool'`), not thinking notes.
 - Of the bots only that one gets them. "May read chats" does not open the steps of others, and in a channel a bot finds only what it
   did in that channel. The owner's search leaves them out.
 - They are masked before they are written: known forms of keys and passwords, and the exact keys the bot has from the
@@ -429,6 +690,22 @@ condition is not met (PM-1826). With no fallback it ends the run. Starting the n
 run's condition and fallback. Leave the fields blank to disable them. Use owner review for sensitive
 actions since a bot can repeat text it reads.
 
+**Branch connections between steps** (PM-1917, `stepLinks`): any step in a sequence can declare
+forward connections (`from`, optional case-sensitive final-line `when`, and `to` pointing to a
+later 0-based step or `null` to end the run). Links are stored in `routines.step_links_json`,
+snapshotted on each run alongside `all_steps_json` and `all_agents_json`, and included in
+`plan_hash` so mid-run edits never alter an active run. Conditional links are checked before the
+default link (empty `when`), and falling through continues to the next step in order. Multiple
+connections for the same `(from, when)` launch those targets in parallel and store live progress in
+`routine_runs.parallel_json` (reported as `activeSteps`). Concurrent branches on the same bot run
+in separate threads (`<title> (Step N)`), and downstream join steps wait until every active branch
+that can reach them finishes before receiving all upstream answers together. If a branch fails or
+stops, no downstream join starts and the run finishes failed or stopped once remaining active
+branches drain. Cycles, backward links, exact duplicate `(from, when, to)` edges, mixing `to: null`
+with a branch target for the same `(from, when)`, bot writes, webhooks, channels, and adding
+`from: 0` alongside `continueOn` are rejected. `RoutineFlow` lists each step's outgoing
+connections (grouping parallel targets) and marks active parallel branches as running.
+
 **Ask me before each next step** saves a review point between turns. The first step starts as usual.
 Open Routines to see the exact next task and choose **Start next step** or **Stop this run**. Stopping
 leaves the schedule alone. Waiting survives restarts. Later scheduled starts are skipped while a run waits.
@@ -458,7 +735,8 @@ routine's own, so queueing, backups, limits, approvals and Stop are the ones abo
   Once a minute the next runs are held against the clock (`replanned` in `schedule.ts`), so a clock that was wrong for a
   while or another time zone leaves no run years away or at the old hour. A new time zone counts from the next start.
   A `once` that was skipped is one line in the bot's main thread. Routines from before this keep skipping, except `once`.
-- A routine never overlaps itself: a run that comes due during the one before is noted as skipped.
+- A routine never overlaps itself: a run that comes due during the one before is noted as skipped. So is one that comes
+  due while a drive has less than 500 MB free (`onHold`, PM-1927). Run now still works then.
 - The report stays in the routine's thread, which shows as unread. A run with nothing to tell
   (`routine_nothing_new`) is one quiet line and is not unread. `routine_failed` marks the run failed,
   whatever is said after it.
@@ -485,19 +763,53 @@ routine's own, so queueing, backups, limits, approvals and Stop are the ones abo
 
 ## Logins
 
-Every added login has a home folder of its own in `data/accounts/<tool>/<id>`, as in OpenBot. The CLI signs in
-there, keeps its own files there and renews the login itself. Nothing swaps the login this computer uses. That one is
-listed first, as "This computer", and is only read.
+Each added CLI login keeps its own files in `data/accounts/<tool>/<id>`. The CLI renews its login there.
+Each login uses its name, address or number. The terminal shares this computer's login.
+On this computer you can disconnect it when idle
+and sign in again once the CLI confirms it is signed out. **Add account** leaves the terminal alone.
+Only this computer can add or remove logins, change keys, open sign-in links and submit codes.
 
-**Settings, AI tools** lists the tools, and each has a page of its own (`/settings?tool=codex`,
-`client/src/components/ToolPage.tsx`): its accounts, the program with its version, and its variables. A new account gets
-the next number as its name. Two with the same address stay two, and the later one says so. **Restart** puts the idle
+**Finish later** leaves the CLI waiting. Open **Continue sign-in** on its row to pick up where you left off,
+even after reloading the page. A timeout or a server restart ends the attempt. **Cancel** and Escape stop it.
+The local dialog sends the attempt ID with each code and cancellation so old tabs cannot affect a retry.
+Each attempt takes one pasted code. The CLI receives it on standard input. Its link and device code disappear
+when the attempt ends. Only a verified login gets a success message.
+
+If a new sign-in fails, times out, duplicates another login or gets cancelled, ProjectBot removes the new row
+and its folder. Try again with the same name. If the previous account needs a sign-in, renew it on its own row
+to keep its bots. The limit of 100 per tool includes the terminal login and keys. You can replace a key even at
+that limit. Usage resets after sign-in, key replacement or disconnection. Late usage replies for the old login
+are ignored. Manual refresh respects the wait after a failed check.
+
+**Settings, AI tools & usage** shows [live limits and the report](USAGE.md).
+Each tool has a page of its own (`/settings?tool=codex`,
+`client/src/components/ToolPage.tsx`). It shows the accounts, program version and variables. If you leave the optional
+name blank, a new account gets the next number. **Restart** puts the idle
 bots of a tool to sleep (`TeamService.restartTool`), so that they start it anew with their next message and the same
 conversation. A bot at work or with something left running is counted and left alone.
 
-**Default model** at the top is what a new bot starts with (`server/team/newBots.ts`), in the form and in the team of
-three. It names no login. Until one is chosen, or when its tool is gone, it is the first installed tool. Bots that
-exist keep theirs.
+Several Codex workspaces can share an address. Each row shows its own plan and workspace.
+ProjectBot checks missing names in the background, up to three at a time. Settings follows
+the check until it finishes and tries again after a minute if a name is still missing.
+A failed lookup keeps the last name from that login or shows a short workspace ID when available.
+A reply for a previous login cannot replace the current name.
+
+**Remove** on an added login waits for active turns, background commands, memory checks and
+subagents to finish. Close terminals using that login yourself. Idle bot sessions on that login
+go to sleep. While waiting, the login takes no new work. **Cancel removal** on its menu puts it
+back with its saved choices. Restarting ProjectBot also cancels the wait. Reloading a page keeps it.
+The terminal login still needs to be idle before you disconnect it.
+
+Only the local confirmation requests this wait. A plain delete still refuses a busy login. When
+removal succeeds, bots, backups, thread choices, routines and subagents pinned to it return to
+automatic login selection for the same model. Past turns keep the ID they used. ProjectBot leaves
+a linked folder in place.
+
+**Default models** at the top sets the starting models for new bots and subagents
+(`server/team/newBots.ts`). **Same as bots** keeps the subagent model in step with the
+bot model. **By project** opens each project's choices. A project's subagents use their
+own override first, then the project's bot override, then the global subagent model.
+These choices name no login. Existing bots keep their models.
 
 | Tool        | Its folder is given as                           | Signs in               | Signed out on removal                      |
 | ----------- | ------------------------------------------------ | ---------------------- | ------------------------------------------ |
@@ -508,11 +820,12 @@ exist keep theirs.
 
 - **Antigravity** must get `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`: without it an empty folder answers as whoever is signed in
   on the computer (`docs/GOTCHAS.md`). Its own terminal does not take the folder, so an added login works in the chat and
-  for subagents (`server/specialists/direct.ts`), not in a terminal. Its logins never take turns by themselves: Google
-  can suspend an account for that. A bot or a backup can name one.
+  for subagents (`server/specialists/direct.ts`), not in a terminal (unpinned Antigravity terminals stay on this computer's login).
 - **The files are the CLI's own**, not encrypted by this app, as with a normal sign-in. They stay on this computer and are
   not in the backups.
 - **OpenCode** has no sign-in to run per login, so an added login is a key of its Go plan (`server/accounts/openCodeKey.ts`).
+  With pooling off, Go uses the first available saved login unless you pick one. You can still pin a
+  signed-in terminal login. A pin stays with the chosen provider when you change models.
   OpenCode is asked about it before it is saved, and nothing is kept of a refused one. It lies in the database, sealed
   with the vault's key, and no screen or address gives it back. It joins OpenCode's configuration right before a start,
   after everything that is saved or logged, and wins over a key OpenCode has itself (tried with 1.19.0; OpenCode 2 may
@@ -524,7 +837,8 @@ exist keep theirs.
   whose CLI still runs with the old one starts anew before its next message. A sign-in made outside ProjectBot is not
   noticed this way.
 - **Plan and team** come from what the CLI says (`claude auth status`), so the same address in two teams can be told apart.
-  A Codex login holds no name of its workspace, so four characters of its id are shown.
+  For Codex, the workspace name is read from ChatGPT's account service (`readCodexWorkspaceName`) and kept when a later read fails.
+  If the name cannot be read, four characters of its workspace id are shown. Plan and team badges sit beside each login name in Settings.
 
 **API keys** (`server/accounts/apiKeys.ts`). Claude Code, Codex, Antigravity and Grok also take a key as an account, on
 this computer only. The provider is asked for its list of models, which costs nothing, and only its clear no refuses a
@@ -609,14 +923,20 @@ Picking one fills in the message; the owner sends it. The message names only the
 pull request may come from a stranger, and a message counts as the owner's word. What was sent or put away with
 the cross is hidden until its fact changes, such as a new commit or a moved card.
 
-A bot also notes what its own work left open, with the tool `follow_up_notes` (`server/team/notes.ts`). No second
-model reads the chats. A note belongs to its conversation, side chats included; at most 5 are open and 2 are shown. It
+A bot also notes what its own work left open, with the tool `follow_up_notes` (`server/team/notes.ts`). When a direct bot reply finishes without calling that tool, `FollowUpNotes.reviewCompletedTurn` also checks the final text for an explicit open-item heading or deferred-check line (such as "Left open:", "Action needed:", or "Could not run ...") and records at most one note if room remains. A note belongs to its conversation, side chats included; at most 5 are open and 2 are shown. It
 goes when the owner hides it or the bot closes it. Asking about it does not close it, because the matter may still be
 open. Its words may come from a page the bot read, so picking one fills in a fixed sentence with its number. Work
 that began outside this app leaves no notes, and channels have none.
 
 The Inbox ends with **Left open**: the notes of all bots, newest first, with Done to close one. They do not count in the
 bell and raise no notification. Archived chats are left out.
+
+The Inbox also warns when a drive is nearly full (`server/diskWatch.ts`): that of the data folder and that of the home
+folder, where the AI tools keep their logins. It speaks below 2 GB and again below 500 MB, comes back once a day while it
+stays so, and shows on this computer only. Where the page file of Windows is
+over 8 GB and over half the memory it says so, since that one grows by itself. It names the
+hibernation file when that is over 4 GB, with the command that gives the space back (PM-1946). ProjectBot deletes nothing and
+turns nothing off for it.
 
 In 12 small tasks that left something open real bots (two Claude models and Grok) noted it 9 times, and never in 12
 that left nothing. So a note is a help and no guarantee. Codex did it right in one task of each kind.

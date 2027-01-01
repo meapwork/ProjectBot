@@ -31,7 +31,9 @@ it('leaves nothing of a removed project’s bots for the next project', async ()
     targets: [{ providerId: 'claude' }],
   })) as TeamAgent;
   await call('PUT', `/projects/${shop}/team/rules`, { ...DEFAULT_RULES, browser: 'off' });
-  const homes = [`project-${shop}`, `bot-${bot.id}`].map((h) => path.join(dir, 'bot-browser', h));
+  const homes = [`project-${shop}`, `bot-${bot.id}`, `temporary-${bot.id}`].map((h) =>
+    path.join(dir, 'bot-browser', h),
+  );
   const other = path.join(dir, 'bot-browser', `project-${shop + 1}`);
   for (const home of [...homes, other]) {
     mkdirSync(home, { recursive: true });

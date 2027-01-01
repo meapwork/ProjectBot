@@ -436,7 +436,7 @@ async function googleBack(request, env, send, now) {
 async function me(request, env, now) {
   const who = await needSignIn(request, env, now);
   const computers = await env.DB.prepare(
-    'SELECT id, name, platform, version, seen_at, open FROM computers WHERE account_id = ? ORDER BY name, created_at',
+    'SELECT id, name, platform, version, seen_at, open, host FROM computers WHERE account_id = ? ORDER BY name, created_at',
   )
     .bind(who.account)
     .all();
@@ -456,6 +456,7 @@ async function me(request, env, now) {
       online: now - c.seen_at < ONLINE_MS,
       // It said so itself, and only while it is there.
       opens: !!c.open && !!env.RELAY && now - c.seen_at < ONLINE_MS,
+      host: c.host ?? null,
     })),
     sessions: sessions.results.map((s) => ({
       id: s.id,
@@ -567,7 +568,9 @@ async function shut(env, { session = null, computers = null }) {
       .catch(() => {});
 }
 
-// ---- Linking a computer: it shows a code, somebody signed in types it, and the computer has the last word
+// ---- Adding a computer through the account: high-entropy connect token, one confirmation on the site
+
+const CONNECT_TOKEN_RE = /^[A-Za-z0-9_-]{24,64}$/;
 
 async function linkStart(request, env, now) {
   fromAProgram(request);
@@ -579,7 +582,7 @@ async function linkStart(request, env, now) {
   const publicKey = word(asked.publicKey, 200);
   if (!name || !platform || !version || !publicKey || !/^[A-Za-z0-9_-]{80,}$/.test(publicKey))
     throw new Refused(400, 'This ProjectBot is too old or too new for this site');
-  const code = letters(8);
+  const token = random(24);
   const poll = random(32);
   await env.DB.batch([
     env.DB.prepare('DELETE FROM links WHERE expires_at <= ?').bind(now),
@@ -587,7 +590,7 @@ async function linkStart(request, env, now) {
       `INSERT INTO links (code_hash, poll_hash, name, platform, version, public_key, created_at, expires_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
-      await hash(`link:${code}`),
+      await hash(`connect:${token}`),
       await hash(poll),
       name,
       platform,
@@ -598,28 +601,31 @@ async function linkStart(request, env, now) {
     ),
   ]);
   return answer(200, {
-    code: `${code.slice(0, 4)}-${code.slice(4)}`,
+    token,
     poll,
     expiresAt: now + LINK_MS,
-    page: `${new URL(request.url).origin}/link`,
+    page: `${new URL(request.url).origin}/app`,
   });
 }
 
-/** The computer behind a code, for somebody signed in. Wrong codes are counted. */
+/** The computer behind a sign-in request, for somebody signed in. Wrong requests are counted. */
 async function linkOf(request, env, now, who) {
-  const code = linkCode((await body(request)).code);
-  const row =
-    code.length === 8
-      ? await env.DB.prepare(
-          'SELECT code_hash, name, platform, account_id FROM links WHERE code_hash = ? AND expires_at > ?',
-        )
-          .bind(await hash(`link:${code}`), now)
-          .first()
-      : null;
+  const { token } = await body(request);
+  const valid = typeof token === 'string' && CONNECT_TOKEN_RE.test(token);
+  const row = valid
+    ? await env.DB.prepare(
+        'SELECT code_hash, name, platform, account_id FROM links WHERE code_hash = ? AND expires_at > ?',
+      )
+        .bind(await hash(`connect:${token}`), now)
+        .first()
+    : null;
   if (row && (!row.account_id || row.account_id === who.account)) return row;
   if (!(await count(env.DB, `link:${who.account}`, WRONG_LINKS_AN_HOUR, now)))
-    throw new Refused(429, 'Too many wrong codes. Try again in an hour.');
-  throw new Refused(404, 'No computer shows this code. Codes work for 10 minutes.');
+    throw new Refused(429, 'Too many tries. Try again in an hour.');
+  throw new Refused(
+    404,
+    'This sign-in link has expired or is no longer valid. Start again from ProjectBot on that computer.',
+  );
 }
 
 async function linkLook(request, env, now) {
@@ -633,7 +639,6 @@ async function linkApprove(request, env, now) {
   fromOurPage(request);
   const who = await needSignIn(request, env, now);
   const row = await linkOf(request, env, now, who);
-  // Time enough to walk over and confirm it there.
   await env.DB.prepare(
     'UPDATE links SET account_id = ?, expires_at = ? WHERE code_hash = ? AND (account_id IS NULL OR account_id = ?)',
   )
@@ -655,7 +660,7 @@ async function linkAsked(request, env, now) {
           .bind(await hash(poll), now)
           .first()
       : null;
-  if (!row) throw new Refused(410, 'This code no longer works. Start again.');
+  if (!row) throw new Refused(410, 'This sign-in request has expired. Start again.');
   return row;
 }
 
@@ -667,10 +672,10 @@ async function linkPoll(request, env, now) {
   );
 }
 
-/** The computer's own yes. Only now does it belong to the account, and gets what it proves itself with. */
+/** Completes adding the computer once approved on the account page, and gives it what it proves itself with. */
 async function linkFinish(request, env, now) {
   const row = await linkAsked(request, env, now);
-  if (!row.account_id) throw new Refused(409, 'Nobody has typed the code on the site yet');
+  if (!row.account_id) throw new Refused(409, 'Finish signing in on the site first.');
   const have = await env.DB.prepare('SELECT COUNT(*) AS n FROM computers WHERE account_id = ?')
     .bind(row.account_id)
     .first();
@@ -681,7 +686,7 @@ async function linkFinish(request, env, now) {
   const taken = await env.DB.prepare('DELETE FROM links WHERE code_hash = ? RETURNING code_hash')
     .bind(row.code_hash)
     .first();
-  if (!taken) throw new Refused(410, 'This code no longer works. Start again.');
+  if (!taken) throw new Refused(410, 'This sign-in request has expired. Start again.');
   await env.DB.prepare(
     `INSERT INTO computers (id, account_id, name, platform, version, key_hash, public_key, created_at, seen_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -760,15 +765,15 @@ async function unlink(request, env) {
   return answer(200, { ok: true });
 }
 
-/** The one page with a script. It may run its own file and ask this site, and nothing else. */
-const APP_POLICY =
-  "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+/** The one page with a script. It may run its own file, ask this site, and frame our computer addresses. */
+const appPolicy = (url) =>
+  `default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; connect-src 'self'; frame-src ${url.protocol}//*.${url.host}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 
-/** The page of the account. /link is the same page, opened from a computer that shows a code. */
+/** The page of the account. /link redirects to /app for older links. */
 async function appPage(request, env) {
   const page = await env.ASSETS.fetch(new Request(new URL('/app', request.url), request));
   const headers = new Headers(page.headers);
-  headers.set('Content-Security-Policy', APP_POLICY);
+  headers.set('Content-Security-Policy', appPolicy(new URL(request.url)));
   // Who is signed in must never come from a copy somebody else was given.
   headers.set('Cache-Control', 'no-store');
   return new Response(page.body, { status: page.status, headers });
@@ -778,7 +783,8 @@ async function appPage(request, env) {
 export async function account(request, env, send = fetch, now = Date.now()) {
   const { pathname } = new URL(request.url);
   const m = request.method;
-  if ((pathname === '/app' || pathname === '/link') && m === 'GET') return appPage(request, env);
+  if ((pathname === '/app' || pathname.startsWith('/app/') || pathname === '/link') && m === 'GET')
+    return appPage(request, env);
   if (!pathname.startsWith('/api/') && !pathname.startsWith('/auth/')) return null;
   try {
     if (pathname === '/api/ways' && m === 'GET') return answer(200, ways(env));

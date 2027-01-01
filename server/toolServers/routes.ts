@@ -25,6 +25,7 @@ const body = z
     command: oneLine(2000).nullable(),
     url: oneLine(1000).nullable(),
     keys: ids,
+    allProjects: z.boolean().optional(),
     keyHeader: z.string().trim().max(64).nullable().default(null),
     signIn: z.boolean().default(false),
     usedBy: z.union([z.literal('all'), ids]),
@@ -32,12 +33,14 @@ const body = z
   .strict();
 
 const subagentBody = z.object({ tools: z.array(z.string().max(200)).max(500) }).strict();
+const projectsBody = z.object({ projects: ids, allProjects: z.boolean().optional() }).strict();
 const signInBody = body.extend({
   client: z
     .object({ id: oneLine(500), secret: oneLine(2000).nullable() })
     .strict()
     .nullable()
     .default(null),
+  alsoProjects: ids.optional(),
 });
 /** Nothing of the address is repeated on it: anybody could have written that. */
 const page = (words: string) =>
@@ -90,6 +93,17 @@ export function registerToolServerRoutes(
     const input = body.parse(await c.req.json());
     return c.json(await servers.save(project(c), id(c, 'server'), input));
   });
+  app.put('/projects/:id/tool-servers/:server/projects', async (c) => {
+    here(c);
+    const primary = project(c);
+    const { projects: wanted, allProjects } = projectsBody.parse(await c.req.json());
+    const unique = [...new Set(wanted)];
+    for (const pid of unique)
+      if (!getProjectRow(db, pid)) throw new TeamError(404, 'Project not found');
+    return c.json({
+      projects: servers.setProjects(primary, id(c, 'server'), unique, allProjects),
+    });
+  });
   app.put('/projects/:id/tool-servers/:server/subagents/:subagent', async (c) => {
     here(c);
     const { tools } = subagentBody.parse(await c.req.json());
@@ -97,7 +111,15 @@ export function registerToolServerRoutes(
   });
   app.post('/projects/:id/tool-sign-in', async (c) => {
     here(c);
-    return c.json(await signIns.start(project(c), null, signInBody.parse(await c.req.json())));
+    const primary = project(c);
+    const parsed = signInBody.parse(await c.req.json());
+    const alsoProjects = parsed.alsoProjects
+      ? [...new Set(parsed.alsoProjects.filter((pid) => pid !== primary))]
+      : undefined;
+    if (alsoProjects)
+      for (const pid of alsoProjects)
+        if (!getProjectRow(db, pid)) throw new TeamError(404, 'Project not found');
+    return c.json(await signIns.start(primary, null, { ...parsed, alsoProjects }));
   });
   app.post('/projects/:id/tool-sign-in/:server', async (c) => {
     here(c);

@@ -17,10 +17,16 @@
 }
 .filter-chips::before {
   left: 0;
-  background: linear-gradient(to right, var(--surface), transparent);
+  background: linear-gradient(to right, var(--bg), transparent);
 }
 .filter-chips::after {
   right: 0;
+  background: linear-gradient(to left, var(--bg), transparent);
+}
+.panel .filter-chips::before {
+  background: linear-gradient(to right, var(--surface), transparent);
+}
+.panel .filter-chips::after {
   background: linear-gradient(to left, var(--surface), transparent);
 }
 .filter-chips[data-can-start]::before,
@@ -46,19 +52,25 @@
   flex: none;
   align-items: center;
   gap: 5px;
-  height: 26px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 11px;
   border: 1px solid var(--border);
   border-radius: 999px;
-  background: transparent;
+  background: var(--surface);
   color: var(--text-2);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-ui);
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    background var(--motion-fast),
+    border-color var(--motion-fast),
+    color var(--motion-fast);
 }
 .filter-chip:hover {
   background: var(--surface-hover);
+  border-color: var(--border-strong);
   color: var(--text);
 }
 .filter-chip:focus-visible {
@@ -71,20 +83,29 @@
   font-variant-numeric: tabular-nums;
 }
 .filter-chip[aria-pressed='true'] {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--text);
+  border-color: var(--inverse);
+  background: var(--inverse);
+  color: var(--on-inverse);
+}
+.filter-chip[aria-pressed='true'] .filter-chip-count {
+  color: inherit;
+  opacity: 0.78;
 }
 /* Tones: the chip wears the colour of the rows it stands for. */
 .filter-chip[data-tone='review'][aria-pressed='true'] {
   border-color: var(--status-review);
+  background: var(--surface-2);
+  color: var(--text);
 }
 .filter-chip[data-tone='danger'][aria-pressed='true'] {
   border-color: var(--danger);
   background: var(--danger-soft);
+  color: var(--danger);
 }
 .filter-chip[data-tone='progress'][aria-pressed='true'] {
   border-color: var(--status-in);
+  background: var(--surface-2);
+  color: var(--text);
 }
 .filter-chip[data-tone] .filter-chip-count::before {
   content: '';

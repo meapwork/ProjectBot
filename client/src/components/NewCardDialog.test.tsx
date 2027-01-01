@@ -127,6 +127,7 @@ it('gives a new card to a bot and opens the conversation', async () => {
     projectId: 1,
     name: 'Atlas',
     title: 'Lead',
+    targets: [],
     threads: [{ id: 9, main: true }],
   } as unknown as TeamAgent;
   vi.spyOn(teamApi, 'team').mockResolvedValue([atlas]);
@@ -149,7 +150,14 @@ it('gives a new card to a bot and opens the conversation', async () => {
 });
 
 it('gives a new card to a channel, but not to one without a lead', async () => {
-  const bot = { id: 4, projectId: 1, name: 'Atlas', title: '', threads: [{ id: 9, main: true }] };
+  const bot = {
+    id: 4,
+    projectId: 1,
+    name: 'Atlas',
+    title: '',
+    targets: [],
+    threads: [{ id: 9, main: true }],
+  };
   vi.spyOn(teamApi, 'team').mockResolvedValue([bot as unknown as TeamAgent]);
   vi.spyOn(teamApi, 'rooms').mockResolvedValue([
     { id: 4, projectId: 1, name: 'Launch', leadId: 4 },

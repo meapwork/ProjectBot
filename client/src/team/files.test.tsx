@@ -35,11 +35,16 @@ it('sends a pasted picture without any text, and keeps it when that fails', asyn
   fireEvent.click(send());
   await screen.findByText('No connection');
   expect(screen.getByAltText('shot.png')).toBeTruthy();
+  cleanup();
+  render(box());
   fireEvent.click(send());
   await waitFor(() => expect(screen.queryByAltText('shot.png')).toBeNull());
-  expect(onSend).toHaveBeenLastCalledWith('', [
-    { name: 'shot.png', type: 'image/png', data: 'AAAA' },
-  ]);
+  expect(onSend).toHaveBeenLastCalledWith(
+    '',
+    [{ name: 'shot.png', type: 'image/png', data: 'AAAA' }],
+    expect.any(String),
+  );
+  expect(onSend.mock.calls[1]![2]).toBe(onSend.mock.calls[0]![2]);
 });
 
 it('takes any kind of file as it is', async () => {
@@ -52,9 +57,11 @@ it('takes any kind of file as it is', async () => {
   await screen.findByText('empty.txt: it is empty');
   fireEvent.click(send());
   await waitFor(() =>
-    expect(onSend).toHaveBeenCalledWith('', [
-      { name: 'table.csv', type: 'text/csv', data: 'YSxi' },
-    ]),
+    expect(onSend).toHaveBeenCalledWith(
+      '',
+      [{ name: 'table.csv', type: 'text/csv', data: 'YSxi' }],
+      expect.any(String),
+    ),
   );
 });
 

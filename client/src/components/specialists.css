@@ -1,5 +1,5 @@
 .specialists > .muted {
-  margin: 0 0 16px;
+  margin: 0 0 12px;
 }
 .specialists-list {
   list-style: none;
@@ -42,6 +42,14 @@
 }
 .specialists-targets > li.is-held {
   border-color: var(--danger);
+}
+.specialists-attempt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.specialists-attempt > svg {
+  flex: none;
 }
 .specialists-task {
   display: -webkit-box;

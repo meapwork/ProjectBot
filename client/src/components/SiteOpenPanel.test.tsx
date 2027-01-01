@@ -57,12 +57,20 @@ afterEach(() => {
 const panel = () =>
   render(<SiteOpenPanel host="projectbot.me" email="me@example.com" onError={onError} />);
 
-it('is off at first, says what signing in gives, and turns on', async () => {
+it('toggles opening from the site with a switch and keeps the connection key tucked away', async () => {
   panel();
-  expect(await screen.findByText(/whoever gets into me@example.com can use this/)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Let me open it from the site' }));
-  expect(await screen.findByText('on, connected')).toBeTruthy();
+  const toggle = (await screen.findByRole('switch', {
+    name: 'Open from projectbot.me',
+  })) as HTMLInputElement;
+  expect(toggle.checked).toBe(false);
+  fireEvent.click(toggle);
+  await waitFor(() => expect(siteOpenApi.turnOn).toHaveBeenCalled());
+  expect(await screen.findByText(/Connected\./)).toBeTruthy();
   expect(screen.getByText('12ab 34cd 56ef 7890')).toBeTruthy();
+
+  fireEvent.click(toggle);
+  await waitFor(() => expect(siteOpenApi.off).toHaveBeenCalled());
+  expect(toggle.checked).toBe(false);
 });
 
 it('asks about a new browser until the owner knows it', async () => {
@@ -74,7 +82,7 @@ it('asks about a new browser until the owner knows it', async () => {
   expect(siteOpenApi.known).toHaveBeenCalledWith('d1');
 });
 
-it('signs a browser out and turns off only after a second yes', async () => {
+it('signs a browser out only after confirmation', async () => {
   status = { ...on };
   panel();
   expect(await screen.findByText('Chrome on Windows')).toBeTruthy();
@@ -83,17 +91,10 @@ it('signs a browser out and turns off only after a second yes', async () => {
   fireEvent.click((await screen.findAllByRole('button', { name: 'Sign out' })).at(-1)!);
   await waitFor(() => expect(siteOpenApi.signOut).toHaveBeenCalledWith('d1'));
   await waitFor(() => expect(screen.queryByText('Chrome on Windows')).toBeNull());
-
-  fireEvent.click(screen.getByRole('button', { name: 'Turn off' }));
-  expect(siteOpenApi.off).not.toHaveBeenCalled();
-  fireEvent.click((await screen.findAllByRole('button', { name: 'Turn off' })).at(-1)!);
-  await waitFor(() => expect(siteOpenApi.off).toHaveBeenCalled());
-  expect(await screen.findByRole('button', { name: 'Let me open it from the site' })).toBeTruthy();
 });
 
-it('says when the connection to the site is not there', async () => {
+it('says when the connection to the site is reconnecting', async () => {
   status = { ...on, connected: false, devices: [] };
   panel();
-  expect(await screen.findByText('on, not connected')).toBeTruthy();
-  expect(screen.getByText(/cannot be reached right now/)).toBeTruthy();
+  expect(await screen.findByText(/Reconnecting to projectbot\.me/)).toBeTruthy();
 });

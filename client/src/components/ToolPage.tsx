@@ -8,6 +8,7 @@ import { teamApi } from '../team/teamApi';
 import { AccountsPanel } from './AccountsPanel';
 import { Dropdown } from './Dropdown';
 import { ChevronRightIcon, ProviderIcon } from './icons';
+import { OpenCodeProvidersPanel } from './OpenCodeProvidersPanel';
 import { ProviderEnvPanel } from './ProviderEnvPanel';
 
 const bots = (n: number) => `${n} ${n === 1 ? 'bot' : 'bots'}`;
@@ -113,7 +114,7 @@ export function ToolPage({
   return (
     <>
       <nav className="tool-crumbs" aria-label="Where you are">
-        <Link to="/settings">AI tools</Link>
+        <Link to="/settings?tab=agents">AI providers &amp; usage</Link>
         <ChevronRightIcon size={14} />
         <span aria-current="page">{tool.name}</span>
       </nav>
@@ -134,7 +135,7 @@ export function ToolPage({
           </span>
         </span>
       </header>
-      <AccountsPanel providerId={tool.id} onError={onError} onUses={setUses} />
+      <AccountsPanel key={tool.id} providerId={tool.id} onError={onError} onUses={setUses} />
       <section className="panel" aria-label="Program">
         <div className="panel-header">
           <h2>Program</h2>
@@ -184,6 +185,7 @@ export function ToolPage({
         )}
       </section>
       <CompactPanel tool={tool} onError={onError} />
+      {tool.id === 'opencode' && <OpenCodeProvidersPanel onError={onError} />}
       {isEnvProvider(tool.id) && <ProviderEnvPanel providerId={tool.id} onError={onError} />}
     </>
   );

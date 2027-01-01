@@ -22,6 +22,16 @@ export const VAULT_CODES = 'ALTER TABLE vault_entries ADD COLUMN code_secret BLO
 export const VAULT_HINTS = `ALTER TABLE vault_entries ADD COLUMN hint TEXT NOT NULL DEFAULT '';
 ALTER TABLE vault_keys ADD COLUMN hint TEXT NOT NULL DEFAULT '';`;
 
+/** The key a bot asks the owner for in a thread. */
+export const KEY_ASKS_SCHEMA = `
+CREATE TABLE team_key_asks (
+  thread_id INTEGER PRIMARY KEY REFERENCES team_threads(id) ON DELETE CASCADE,
+  name      TEXT NOT NULL,
+  variable  TEXT NOT NULL,
+  why       TEXT NOT NULL
+);
+`;
+
 export const VAULT_KEYS_SCHEMA = `
 CREATE TABLE vault_keys (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,

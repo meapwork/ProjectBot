@@ -91,6 +91,15 @@ export const PROVIDERS: AgentProvider[] = [
     installUrl: 'https://docs.x.ai/build/overview',
   },
   {
+    id: 'muse',
+    name: 'Muse',
+    binary: 'muse',
+    argsTemplate: ['exec', '--', PROMPT_PLACEHOLDER],
+    autonomyArgs: { read: ['--disable-write', '--disable-shell'], edit: [], full: [] },
+    description: 'Meta Muse Code agent CLI',
+    installUrl: 'https://dev.meta.ai/docs/muse-code',
+  },
+  {
     id: 'opencode',
     name: 'OpenCode',
     binary: 'opencode',
@@ -101,6 +110,38 @@ export const PROVIDERS: AgentProvider[] = [
     autonomyArgs: { edit: [], full: ['--auto'] },
     description: 'OpenCode agent runner, non-interactive run mode',
     installUrl: 'https://opencode.ai',
+  },
+  {
+    id: 'copilot',
+    name: 'GitHub Copilot',
+    binary: 'copilot',
+    argsTemplate: ['-p', PROMPT_PLACEHOLDER],
+    description: 'GitHub Copilot CLI',
+    installUrl: 'https://github.com/github/copilot-cli',
+  },
+  {
+    id: 'cline',
+    name: 'Cline',
+    binary: 'cline',
+    argsTemplate: [PROMPT_PLACEHOLDER],
+    description: 'Cline coding agent CLI',
+    installUrl: 'https://github.com/cline/cline',
+  },
+  {
+    id: 'devin',
+    name: 'Devin',
+    binary: 'devin',
+    argsTemplate: [PROMPT_PLACEHOLDER],
+    description: 'Cognition Devin CLI',
+    installUrl: 'https://devin.ai',
+  },
+  {
+    id: 'mistral',
+    name: 'Mistral Vibe',
+    binary: 'vibe-acp',
+    argsTemplate: [],
+    description: 'Mistral Vibe ACP coding agent',
+    installUrl: 'https://github.com/mistralai/mistral-vibe',
   },
   {
     id: 'shell',
@@ -162,7 +203,17 @@ async function lookupBinary(binary: string): Promise<{ path: string | null; reas
  * a package.json, so every launch died with "Missing optional dependency" within seconds. Each
  * resume then counted as a failed conversation and sessions refused to restart.
  */
-const PROBED = new Set(['claude', 'codex', 'grok', 'opencode']);
+const PROBED = new Set([
+  'claude',
+  'codex',
+  'grok',
+  'muse',
+  'opencode',
+  'copilot',
+  'cline',
+  'devin',
+  'mistral',
+]);
 const HEALTHY_MS = 5 * 60_000;
 /** A broken install is probed again soon, so a fix is noticed within seconds. */
 const BROKEN_MS = 20_000;
@@ -253,8 +304,8 @@ function defaultShell(): string[] {
 
 /** argv for an interactive session: the CLI's REPL, pinned to our session id when supported,
     optionally starting on a first prompt (e.g. the Kanban card's task). */
-const VALID_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/[\],=-]{0,159}$/;
-const VALID_EFFORT = /^[a-z0-9_-]{1,32}$/;
+export const VALID_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/[\],=-]{0,159}$/;
+export const VALID_EFFORT = /^[a-z0-9_-]{1,32}$/;
 
 export function nativeModelArgs(
   providerId: string,
@@ -264,7 +315,7 @@ export function nativeModelArgs(
   const args: string[] = [];
   const trimmedModel = model?.trim();
   if (trimmedModel && VALID_MODEL_ID.test(trimmedModel)) {
-    if (providerId === 'claude' || providerId === 'antigravity') {
+    if (providerId === 'claude' || providerId === 'antigravity' || providerId === 'muse') {
       args.push('--model', trimmedModel);
     } else if (providerId === 'codex' || providerId === 'grok' || providerId === 'opencode') {
       args.push('-m', trimmedModel);

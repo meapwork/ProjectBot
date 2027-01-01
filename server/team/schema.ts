@@ -17,6 +17,7 @@ import { BOT_DRAFTS_SCHEMA } from './botDraftsSchema.js';
 import { SPEED_SCHEMA } from './speedSchema.js';
 import { SKILL_DRAFTS_SCHEMA, SKILLS_SCHEMA } from './skillsSchema.js';
 import { FIRST_SCHEMA } from './firstSchema.js';
+import { LINKS_SCHEMA } from './linksSchema.js';
 import { COPIES_SCHEMA } from './copiesSchema.js';
 import { PICTURES_SCHEMA } from './picturesSchema.js';
 import { SUBAGENT_TOOLS_SCHEMA } from '../toolServers/subagentsSchema.js';
@@ -32,12 +33,19 @@ import {
 } from '../routines/schema.js';
 import {
   TOOL_SERVERS_SCHEMA,
+  TOOL_SCOPE_SCHEMA,
   TOOL_SIGN_INS_SCHEMA,
   TOOL_SUGGESTIONS_SCHEMA,
 } from '../toolServers/schema.js';
-import { VAULT_CODES, VAULT_HINTS, VAULT_KEYS_SCHEMA, VAULT_SCHEMA } from '../vault/schema.js';
+import {
+  KEY_ASKS_SCHEMA,
+  VAULT_CODES,
+  VAULT_HINTS,
+  VAULT_KEYS_SCHEMA,
+  VAULT_SCHEMA,
+} from '../vault/schema.js';
 import { USED_SCHEMA } from '../usage/schema.js';
-import { SPECIALISTS_SCHEMA, SPECIALISTS_SWITCH } from '../specialists/schema.js';
+import { SPECIALISTS_PID, SPECIALISTS_SCHEMA, SPECIALISTS_SWITCH } from '../specialists/schema.js';
 import type { DatabaseSync } from 'node:sqlite';
 
 /**
@@ -241,7 +249,81 @@ export const TEAM_MIGRATIONS: string[] = [
   'ALTER TABLE team_messages ADD COLUMN again_id INTEGER;',
   TRAINING_SCHEMA,
   VAULT_HINTS,
+  `ALTER TABLE routines ADD COLUMN step_links_json TEXT;
+  ALTER TABLE routine_runs ADD COLUMN step_links_json TEXT;
+  ALTER TABLE routine_runs ADD COLUMN all_steps_json TEXT;
+  ALTER TABLE routine_runs ADD COLUMN all_agents_json TEXT;`,
+  KEY_ASKS_SCHEMA,
+  SPECIALISTS_PID,
+  'ALTER TABLE team_messages ADD COLUMN restarted INTEGER NOT NULL DEFAULT 0;',
+  // Project numbers can be reused. A failed deletion must leave the owner's choices intact.
+  `CREATE TRIGGER forget_project_commands AFTER DELETE ON projects BEGIN
+    DELETE FROM settings WHERE key = 'commands-project-' || OLD.id
+      OR key GLOB ('commands-project-' || OLD.id || '-bot-*');
+  END;
+  CREATE TRIGGER forget_bot_commands AFTER DELETE ON team_agents BEGIN
+    DELETE FROM settings WHERE key = 'commands-project-' || OLD.project_id || '-bot-' || OLD.id;
+  END;
+  ALTER TABLE team_messages ADD COLUMN recovery_attempts INTEGER NOT NULL DEFAULT 0;
+  UPDATE team_messages SET recovery_attempts = 2 WHERE tried_json LIKE '%"retry-once"%';`,
+  // The receipt is saved with the message, even if the browser misses the response.
+  `ALTER TABLE team_messages ADD COLUMN send_id TEXT;
+  ALTER TABLE team_messages ADD COLUMN send_hash TEXT;
+  CREATE UNIQUE INDEX team_messages_send ON team_messages(to_thread, send_id)
+    WHERE send_id IS NOT NULL;`,
+  `ALTER TABLE team_steps ADD COLUMN kind TEXT NOT NULL DEFAULT 'tool';`,
+  'ALTER TABLE routine_runs ADD COLUMN parallel_json TEXT;',
+  TOOL_SCOPE_SCHEMA,
+  'ALTER TABLE team_messages ADD COLUMN replies_json TEXT;',
+  `ALTER TABLE team_messages ADD COLUMN answer_id TEXT;
+  ALTER TABLE team_messages ADD COLUMN quote_id INTEGER REFERENCES team_messages(id) ON DELETE SET NULL;
+  ALTER TABLE team_messages ADD COLUMN quote_part TEXT;
+  CREATE INDEX team_messages_quote ON team_messages(quote_id) WHERE quote_id IS NOT NULL;
+  CREATE TABLE team_message_reactions (
+    message_id INTEGER NOT NULL REFERENCES team_messages(id) ON DELETE CASCADE,
+    part TEXT NOT NULL,
+    reaction TEXT NOT NULL,
+    PRIMARY KEY (message_id, part)
+  );`,
+  LINKS_SCHEMA,
+  `ALTER TABLE team_agents ADD COLUMN avatar_index INTEGER;
+  ALTER TABLE team_agents ADD COLUMN avatar_image TEXT;
+  ALTER TABLE team_agents ADD COLUMN color TEXT;`,
+  // Only for bots that inherit the project's rules. Preserve the shared type (word or profile id).
+  `ALTER TABLE team_agents ADD COLUMN browser_override INTEGER
+     CHECK (browser_override IN ('own', 'project', 'temporary') OR
+            (typeof(browser_override) = 'integer' AND browser_override > 0));`,
 ];
+
+/** Each definition opts in separately. Older installations keep every existing target and pin. */
+const MODEL_MIGRATIONS = ['team_agents', 'specialists'] as const;
+
+/** Additive and idempotent, independent of the numbered migrations for existing tables. */
+const MESSAGE_PIN_MIGRATIONS = [
+  `CREATE TABLE IF NOT EXISTS team_message_pins (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    thread_id INTEGER NOT NULL REFERENCES team_threads(id) ON DELETE CASCADE,
+    message_id INTEGER NOT NULL REFERENCES team_messages(id) ON DELETE CASCADE,
+    part TEXT NOT NULL CHECK (part IN ('body', 'answer')),
+    UNIQUE (message_id, part)
+  );
+  CREATE INDEX IF NOT EXISTS team_message_pins_thread ON team_message_pins(thread_id);
+  -- Run in new thread can move a queued message.
+  CREATE TRIGGER IF NOT EXISTS move_message_pins AFTER UPDATE OF to_thread ON team_messages BEGIN
+    UPDATE team_message_pins SET thread_id = NEW.to_thread WHERE message_id = NEW.id;
+  END;`,
+];
+
+export function repairTeamSchema(db: DatabaseSync): void {
+  const cols = db.prepare('PRAGMA table_info(cli_accounts)').all() as { name: string }[];
+  if (!cols.length) return;
+  if (!cols.some((c) => c.name === 'plan')) {
+    db.exec('ALTER TABLE cli_accounts ADD COLUMN plan TEXT;');
+  }
+  if (!cols.some((c) => c.name === 'team')) {
+    db.exec('ALTER TABLE cli_accounts ADD COLUMN team TEXT;');
+  }
+}
 
 export function migrateTeam(db: DatabaseSync, migrations = TEAM_MIGRATIONS): void {
   db.exec('CREATE TABLE IF NOT EXISTS projectbot_schema (version INTEGER NOT NULL)');
@@ -257,6 +339,18 @@ export function migrateTeam(db: DatabaseSync, migrations = TEAM_MIGRATIONS): voi
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
+    }
+  }
+  // A partial migration must leave the columns for the migration that adds them.
+  if (migrations.includes(ACCOUNT_SOURCE_SCHEMA)) repairTeamSchema(db);
+  if (migrations === TEAM_MIGRATIONS) {
+    for (const sql of MESSAGE_PIN_MIGRATIONS) db.exec(sql);
+  }
+  if (migrations.includes(SPECIALISTS_SWITCH)) {
+    for (const table of MODEL_MIGRATIONS) {
+      const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+      if (!columns.some((c) => c.name === 'inherit_models'))
+        db.exec(`ALTER TABLE ${table} ADD COLUMN inherit_models INTEGER NOT NULL DEFAULT 0`);
     }
   }
 }

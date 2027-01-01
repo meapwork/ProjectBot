@@ -87,7 +87,7 @@ export function SessionContinue({
             strokeWidth="1.8"
             aria-hidden="true"
           >
-            <path d="m5 5 10 7-10 7V5ZM19 5v14" />
+            <path d="M5.4 4.6v6.8L15 8zM18.6 4.6v13.8" />
           </svg>
         )}
         <span className={iconOnly ? 'sr-only' : 'session-continue-label'}>

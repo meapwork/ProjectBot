@@ -34,8 +34,16 @@ if (mode === 'fail') process.exit(3);
 if (command.endsWith('--login')) {
   console.log('Open https://accounts.example/o ');
   process.stdin.once('data', () => {
+    if (mode === 'bad-code') {
+      console.log('couldn\\'t log in: token exchange failed: oauth2: "invalid_grant" "Malformed auth code."');
+      process.exit(1);
+    }
+    const payload =
+      mode === 'jwt-only'
+        ? { token: { refresh_token: 'r' }, id_token: jwt('jwt@example.com') }
+        : { token: { refresh_token: 'r' }, id_token_email: 'new@example.com' };
     fs.writeFileSync(path.join(home, 'antigravity-acp', 'antigravity-oauth-token'),
-      JSON.stringify({ token: { refresh_token: 'r' }, id_token_email: 'new@example.com' }));
+      JSON.stringify(payload));
     process.exit(0);
   });
 } else if (command.includes('login') && provider === 'codex')
@@ -47,6 +55,10 @@ else if (command === 'login --device-auth')
 else if (command === 'usage --json') {
   const file = path.join(process.env.USERPROFILE, '.gemini/antigravity-cli/antigravity-oauth-token');
   fs.writeFileSync(path.join(dir, 'usage-read'), fs.readFileSync(file));
+  if (mode === 'verify') console.error('Eligibility check failed. Verify your account to continue.');
+  if (mode === 'eligible') console.log(JSON.stringify({status: 'SUCCESS', command: {name: 'usage', data: {
+    groups: [{name: 'Gemini Models', buckets: [{window: '5h', remaining_fraction: 1, description: 'x'}]}]
+  }}}));
 }
 `;
 
@@ -119,7 +131,7 @@ const make = () => {
   const cli = (p: string) => [process.execPath, path.join(dir, 'fake.cjs'), p, dir];
   return new AccountService(db, data(), {
     commands: Object.fromEntries(
-      ['claude', 'codex', 'grok', 'antigravity'].map((p) => [p, cli(p)]),
+      ['claude', 'codex', 'grok', 'antigravity', 'opencode'].map((p) => [p, cli(p)]),
     ),
     foundFolder: theirs(),
     look: { grok: () => computer.grok, antigravity: () => computer.antigravity },
@@ -182,9 +194,17 @@ it('gives each saved Grok and Antigravity login a home, and leaves ProjectManage
   expect(auth).not.toContain('RENEWAL');
   expect(service.env(grok!.id!)).toEqual({ GROK_HOME: home('grok', grok!.id!) });
   expect(service.inTurn('grok')).toEqual([null, grok!.id]);
-  // Only by name: Google can suspend an account that an app switches to by itself.
+  expect(service.inTurn('antigravity')).toEqual([agy!.id]);
+  service.setPoolMode('antigravity', 'spread');
+  expect((await service.list('antigravity'))[0]).toMatchObject({
+    pool: true,
+    poolMode: 'spread',
+    noPool: null,
+  });
+  service.setPool('antigravity', false);
   expect(service.inTurn('antigravity')).toEqual([null]);
-  expect(() => service.setPool('antigravity', true)).toThrow('Google');
+  service.setPool('antigravity', true);
+  expect(service.inTurn('antigravity')).toEqual([agy!.id]);
   expect((await service.found()).count).toBe(0);
   await service.remove(grok!.id!);
   await service.remove(agy!.id!);
@@ -248,6 +268,66 @@ it('runs Antigravity in the folder of its login, for a chat, a sign-in and its u
   expect(path.dirname(usage.user)).toBe(own);
   expect(readFileSync(path.join(dir, 'usage-read'), 'utf8')).toContain('new@example.com');
   expect(readdirSync(own)).toEqual(['antigravity-acp']);
+});
+
+it('distinguishes missing usage from Google verification and restores the same login after a check', async () => {
+  const { id } = service.add('antigravity', 'Mine');
+  await service.startSignIn(id!, 'code');
+  await vi.waitFor(() => expect(service.signInState(id!).url).toBeTruthy(), { timeout: 20_000 });
+  service.submitCode(id!, 'code');
+  await ended(id!);
+  service.setPool('antigravity', true);
+  const read = () => service.refreshUsage('antigravity', id);
+  expect(await read()).toMatchObject({
+    status: 'ready',
+    usage: null,
+    usageError: expect.any(String),
+  });
+  expect(service.inTurn('antigravity')).toContain(id);
+  service.usage.reset('antigravity', id);
+  writeFileSync(path.join(dir, 'mode'), 'verify');
+  expect(await read()).toMatchObject({
+    status: 'signed-out',
+    verificationRequired: true,
+    usage: null,
+  });
+  expect(service.inTurn('antigravity')).not.toContain(id);
+  expect(() => service.env(id)).toThrow(/Verify/);
+  // A cached refusal cannot be cleared by just finding the login in its home again.
+  expect(await service.check(id!)).toMatchObject({ verificationRequired: true });
+  service.usage.note('antigravity', id).triedAt -= 61_000;
+  writeFileSync(path.join(dir, 'mode'), 'eligible');
+  expect(await service.check(id!)).toMatchObject({
+    id,
+    status: 'ready',
+    usage: { windows: [{ usedPercent: 0 }] },
+    usageError: null,
+  });
+  expect(service.inTurn('antigravity')).toContain(id);
+});
+
+it('reads Antigravity email from id_token JWT, allows re-sign-in, and reports invalid codes clearly', async () => {
+  writeFileSync(path.join(dir, 'mode'), 'jwt-only');
+  const { id } = service.add('antigravity', 'Jwt');
+  await service.startSignIn(id!, 'code');
+  await vi.waitFor(() => expect(service.signInState(id!).url).toBe('https://accounts.example/o'), {
+    timeout: 20_000,
+  });
+  service.submitCode(id!, 'code-1\r\n');
+  await ended(id!);
+  expect((await added('antigravity'))[0]).toMatchObject({
+    status: 'ready',
+    email: 'jwt@example.com',
+  });
+  // Re-sign-in when antigravity-acp already exists, with a bad code, reports an actionable error.
+  writeFileSync(path.join(dir, 'mode'), 'bad-code');
+  await service.startSignIn(id!, 'code');
+  await vi.waitFor(() => expect(service.signInState(id!).url).toBe('https://accounts.example/o'), {
+    timeout: 20_000,
+  });
+  service.submitCode(id!, 'bad');
+  await ended(id!);
+  expect(service.signInState(id!).error).toMatch(/invalid or expired/i);
 });
 
 it('signs in here to a login of ProjectManager without touching its folder', async () => {

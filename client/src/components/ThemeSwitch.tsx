@@ -3,6 +3,7 @@ import {
   followSystemTheme,
   readThemePreference,
   setThemePreference,
+  THEME_EVENT,
   type ThemePreference,
 } from '../theme';
 import { api } from '../api';
@@ -42,6 +43,11 @@ export function ThemeSwitch() {
     current.current = preference;
   }, [preference]);
   useEffect(() => followSystemTheme(() => current.current), []);
+  useEffect(() => {
+    const sync = () => setPreference(readThemePreference());
+    window.addEventListener(THEME_EVENT, sync);
+    return () => window.removeEventListener(THEME_EVENT, sync);
+  }, []);
   // The saved choice on the server wins (survives restarts, port fallback and cleared browser
   // storage); the browser copy only exists so the first paint is already right.
   useEffect(() => {

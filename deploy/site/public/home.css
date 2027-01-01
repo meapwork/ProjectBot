@@ -1,7 +1,7 @@
 /* The first page of projectbot.me. It adds to site.css, which the other pages use as it is. */
 .home {
   --brand: #4f46c8;
-  --wide: 1120px;
+  --wide: 1320px;
   --page: var(--wide);
   font-size: 17px;
   line-height: 28px;
@@ -81,9 +81,10 @@
 .home h1 {
   max-width: 9em;
   margin: 0 0 28px;
+  font-family: var(--font-display);
   font-size: clamp(44px, 5.8vw, 80px);
   line-height: 1.02;
-  font-weight: 500;
+  font-weight: 600;
   letter-spacing: -0.035em;
   text-wrap: balance;
 }
@@ -108,7 +109,87 @@
 
 /* A picture of the app, in a frame that reads as a window in both themes. */
 .home .shot {
+  position: relative;
   margin: 40px 0 0;
+}
+/* The picture can be pressed to open larger over the page. A checkbox does it, so no script is needed. */
+.home .shot .zoom {
+  position: absolute;
+  right: 12px;
+  bottom: 46px;
+  display: inline-flex;
+  align-items: center;
+  min-height: 38px;
+  padding: 7px 15px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+  box-shadow: 0 4px 14px rgb(15 15 15 / 18%);
+  cursor: pointer;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.home .shot .zoom:hover {
+  background: var(--bg);
+  border-color: var(--text-2);
+}
+.home .shot .zoom:active {
+  transform: scale(0.98);
+}
+.home .shot .zoom-close {
+  display: none;
+}
+#shot-big:focus-visible ~ .shot .zoom {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+body:has(#shot-big:checked) {
+  overflow: hidden;
+}
+#shot-big:checked ~ .shot {
+  position: fixed;
+  z-index: 60;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+  padding: 64px 24px 24px;
+  background: color-mix(in srgb, var(--bg) 94%, transparent);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+#shot-big:checked ~ .shot img {
+  width: auto;
+  max-width: 100%;
+  max-height: calc(100vh - 190px);
+  aspect-ratio: auto;
+  object-fit: contain;
+  animation: none;
+  border-radius: 10px;
+  cursor: zoom-out;
+}
+#shot-big:checked ~ .shot figcaption {
+  margin-top: 10px;
+  max-width: 60em;
+  text-align: center;
+}
+#shot-big:checked ~ .shot .zoom {
+  position: fixed;
+  right: 24px;
+  top: 18px;
+  bottom: auto;
+}
+#shot-big:checked ~ .shot .zoom-open {
+  display: none;
+}
+#shot-big:checked ~ .shot .zoom-close {
+  display: inline;
 }
 .home .shot img {
   display: block;
@@ -187,17 +268,20 @@
 .home h2 {
   max-width: 16em;
   margin: 0 0 24px;
+  font-family: var(--font-display);
   font-size: clamp(28px, 3.4vw, 42px);
   line-height: 1.12;
-  font-weight: 500;
+  font-weight: 600;
   letter-spacing: -0.025em;
   text-wrap: balance;
 }
 .home h3 {
   margin: 48px 0 8px;
+  font-family: var(--font-display);
   font-size: 20px;
   line-height: 28px;
-  font-weight: 500;
+  font-weight: 600;
+  letter-spacing: -0.015em;
 }
 .home .wide {
   max-width: 44em;
@@ -205,14 +289,21 @@
 /* A part with much under it: its name stays in view on the left while what belongs to it passes on the right. */
 .home .split {
   display: grid;
-  grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
   gap: 24px 64px;
 }
-.home .split > h2 {
+/* The heading and its picture stay together on the left while the list passes on the right, so the
+   part fills both sides of the window instead of leaving the left half empty under the heading. */
+.home .split .side {
   position: sticky;
   top: 104px;
   align-self: start;
+}
+.home .split .side h2 {
   margin: 0;
+}
+.home .split .shot {
+  margin: 28px 0 0;
 }
 
 /* What it does: a name for each thing, and beside it what that means. A rule between them. */
@@ -301,9 +392,10 @@
   background: var(--brand);
   color: var(--bg);
   font-size: 15px;
-  font-weight: 500;
+  font-weight: 600;
   line-height: 30px;
   text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 /* The line that joins one step to the next. */
 .home .steps li:not(:last-child)::after {
@@ -507,6 +599,7 @@
   gap: 10px;
   padding: 12px 16px;
   border-bottom: 1px solid var(--border);
+  font-family: var(--font-display);
 }
 .home .top img {
   width: 24px;
@@ -635,6 +728,7 @@
   border: 1px solid var(--border);
   border-radius: 14px;
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 .home .add {
   color: var(--ok);
@@ -848,6 +942,7 @@
   box-shadow: 0 28px 56px -24px rgb(0 0 0 / 70%);
   font-size: 14px;
   line-height: 22px;
+  font-variant-numeric: tabular-nums;
 }
 .home .sheet p {
   display: grid;
@@ -1015,7 +1110,6 @@
 
 /* Narrow windows and phones. These come last, so that they hold over everything above. */
 @media (max-width: 900px) {
-  .home .split,
   .home .reach,
   .home .hero,
   .home .duo {
@@ -1024,15 +1118,35 @@
   .home h1 {
     max-width: 11em;
   }
-  .home .split > h2,
   .home .yours {
     position: static;
   }
-  .home .split > h2 {
-    margin-bottom: 8px;
+  /* Stacked, the picture goes under the list it belongs to, not between the heading and it. */
+  .home .split {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+  }
+  .home .split .side {
+    display: contents;
+  }
+  /* Heading, picture, list: the same order the page is read in, so a screen reader hears it that way. */
+  .home .split .side h2 {
+    order: 1;
+    margin-bottom: 0;
+  }
+  .home .split .shot {
+    order: 2;
+    margin-top: 0;
+  }
+  .home .split > div:not(.side) {
+    order: 3;
   }
   .home header nav a:not(.go):not([href='/privacy']) {
     display: none;
+  }
+  .home header nav a[href='/privacy'] {
+    display: inline-flex;
   }
 }
 @media (max-width: 760px) {
@@ -1072,6 +1186,14 @@
   }
   .home .shot.small img {
     object-position: 62% 0;
+  }
+  /* The opened picture on a phone fits the window as it is. */
+  #shot-big:checked ~ .shot {
+    padding: 56px 12px 16px;
+  }
+  #shot-big:checked ~ .shot .zoom {
+    right: 12px;
+    top: 12px;
   }
   .home section + section {
     margin-top: 80px;

@@ -59,6 +59,7 @@ natively opens in the browser at the same address, so nothing is out of reach.
 - A page or a tab that is added in the browser fails the test until it has a line in `native/screens.txt`.
 - The board's columns, their labels and the three kinds of board must be the ones in `shared/types.ts`.
 - The Screen Use shortcuts must be the ones in `shared/screenUse.ts`.
+- The AI tools must be the ones in `shared/tools.ts`, in that order, with the names the server gives them.
 - The app's code may hold no colour of its own.
 
 When you add a screen to the browser, add its line. When you build one natively, change its line.
@@ -85,21 +86,50 @@ Built and seen in a window on Windows, against a scratch server with two project
 - **Projects:** the list, with open and done cards, the branch, changed files and running sessions. "Add project"
   asks for a folder with the system's own window and opens the new project's board, so a first start needs no
   browser.
-- **Board:** the columns of the project's kind of board, cards in the server's order, a card moved to the next or the
-  previous column with the buttons that show when it is picked, a new card from the field above.
+- **The list on the left** has the browser's entries in the browser's order: Bots, Projects, Board, Preview,
+  Marketplace, then Settings and every project's board. Preview, Marketplace and Settings are not drawn yet: their
+  entries carry the sign for it and open the browser.
+- **Board (all projects):** every project's cards in one board, each with its project's name, and a new card that
+  belongs to none. Cards open, move and are dragged as on a project's board. Not there yet: the browser's filter,
+  its list view, and Done showing only the newest.
+- **Board:** the columns of the project's kind of board, cards in the server's order, a new card from the field
+  above. A card that is picked opens its panel beside the board: title, column and notes, with the browser's words,
+  and deleting it after a question. Saving sends only what was changed, so it never undoes what a bot wrote into
+  the card meanwhile. The picked card also has buttons to the next and the previous column. A card's images, its
+  GitHub issue and handing it to a bot are in the browser.
 - **Bots:** every project's bots, a bot's threads as tabs with what is unread, a new thread, the chat with answers
   drawn as Markdown (lists, code, bold), a message that failed with the server's reason and "Send again", "Withdraw"
   on one that waits, "Stop" while the bot works, and a field to write to the bot. Opening a thread marks it read.
   While a bot is on a message the chat asks again every second.
+- **A bot's form:** a new bot in a project (the + beside the project), and changing or deleting one (the pencil
+  in its chat), with the browser's words. It shows the name, what the bot should do and its role. The models with
+  their backups, when to move on and the rules are not shown: they go back to the server as they came, so saving
+  here undoes nothing that was set in the browser. A new bot starts with what the owner chose for new bots.
+  Deleting asks first.
+- **A bot's questions:** when a bot waits for a yes or no (a command, files it wants to change with the change
+  itself, a file outside the project) or asks something with options, the card is in its chat with the browser's
+  words: Allow, Don’t allow, Answer, Skip. The list says "Needs you" beside that bot.
+- **Before a bot uses an app or presses something:** what Screen Use asks (may it use this app for the task, may
+  it press this once) and what a bot asks on a page of its own browser (a press that pays, sends, publishes or
+  deletes, a saved sign-in) are cards in its chat too, with the browser's words and a yes or no. The server takes
+  such a yes only on the computer that runs ProjectBot, which is where this app runs. A page that is only open is
+  one line. Looking at the page, and saving a sign-in, open the browser at that chat.
 - **Screen Use:** the same panel as Settings, AI tools in the browser, with its words: on and off, the bot, speed, the
   shortcut, getting the voice, trying it, and the server's own message when something is wrong.
 - "Open in browser" for everything else.
 
-Checked: choosing another bot in the native window changed it on the server, and so did moving a card with its
-button. The chat was tried against a stand-in for the server that answers by itself, so that no AI tool was started:
-a message typed and sent from the native window arrived there, and its answer showed three seconds later. Send
-again, Withdraw, Stop, a new thread and marking read were each clicked in the native window and arrived there too. Against
-the real server the list of bots and an empty chat were seen.
+Checked: choosing another bot in the native window changed it on the server, and so did moving a card with its button.
+A card's column and notes changed in its panel were saved on the real server, a card was deleted there after the
+question, and a card typed on the board of all projects was made there with no project. The chat was tried against a
+stand-in for the server that answers by itself, so that no AI tool was started: a message typed and sent from the
+native window arrived there, and its answer showed three seconds later. Send again, Withdraw, Stop, a new thread and
+marking read were each clicked in the native window and arrived there too. So did the form: a changed role came back
+with the bot's two models, its switch point and its rules untouched, a new bot took the model set for new bots, a bot
+was deleted after the question, and a bot without a name was refused with the server's words. And the questions:
+"Don’t allow" arrived as a no, and a picked option with a typed answer arrived as the two answers. A yes to an app for
+the task and a no to a press on a page arrived there as well, each on its own route, and the real server takes the
+same words (it answers that the bot no longer asks, for a question that was made up). Against the real server the list
+of bots and an empty chat were seen, and a bot's role changed in the form was saved there with its model as it was.
 
 The optimised build (`cargo build --release`, 36 minutes the first time) is a program of 22 MB. On this busy
 computer its window was there between 0.5 and 2.2 seconds after the start, it held 54 to 67 MB of memory, and it
@@ -116,8 +146,9 @@ is there), typing a new card, adding a project (the button is seen, the folder w
 screen), turning Screen Use on from the app (it would put the icon on the owner's screen), dark
 mode, macOS and Linux, the folder on a computer that has no Node and no ProjectBot.
 
-Not built: every line that says `browser` or `part` in `native/screens.txt`. Of the Bots page that is making and
-changing bots, channels, files in a message, a bot's questions, and what a bot did step by step.
+Not built: every line that says `browser` or `part` in `native/screens.txt`. Of the Bots page that is a bot's
+models and rules, channels, files in a message, what a bot did step by step, and the bot's own browser (the page
+itself, and saving a sign-in).
 Also not built: an installer, updates, a download on the site. Those need the owner first (the Owner desk): where
 the files are kept, a Mac or a build service for the Mac app, and accounts for signing.
 

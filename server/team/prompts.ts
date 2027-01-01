@@ -7,6 +7,10 @@ import {
   type ThreadRow,
 } from './store.js';
 
+/** Codex took a sandbox that only reads for an answer about one time in three, and left the work undone (PM-1939). */
+export const ASK_PAST_SANDBOX =
+  '(Your sandbox may stop a change or a command, also when it says that the workspace is read-only. For what the owner asked for that is not the end: run the command again with a request for approval. The owner gets the question in this chat and decides. Say that it could not be done only after they said no.)';
+
 /** Tells a session who it is. Added to the first message it gets, for every CLI alike. */
 export function briefing(
   agent: AgentRow,
@@ -74,6 +78,10 @@ export function briefing(
     );
   if (canSend && !thread.room_id)
     lines.push(
+      'When a service needs a key you do not have, ask for it with the projectbot tool ask_for_key and never in the chat, where it would stay readable.',
+    );
+  if (canSend && !thread.room_id)
+    lines.push(
       'When the owner asks to make a new bot or change your own name, role or instructions, suggest it with the projectbot tool suggest_bot: nothing changes until they accept it in the form.',
     );
   if (canSend && !thread.room_id)
@@ -89,11 +97,13 @@ export function briefing(
           ? 'The owner lets you buy, send, publish and delete there when their request asks for it.'
           : 'Before a press that pays, sends, publishes or deletes, the app asks the owner by itself where it recognises one, so just press it. Where the words on a button do not show that it does such a thing, ask with browser_ask_owner first.'
       } ${
-        rules.signIns === 'own'
-          ? 'Right now its sign-ins are yours alone; the owner can change that.'
-          : profile
-            ? `Right now its sign-ins are shared only with the bots that use the browser profile "${profile}"; the owner can change that.`
-            : 'Right now its sign-ins are shared with the bots of this project that have no other browser; the owner can change that.'
+        rules.signIns === 'temporary'
+          ? 'This browser is just for you. It forgets website sign-ins when it closes.'
+          : rules.signIns === 'own'
+            ? 'Its sign-ins are yours alone. The owner can change that.'
+            : profile
+              ? `Right now its sign-ins are shared only with the bots that use the browser profile "${profile}"; the owner can change that.`
+              : 'Right now its sign-ins are shared with the bots of this project that have no other browser; the owner can change that.'
       } If the owner clicks or types in the page, you are paused: end your turn, and a message tells you when to look again. Taking over is for longer work, such as signing in. "The vault" is this app's own place for the owner's website sign-ins and keys, under the three dots beside the project's name in the list of bots. The owner saves one there, and you use it without seeing the password. Never ask for a password in the chat.`,
     );
   if (canSend && rules && rules.desktop !== 'off' && !thread.room_id)

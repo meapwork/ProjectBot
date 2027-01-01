@@ -51,21 +51,40 @@ export function tokensOf(raw: unknown, apart = false): Tokens | null {
   };
 }
 
-export function sum(all: (Tokens | null)[]): Tokens | null {
+/** `ran`: the models that did the work, the busiest first, where the tool names them. */
+export type Counted = Tokens & { ran?: string[] };
+
+export function sum(all: (Counted | null)[]): Counted | null {
   const known = all.filter((t) => t !== null);
   if (!known.length) return null;
   return known.reduce((a, b) => ({
     input: a.input + b.input,
     cached: a.cached + b.cached,
     output: a.output + b.output,
+    ...((a.ran || b.ran) && { ran: [...new Set([...(a.ran ?? []), ...(b.ran ?? [])])] }),
   }));
 }
 
 /** Claude Code's result: every model it used in the turn, those of its own helpers too. */
-export function claudeTokens(result: Json): Tokens | null {
-  const models = Object.values(obj(result.model_usage_since_last_result));
-  return (
-    (models.length ? sum(models.map((m) => tokensOf(m, true))) : null) ??
-    tokensOf(result.usage, true)
-  );
+export function claudeTokens(result: Json): Counted | null {
+  const models = Object.entries(obj(result.model_usage_since_last_result)).map(([name, usage]) => ({
+    name,
+    tokens: tokensOf(usage, true),
+  }));
+  const all = sum(models.map((m) => m.tokens));
+  if (!all) return tokensOf(result.usage, true);
+  const size = (t: Tokens | null) => (t ? t.input + t.cached + t.output : 0);
+  models.sort((a, b) => size(b.tokens) - size(a.tokens));
+  return { ...all, ran: models.map((m) => m.name) };
+}
+
+/**
+ * The model a turn is listed under: the chosen one, unless its tool says that only others ran (PM-1931).
+ * "haiku" and "opus[1m]" stand for a longer name with that word in it.
+ */
+export function listedModel(chosen: string | null, ran: string[] = []): string | null {
+  const word = chosen?.replace(/\[.*$/, '');
+  if (!word || word === 'default' || !ran.length || ran.some((name) => name.includes(word)))
+    return chosen;
+  return ran[0]!;
 }

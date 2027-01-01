@@ -29,6 +29,18 @@ export interface RoutineRun {
   dueAt: string | null;
   /** The steps it took so far, the first is 0. Missing when the routine was changed since. */
   path?: number[];
+  /** 0-based steps currently running in parallel. Omitted when sequential or plan changed. */
+  activeSteps?: number[];
+}
+
+/** Forward branch connection from a step in a multi-step routine. Null target ends the run. */
+export interface StepLink {
+  /** 0-based source step (0 = Step 1, 1 = Step 2, ...). */
+  from: number;
+  /** Optional exact last-line match (case-sensitive). Omitted or empty means the default path. */
+  when?: string;
+  /** 0-based destination step (strictly greater than `from`), or null to end the run. */
+  to: number | null;
 }
 
 export interface Routine {
@@ -39,6 +51,8 @@ export interface Routine {
   joinFinal?: boolean;
   /** Zero-based position of the first shared task, excluding step one. */
   joinStep?: number | null;
+  /** Forward branch connections between steps (0-based indices). */
+  stepLinks?: StepLink[];
   pendingStep?: {
     run: number;
     /** Its place among the steps, or OTHER_WAY. */
@@ -103,6 +117,8 @@ export interface RoutineInput {
   joinFinal?: boolean;
   /** Zero-based position of the first shared task, excluding step one. */
   joinStep?: number | null;
+  /** Forward branch connections between steps (0-based indices). */
+  stepLinks?: StepLink[];
   /** Additional turns after the first task. */
   steps?: string[];
   /** Parallel to `steps`: bot id per added step, or null for the step 1 bot. */
@@ -126,6 +142,7 @@ export const OTHER_WAY = -1;
 export const ROUTINE_TITLE_MAX = 60;
 export const ROUTINE_TASK_MAX = 8_000;
 export const ROUTINE_STEPS_MAX = 8;
+export const ROUTINE_LINKS_MAX = 24;
 export const ROUTINE_CHECK_MAX = 260;
 export const MIN_EVERY_MINUTES = 5;
 export const MAX_EVERY_MINUTES = 7 * 24 * 60;

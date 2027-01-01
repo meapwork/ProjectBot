@@ -58,11 +58,13 @@ function setup(fetchImpl?: typeof fetch) {
   };
 
   let clock = 1_800_000_000_000;
-  const bridge = new TelegramBridge(db, team, fakeKey(), {
-    fetchFn: fetchImpl ?? defaultFetch,
-    clock: () => clock,
-    pollTimeoutSec: 0,
-  });
+  const make = () =>
+    new TelegramBridge(db, team, fakeKey(), {
+      fetchFn: fetchImpl ?? defaultFetch,
+      clock: () => clock,
+      pollTimeoutSec: 0,
+    });
+  const bridge = make();
   const app = new Hono();
   registerTelegramRoutes(app, bridge);
   return {
@@ -75,6 +77,7 @@ function setup(fetchImpl?: typeof fetch) {
     bridge,
     app,
     advance: (ms: number) => (clock += ms),
+    restarted: make,
   };
 }
 
@@ -250,6 +253,62 @@ describe('Telegram bridge (PM-1713)', () => {
     // /stop calls stopTurn on the active bot (Quill).
     await send(6, '/stop');
     expect(stopSpy).toHaveBeenCalledWith(quillMain);
+  });
+
+  it('answers after a restart, follows a message that was sent again, and tells of a stop once', async () => {
+    const w = setup();
+    vi.spyOn(w.team, 'stopTurn').mockResolvedValue({} as never);
+    const { pairing } = await w.bridge.configure({ token: TOKEN, bots: [w.atlas.id] });
+    let n = 0;
+    const say = (text: string, bridge = w.bridge) =>
+      bridge.handleUpdate(
+        {
+          update_id: ++n,
+          message: {
+            message_id: n,
+            chat: { id: 100, type: 'private' },
+            from: { id: 10, first_name: 'Alex' },
+            text,
+          },
+        },
+        TOKEN,
+      );
+    await say(`/pair ${pairing!.code}`);
+    const { store } = w.team;
+    const last = () => store.history(w.atlas.threads[0]!.id).at(-1)!;
+    const told = async (bridge = w.bridge) => {
+      w.sent.length = 0;
+      await bridge.flushReplies();
+      await bridge.flushReplies();
+      return w.sent.map((s) => s.text);
+    };
+
+    await say('Is it done?');
+    const first = last();
+    store.patchMessage(first.id, { status: 'interrupted', reason: 'It was restarted' });
+    const again = w.team.retry(first.id);
+    store.patchMessage(again.id, { status: 'completed', answer: 'Yes, all of it.' });
+    const next = w.restarted();
+    expect(await told(next)).toEqual(['Atlas:\nYes, all of it.']);
+    expect(await told(w.restarted())).toEqual([]);
+
+    await say('And this?', next);
+    store.patchMessage(last().id, { status: 'interrupted', reason: 'You stopped it' });
+    expect(await told(next)).toEqual(['Atlas:\nStopped: You stopped it']);
+
+    // Asked for in the chat, it was told there already.
+    await say('One more', next);
+    await say('/stop', next);
+    store.patchMessage(last().id, { status: 'interrupted', reason: 'You stopped it' });
+    expect(await told(next)).toEqual([]);
+
+    // The same number, but of another message: an old backup was put back.
+    await say('Old one', next);
+    w.db
+      .prepare("UPDATE team_messages SET created_at = 'other', status = 'completed' WHERE id = ?")
+      .run(last().id);
+    expect(await told(w.restarted())).toEqual([]);
+    expect(ACCESS_SETTINGS).toContain("'telegram_waiting'");
   });
 
   it('refuses LAN and remote access on Telegram settings routes', async () => {

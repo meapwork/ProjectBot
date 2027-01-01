@@ -1,5 +1,16 @@
 import type { BotRules } from '../../shared/team.js';
 
+const SIGN_IN_PAGES = [
+  { name: 'Google', url: 'https://accounts.google.com/' },
+  { name: 'GitHub', url: 'https://github.com/login' },
+  { name: 'Microsoft', url: 'https://login.live.com/' },
+];
+
+/** The shortcuts in a new tab follow the same site list as a typed address. */
+export function signInPages(rules: Pick<BotRules, 'browser' | 'sites'>) {
+  return SIGN_IN_PAGES.filter(({ url }) => !whyNot(url, rules));
+}
+
 /** "https://www.Shop.com/a" and "*.shop.com" both mean shop.com and everything under it. */
 export function siteName(text: string): string | null {
   const host = text

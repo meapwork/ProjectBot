@@ -10,7 +10,7 @@ import { openDb, type Db } from '../db.js';
 import { VaultKey } from '../vault/key.js';
 import { VaultKeys } from '../vault/keys.js';
 import { acpServers, withToolServers } from './attach.js';
-import { toolsOf } from './check.js';
+import { loopingToolsOf, schemaLoops, toolsOf } from './check.js';
 import { readCommand, writeCommand } from './command.js';
 import { ToolServers } from './service.js';
 import { ToolSuggestions } from './suggest.js';
@@ -19,6 +19,7 @@ import { onlyTools, directTools, openCodeTools, SubagentTools, vetCall } from '.
 import { attemptEnv } from '../specialists/runner.js';
 
 const FIXTURE = fileURLToPath(new URL('./fixture.mjs', import.meta.url));
+const RECURSIVE_FIXTURE = fileURLToPath(new URL('./recursiveFixture.mjs', import.meta.url));
 const SECRET = 'made-up-shelf-key';
 let dir = '';
 let db: Db;
@@ -283,6 +284,80 @@ describe('connecting', () => {
   it('gives up on one that says nothing', async () => {
     const argv = [process.execPath, '-e', 'setInterval(() => {}, 1000)'];
     await expect(toolsOf({ argv, cwd: dir, env: {} }, 700)).rejects.toThrow('did not answer');
+  });
+
+  it('finds a connected tool whose schema refers back to itself', async () => {
+    const plain = { type: 'object', properties: { name: { type: 'string' } } };
+    expect(schemaLoops(plain)).toBe(false);
+    expect(
+      schemaLoops({
+        type: 'object',
+        properties: { a: { $ref: '#/$defs/A' } },
+        $defs: {
+          A: { type: 'object', properties: { b: { $ref: '#/$defs/B' } } },
+          B: { type: 'string' },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      schemaLoops({
+        type: 'object',
+        properties: { tree: { $ref: '#/$defs/J' } },
+        $defs: {
+          J: {
+            anyOf: [{ type: 'string' }, { type: 'array', items: { $ref: '#/$defs/J' } }],
+          },
+        },
+      }),
+    ).toBe(true);
+    expect(
+      schemaLoops({
+        $defs: {
+          A: { properties: { b: { $ref: '#/$defs/B' } } },
+          B: { properties: { a: { $ref: '#/$defs/A' } } },
+        },
+        properties: { a: { $ref: '#/$defs/A' } },
+      }),
+    ).toBe(true);
+    expect(
+      schemaLoops({
+        $anchor: 'node',
+        type: 'object',
+        properties: { next: { $ref: '#node' } },
+      }),
+    ).toBe(true);
+    expect(
+      schemaLoops({
+        $id: 'https://example.test/schema.json',
+        type: 'object',
+        properties: { next: { $ref: 'https://example.test/schema.json' } },
+      }),
+    ).toBe(true);
+    // A reference to another document cannot loop within this one.
+    expect(schemaLoops({ properties: { a: { $ref: 'https://example.test/other.json' } } })).toBe(
+      false,
+    );
+
+    const recursive = {
+      argv: [process.execPath, RECURSIVE_FIXTURE],
+      cwd: dir,
+      env: {},
+    };
+    const ordinary = { argv: [process.execPath, FIXTURE], cwd: dir, env: {} };
+    expect(await toolsOf(recursive)).toEqual(['tree']);
+    expect(await loopingToolsOf(recursive)).toEqual(['tree']);
+    expect(await loopingToolsOf(ordinary)).toEqual([]);
+    await servers.save(1, null, input({ name: 'shelf' }));
+    await servers.save(
+      1,
+      null,
+      input({
+        name: 'tree',
+        command: writeCommand([process.execPath, RECURSIVE_FIXTURE]),
+      }),
+    );
+    expect(await servers.looping(1, 1)).toEqual(['tree']);
+    expect(await servers.looping(1, 2)).toEqual(['tree']);
   });
 });
 
@@ -594,5 +669,100 @@ describe('a suggestion of a bot', () => {
     expect(s.list(1)[0]!.ownFile).toBe(true);
     for (let n = 1; n < 5; n++) s.suggest(1, { ...ask, name: `more-${n}` });
     expect(() => s.suggest(1, { ...ask, name: 'last' })).toThrow('5 suggestions');
+  });
+});
+
+describe('All projects in Marketplace', () => {
+  const add = (name: string) =>
+    Number(
+      db
+        .prepare("INSERT INTO projects (name, path, created_at) VALUES (?, ?, '')")
+        .run(name, path.join(dir, name)).lastInsertRowid,
+    );
+  const app = (more: Partial<ToolServerInput> = {}) =>
+    input({
+      name: 'analytics',
+      command: null,
+      url: 'https://analytics.example/mcp',
+      ...more,
+    });
+
+  beforeEach(() => {
+    servers = new ToolServers(
+      db,
+      keys,
+      () => dir,
+      async () => [{ name: 'ping' }],
+    );
+  });
+
+  it('copies the chosen app and sealed sign-in into future projects until narrowed', async () => {
+    const other = add('Two');
+    const saved = await servers.save(1, null, app());
+    db.prepare(
+      'INSERT INTO tool_sign_ins (server_id, sealed, ended, lacks, serial) VALUES (?, ?, 0, NULL, 1)',
+    ).run(saved.id, Buffer.from('sealed-example'));
+    // A project was added after the form opened.
+    const later = add('Three');
+    expect(servers.setProjects(1, saved.id, [1, other], true)).toEqual([1, other, later]);
+    const fourth = add('Four');
+    for (const project of [1, other, later, fourth]) {
+      const rows = servers.list(project);
+      expect(rows).toMatchObject([
+        { name: 'analytics', allProjects: true, keys: [], usedBy: 'all', subagents: [] },
+      ]);
+      const signed = db
+        .prepare('SELECT sealed FROM tool_sign_ins WHERE server_id = ?')
+        .get(rows[0]!.id) as { sealed: Uint8Array };
+      expect(Buffer.from(signed.sealed).toString()).toBe('sealed-example');
+    }
+    servers.setProjects(1, saved.id, [1, other], false);
+    expect(servers.list(later)).toEqual([]);
+    expect(servers.list(fourth)).toEqual([]);
+    expect(servers.list(add('Narrowed'))).toEqual([]);
+  });
+
+  it('only remembers an explicit All projects choice, even with a single project', async () => {
+    const saved = await servers.save(1, null, app());
+    servers.setProjects(1, saved.id, [1]);
+    const next = add('Second');
+    expect(servers.list(next)).toEqual([]);
+    servers.setProjects(1, saved.id, [1, next], false);
+    expect(servers.list(add('Third'))).toEqual([]);
+    servers.setProjects(1, saved.id, [1], true);
+    expect(servers.list(add('Fourth'))).toHaveLength(1);
+    servers.remove(servers.list(next)[0]!.id);
+    expect(servers.list(1)[0]?.allProjects).toBeFalsy();
+    expect(servers.list(add('Fifth'))).toEqual([]);
+  });
+
+  it('keeps the choice when a project goes away, and clears it when an address changes', async () => {
+    const source = await servers.save(1, null, app({ allProjects: true }));
+    expect(source.allProjects).toBe(true);
+    const second = add('Second');
+    db.prepare('DELETE FROM projects WHERE id=1').run();
+    expect(servers.list(add('Third'))).toMatchObject([{ name: 'analytics', allProjects: true }]);
+    await servers.save(
+      second,
+      servers.list(second)[0]!.id,
+      app({ url: 'https://different.example' }),
+    );
+    expect(servers.list(add('Fourth'))).toEqual([]);
+  });
+
+  it('never spreads project keys or leaves a partial connection on a name conflict', async () => {
+    const second = add('Two');
+    const saved = await servers.save(1, null, app());
+    db.prepare("UPDATE tool_servers SET keys_json='[1]' WHERE id=?").run(saved.id);
+    expect(() => servers.setProjects(1, saved.id, [1], true)).toThrow('vault');
+    expect(servers.list(add('Three'))).toEqual([]);
+    await expect(servers.save(second, null, app({ keys: [1], allProjects: true }))).rejects.toThrow(
+      'project key',
+    );
+    await expect(
+      servers.save(second, null, app({ url: 'https://other.example', allProjects: true })),
+    ).rejects.toThrow('Another server');
+    expect(servers.list(second)).toEqual([]);
+    expect(servers.list(add('Four'))).toEqual([]);
   });
 });

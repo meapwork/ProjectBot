@@ -17,6 +17,10 @@
   overflow-y: auto;
   overflow-x: hidden;
   padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
 }
 /* The sort menu opens over the panel: while it is open the panel stops clipping, or a short list
    (or an empty one, as on a phone) cuts the menu down to its first row. */
@@ -43,11 +47,6 @@
 }
 .preview-refresh.is-spinning svg {
   animation: preview-spin 0.8s linear infinite;
-}
-@keyframes preview-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .preview-refresh.is-spinning svg {
@@ -79,8 +78,8 @@
   cursor: pointer;
 }
 .preview-group-head:hover {
-  background: var(--surface-hover);
-  color: var(--text-2);
+  background: var(--fill);
+  color: var(--text);
 }
 .preview-chevron {
   flex: none;
@@ -256,209 +255,9 @@
   min-height: 320px;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--surface);
-}
-.preview-tabstrip {
-  display: flex;
-  align-items: flex-end;
-  flex: none;
-  gap: 2px;
-  height: 36px;
-  padding: 4px 8px 0;
-  background: var(--surface-hover);
-  border-bottom: 1px solid var(--border);
-}
-/* Chrome's tab widths (PM-260): every tab is the standard 240px while they fit, never wider, so a
-   lone tab never fills a wide pane. When they no longer fit, all tabs shrink equally to share the
-   strip (width = strip / tabs), down to 72px, and only then does the strip scroll. The strip is
-   as wide as its tabs, so + always sits right after the last one, like Chrome's new-tab button. */
-.preview-tabs {
-  display: flex;
-  align-items: flex-end;
-  gap: 2px;
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.preview-tabs::-webkit-scrollbar {
-  display: none;
-}
-.preview-tab {
-  position: relative;
-  display: flex;
-  align-items: center;
-  flex: 0 1 240px;
-  /* Also as width: the strip sizes from its tabs, and a flex-basis alone doesn't count there. */
-  width: 240px;
-  max-width: 240px;
-  min-width: 72px;
-  height: 32px;
-  margin-bottom: -1px; /* the active tab and the toolbar read as one surface */
-  border: 1px solid transparent;
-  border-bottom: 0;
-  border-radius: var(--radius) var(--radius) 0 0;
-  color: var(--text-2);
-  font-size: 12.5px;
-  /* Its own width decides whether the close button fits (below). Width is set above, so the
-     containment never changes the tab's size. */
-  container: preview-tab / inline-size;
-}
-.preview-tab:hover {
-  background: color-mix(in srgb, var(--surface) 55%, transparent);
-}
-.preview-tab.is-active {
-  border-color: var(--border);
-  background: var(--surface);
-  color: var(--text);
-}
-/* A pinned tab is just its icon. */
-.preview-tab.is-pinned {
-  flex: none;
-  min-width: 0;
-  width: 38px;
-}
-/* Reordering (PM-328), as in Chrome: while a tab is dragged its neighbours slide aside, the dragged
-   tab follows the pointer above them, and on release it glides into its slot. */
-.preview-tabs.is-dragging .preview-tab {
-  transition: transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-.preview-tabs.is-dragging .preview-tab.is-lifted {
-  z-index: 2;
-  transition: none;
-  border-color: var(--border);
-  background: var(--surface);
-  box-shadow: var(--media-shadow-sm);
-  cursor: grabbing;
-}
-.preview-tabs.is-dragging .preview-tab.is-settling {
-  z-index: 2;
-  transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-/* The frame before the new order lands: nothing may animate. */
-.preview-tabs.is-frozen .preview-tab {
-  transition: none !important;
-}
-.preview-tabs.is-dragging .preview-tab-main {
-  cursor: grabbing;
-}
-@media (prefers-reduced-motion: reduce) {
-  .preview-tabs.is-dragging .preview-tab,
-  .preview-tabs.is-dragging .preview-tab.is-settling {
-    transition: none;
-  }
-}
-.preview-tab-main {
-  display: flex;
-  align-items: center;
-  flex: 1;
-  gap: 6px;
-  min-width: 0;
-  height: 100%;
-  padding: 0 4px 0 10px;
-  border: 0;
-  border-radius: inherit;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.preview-tab.is-pinned .preview-tab-main {
-  justify-content: center;
-  padding: 0;
-}
-.preview-tab-main:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-.preview-tab-globe {
-  flex: none;
-  color: var(--text-3);
-}
-.preview-tab-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* A small ring that turns while the page in the tab loads. */
-.preview-tab-busy {
-  flex: none;
-  width: 10px;
-  height: 10px;
-  border: 2px solid var(--border-strong);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: preview-spin 0.8s linear infinite;
-}
-@media (prefers-reduced-motion: reduce) {
-  .preview-tab-busy {
-    animation-duration: 2.4s;
-  }
-}
-.preview-tab-close {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  margin-right: 6px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%; /* Chrome's close is a round hit area around a thin cross */
-  background: transparent;
-  color: var(--text-3);
-  cursor: pointer;
-}
-.preview-tab-close:hover {
-  background: var(--surface-hover);
-  color: var(--text);
-}
-.preview-tab-close:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-/* As in Chrome, a squeezed tab keeps its close button only while active, and the active one gives
-   up its icon instead, so no title is reduced to a letter or nothing. Middle-click, the tab menu
-   and the keyboard still close any tab. Touch close buttons are larger, so this starts sooner. */
-@container preview-tab (max-width: 104px) {
-  .preview-tab:not(.is-active) .preview-tab-close,
-  .preview-tab.is-active .preview-tab-main > :first-child:not(.preview-tab-title) {
-    display: none;
-  }
-}
-@media (pointer: coarse) {
-  @container preview-tab (max-width: 132px) {
-    .preview-tab:not(.is-active) .preview-tab-close,
-    .preview-tab.is-active .preview-tab-main > :first-child:not(.preview-tab-title) {
-      display: none;
-    }
-  }
-}
-.preview-tab-new {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  margin-bottom: 2px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-2);
-  font-size: 18px;
-  line-height: 1;
-  cursor: pointer;
-}
-.preview-tab-new:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--surface) 55%, transparent);
-  color: var(--text);
-}
-.preview-tab-new:disabled {
-  opacity: 0.35;
-  cursor: default;
+  box-shadow: var(--shadow-card);
 }
 .preview-toolbar {
   display: flex;
@@ -1011,7 +810,7 @@
     height: calc(100dvh - 52px - var(--tabbar-h) - var(--safe-bottom, 0px) - 24px);
   }
   /* A phone gives its space to the page: the tab strip shows only once there is more than one tab. */
-  .preview-tabstrip.is-single {
+  .preview-browser .preview-tabstrip.is-single {
     display: none;
   }
   /* The list or the browser, one at a time; the Apps button returns to the list. */
@@ -1033,17 +832,6 @@
   }
 }
 @media (pointer: coarse) {
-  .preview-tabstrip {
-    height: 44px;
-  }
-  .preview-tab {
-    height: 40px;
-  }
-  .preview-tab-close,
-  .preview-tab-new {
-    width: 32px;
-    height: 32px;
-  }
   .preview-row {
     min-height: 44px;
     padding: 6px 8px;

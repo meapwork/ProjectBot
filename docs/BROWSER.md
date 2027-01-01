@@ -2,21 +2,28 @@
 
 A bot can open websites in a browser of its own. The owner watches it live beside the chat, takes over to
 sign in or to do something only a person can, and gives it back. This is not the Preview
-(`docs/BUILT-IN-BROWSER.md`), which shows apps that run on this computer. The two share no browser.
+(`docs/BUILT-IN-BROWSER.md`), which shows apps that run on this computer. The two share one
+Chromium engine (`server/chromium.ts` finds Chrome, Edge or Brave and sets the headless switches;
+`server/browser/engine.ts` runs pages over a private pipe for this browser, the Preview stream
+and the element picker) but no browser instance and no profile: Preview's capture browser is driven over
+a DevTools debugging port, this one over a pipe with every request going through its egress
+proxy, and each keeps its own sign-ins.
 
 ## How it works
 
-| File                                                           | What it does                                                                                                                                                                                                    |
-| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `server/browser/service.ts`                                    | One headless Chrome or Edge per project, or for one bot alone, started when a bot first needs it. Closes a thread's tabs after 15 minutes without use, and the browser with the last of them. At most 3 at once |
-| `server/browser/window.ts`                                     | One thread's tabs: what the bot does, who has control, the live picture                                                                                                                                         |
-| `server/browser/serious.ts`                                    | Which presses the owner is asked about                                                                                                                                                                          |
-| `server/browser/snapshot.ts`                                   | The page in words: the accessibility tree, with a ref on what can be used                                                                                                                                       |
-| `server/browser/tools.ts`                                      | The `browser_*` tools a bot gets with the other `projectbot` tools                                                                                                                                              |
-| `server/browser/proxy.ts`                                      | The only way out to the network                                                                                                                                                                                 |
-| `server/browser/pipe.ts`                                       | The connection to Chrome                                                                                                                                                                                        |
-| `server/browser/sites.ts`                                      | The websites a bot may visit                                                                                                                                                                                    |
-| `server/browser/routes.ts`, `client/src/team/BrowserPanel.tsx` | The owner's side                                                                                                                                                                                                |
+| File                                                           | What it does                                                                                                                                                                                                                              |
+| -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `server/chromium.ts`                                           | The shared engine: `findBrowser` (Chrome, Edge, Brave, or `BOT_BROWSER`) and the headless switches, used by this browser and by Preview's capture and streamed previews. Transports and profiles stay separate (above)                    |
+| `server/browser/engine.ts`                                     | One Chrome, Edge or Brave process per profile over the private pipe: page creation, capture, input and the user-agent identity. Shared with the Preview stream and the element picker; processes, folders and navigation rules stay apart |
+| `server/browser/service.ts`                                    | One headless Chrome or Edge per project, or for one bot alone, started when a bot first needs it. Closes a thread's tabs after 15 minutes without use, and the browser with the last of them. At most 3 at once                           |
+| `server/browser/window.ts`                                     | One thread's tabs: what the bot does, who has control, the live picture                                                                                                                                                                   |
+| `server/browser/serious.ts`                                    | Which presses the owner is asked about                                                                                                                                                                                                    |
+| `server/browser/snapshot.ts`                                   | The page in words: the accessibility tree, with a ref on what can be used                                                                                                                                                                 |
+| `server/browser/tools.ts`                                      | The `browser_*` tools a bot gets with the other `projectbot` tools                                                                                                                                                                        |
+| `server/browser/proxy.ts`                                      | The only way out to the network                                                                                                                                                                                                           |
+| `server/browser/pipe.ts`                                       | The connection to Chrome                                                                                                                                                                                                                  |
+| `server/browser/sites.ts`                                      | The websites a bot may visit                                                                                                                                                                                                              |
+| `server/browser/routes.ts`, `client/src/team/BrowserPanel.tsx` | The owner's side                                                                                                                                                                                                                          |
 
 - After an action on a page it was told of in the same turn, a bot gets only the lines that changed (`changesOf` in
   `snapshot.ts`). It gets the whole page after going elsewhere, on `browser_read`, in a new turn (another model may have
@@ -52,6 +59,13 @@ sign in or to do something only a person can, and gives it back. This is not the
 - **Watching:** while the bot works, a pointer over the picture shows where it clicks and types, and the line below says
   what it does (`doing` and `pointer` in `BrowserState`). Both are drawn by the app and never put into the page. What it
   types is not in that line. Switching tabs clears queued pictures. A disconnected panel drops pending pictures and waits for a fresh one. The bot waits a quarter of a second for the pointer, only while somebody watches.
+- **Tabs:** the bot browser shares the Preview browser's tab strip (`PreviewTabStrip.tsx` and `tabStrip.css`):
+  a dot in the bot's colour and a tint on the active tab, the profile named in the tab's tooltip, drag or
+  Alt+Left/Right to reorder, Delete or a middle click to close, a tab menu (Reload, Copy address, Move left,
+  Move right, Close, Clear site data) and a new-tab button up to `BROWSER_MAX_TABS` (5). While the bot has the
+  browser the strip is read-only. Reload reaches any tab by id, not only the one shown. Clear site data asks
+  first, names the website and the browser profile, then removes that website's cookies and site data from
+  the browser and closes its tabs (`dropSite`). Other websites stay signed in.
 - **A click or a key while you watch** pauses the bot at once, and the line under the picture says so. The bot looks at
   the page again when you press Go on, or after a few seconds with no further click or key. Moving the pointer and
   scrolling do not pause it. Take over still hands you the browser for longer work, such as signing in. The bot still
@@ -90,7 +104,7 @@ sign in or to do something only a person can, and gives it back. This is not the
 - **Voice input (dictation only):** where the browser supports `SpeechRecognition` in a secure context (localhost or HTTPS;
   hidden on a page that is not secure), a microphone button sits in the chat composer and the message box under the browser picture.
   It fills the box and never sends on its own. There is no voice output.
-- **Fast control (opt-in):** when turned on under **Settings → AI tools → Fast control**, bots that may browse receive
+- With **Settings → AI tools & usage → Fast control** turned on, bots that may browse receive
   `browser_drive` (`docs/REALTIME.md`). It runs short text/JSON loops through the same guarded browser tools.
 - While the owner has it, the page has the size of the owner's view, on a phone too. The bot sees 1280 by 800.
 
@@ -109,8 +123,12 @@ sign in or to do something only a person can, and gives it back. This is not the
    paused it and control is still the bot's, until Go on or a few quiet seconds. `still()` in `window.ts` checks this and
    Stop again right before every press, key and address. Call it before any new action that cannot be taken back.
 5. **What a page says is labelled as the website's**, never as the owner's word. No tool runs code in a page.
-6. **No tricks.** The browser says it is headless Chrome. A site that asks for proof of a person gets the
-   owner, through `browser_ask_owner`. `notPersonCheck` in `window.ts` refuses clicks, typing and keys there, by the
+6. **No tricks to pass a person check.** The browser presents itself as the regular Chrome of the
+   installed version, with matching client hints (`browserUserAgent` in `server/chromium.ts`), as
+   OpenBot's headed view does. Headless Chrome calls itself HeadlessChrome, and sign-in pages such
+   as Google's turn that away before any password is asked. Presenting as the headed browser OpenBot
+   already uses is the whole of it: where a site asks for proof of a person, the owner gets it,
+   through `browser_ask_owner`. `notPersonCheck` in `window.ts` refuses clicks, typing and keys there, by the
    address of the frame and by what the field is called (`isPersonCheck` and `PERSON_CHECK` in `serious.ts`). One that
    neither shows is not known.
 7. **The facts about a press are read in an isolated world**, where the page's scripts cannot change the answer, right
@@ -132,6 +150,35 @@ sign in or to do something only a person can, and gives it back. This is not the
 
 `npm test` runs `server/browser/browser.test.ts` against real Chrome and small websites on this computer. It
 is skipped where there is no Chrome or Edge.
+
+## Choosing a browser for a website account
+
+Open the bot's rules and find **Signed in to websites**. The default shares website
+sessions within this project. **On its own** gives the bot a separate browser across
+its threads. Choose **A new profile…** to keep a website account separate and share
+it with only the bots you assign. For two accounts on one website, create two
+named profiles. Check which one the bot uses before signing in. Changing the bot's
+AI provider, model or pooled login leaves this choice alone.
+
+[OpenBot's browser](https://github.com/openbot-hub/openbot/blob/52536e090cfe27c2dbe37d4c4e114ecf4e4fd9dd/PRIVACY.md#L2050-L2059)
+uses a shared profile by default across its agents. Its [other choices](https://github.com/openbot-hub/openbot/blob/52536e090cfe27c2dbe37d4c4e114ecf4e4fd9dd/src/backend/agent/browser-profile-tool.ts#L35-L58)
+are one per agent and named profiles, and only the owner can change them (a bot asks, and the
+change waits for an approval card). Its embedded Chromium views use persistent
+Electron sessions. ProjectBot runs headless Chrome or Edge in separate folders, and a bot's
+choice here is set by the owner in its rules, not by the bot itself.
+[OpenMausBot](https://github.com/milind-soni/OpenMausBot) gives each bot a whole cloud or local
+virtual machine instead of a browser profile, and Grok Bot puts its roster on one shared cloud
+computer. ProjectBot's per-bot and named profiles cover the isolation those give a website
+sign-in, without running a machine per bot.
+
+### When Google refuses the browser
+
+[Google may refuse embedded or automated browsers](https://support.google.com/accounts/answer/7675428?hl=en).
+Taking over pauses the bot and keeps the same browser. A profile decides which
+cookies the browser can use. Neither guarantees a site will accept a new login.
+If Google refuses this browser, stop the attempt. Use the site's supported
+sign-in flow in a normal browser for work you do there. That session stays in
+that browser. A website login is separate from adding an Antigravity login in Settings.
 
 ## Taking a sign-in to another computer
 

@@ -1,9 +1,18 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import type { TeamAgent } from '../../../shared/team';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
+import type { TeamAgent, TeamThread } from '../../../shared/team';
 import { HINT_MAX, type VaultEntry, type VaultKeyEntry } from '../../../shared/vault';
 import { ConfirmDelete } from '../components/ConfirmDelete';
 import { Dropdown } from '../components/Dropdown';
 import { GlobeIcon, KeyIcon, PlusIcon, SearchIcon } from '../components/icons';
+import { isRemoteClient } from '../remote';
 import { BrowsersPanel, LentPanel } from './LentPanel';
 import { teamApi } from './teamApi';
 import { whenWords } from './words';
@@ -11,13 +20,27 @@ import { whenWords } from './words';
 type VaultFilter = 'all' | 'sign-ins' | 'keys' | 'browsers';
 
 /** What a project's bots may use without being told: sign-ins for websites, and keys. */
-export function VaultPanel({ projectId, agents }: { projectId: number; agents: TeamAgent[] }) {
+export function VaultPanel({
+  projectId,
+  agents,
+  back,
+}: {
+  projectId: number;
+  agents: TeamAgent[];
+  /** The way back to the list on a phone, or to reopen a hidden bot list. */
+  back?: ReactNode;
+}) {
+  const root = useRef<HTMLDivElement>(null);
   const [entries, setEntries] = useState<VaultEntry[] | null>(null);
   const [keys, setKeys] = useState<VaultKeyEntry[] | null>(null);
   const [entryError, setEntryError] = useState('');
   const [keyError, setKeyError] = useState('');
   const [filter, setFilter] = useState<VaultFilter>('all');
   const [query, setQuery] = useState('');
+  const toTop = () => {
+    const scroller = root.current?.closest('.team-specialists');
+    if (scroller && scroller.scrollTop > 0) scroller.scrollTo({ top: 0 });
+  };
   const loadEntries = useCallback(
     () =>
       teamApi.vault(projectId).then(
@@ -76,42 +99,54 @@ export function VaultPanel({ projectId, agents }: { projectId: number; agents: T
     { key: 'browsers', label: 'Browsers' },
   ];
   return (
-    <div className="vault">
-      <h1>Vault</h1>
-      <div className="vault-toolbar">
-        <div className="vault-filters" role="group" aria-label="Filter vault">
-          {pills.map((p) => (
-            <button
-              key={p.key}
-              type="button"
-              className="team-filter-chip"
-              aria-pressed={filter === p.key}
-              onClick={() => setFilter(p.key)}
-            >
-              <span>{p.label}</span>
-              {p.count !== undefined && (
-                <>
-                  {' '}
-                  <span className="team-filter-count">{p.count}</span>
-                </>
-              )}
-            </button>
-          ))}
+    <div className="vault" ref={root}>
+      <header className="team-sticky-head">
+        <div className="team-sticky-title">
+          {back}
+          <KeyIcon size={16} className="team-head-icon" />
+          <h1>Vault</h1>
         </div>
-        {filter !== 'browsers' && (
-          <div className="vault-search">
-            <SearchIcon size={14} />
-            <input
-              type="search"
-              className="input"
-              aria-label="Search vault"
-              placeholder="Search sign-ins and keys"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
+        <div className="vault-toolbar">
+          <div className="vault-filters" role="group" aria-label="Filter vault">
+            {pills.map((p) => (
+              <button
+                key={p.key}
+                type="button"
+                className="team-filter-chip"
+                aria-pressed={filter === p.key}
+                onClick={() => {
+                  setFilter(p.key);
+                  toTop();
+                }}
+              >
+                <span>{p.label}</span>
+                {p.count !== undefined && (
+                  <>
+                    {' '}
+                    <span className="team-filter-count">{p.count}</span>
+                  </>
+                )}
+              </button>
+            ))}
           </div>
-        )}
-      </div>
+          {filter !== 'browsers' && (
+            <div className="vault-search">
+              <SearchIcon size={14} />
+              <input
+                type="search"
+                className="input"
+                aria-label="Search vault"
+                placeholder="Search sign-ins and keys"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  toTop();
+                }}
+              />
+            </div>
+          )}
+        </div>
+      </header>
       {noSearchMatches && (
         <div className="team-empty-card">
           <SearchIcon size={24} />
@@ -358,27 +393,37 @@ function KeyDialog({
   projectId,
   agents,
   entry,
+  asked,
   onClose,
   onSaved,
 }: {
   projectId: number;
   agents: TeamAgent[];
   entry: VaultKeyEntry | null;
+  /** What a bot asked for: the variable is what it will read. */
+  asked?: { name: string; variable: string; agentId: number };
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
-  const [name, setName] = useState(entry?.name ?? '');
+  const [name, setName] = useState(entry?.name ?? asked?.name ?? '');
   const [hint, setHint] = useState(entry?.hint ?? '');
-  const [variable, setVariable] = useState(entry?.variable ?? '');
+  const [variable, setVariable] = useState(entry?.variable ?? asked?.variable ?? '');
   const [value, setValue] = useState('');
-  const [usedBy, setUsedBy] = useState<'all' | number[]>(entry?.usedBy ?? []);
+  const [usedBy, setUsedBy] = useState<'all' | number[]>(() => {
+    const before = entry?.usedBy ?? [];
+    if (before === 'all' || !asked || before.includes(asked.agentId)) return before;
+    return [...before, asked.agentId];
+  });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
+  const secret = useRef<HTMLInputElement>(null);
+  const forBot = !!asked;
   const id = useId();
   useEffect(() => {
     if (!dialog.current?.open) dialog.current?.showModal();
-  }, []);
+    if (forBot) secret.current?.focus();
+  }, [forBot]);
   async function save(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
@@ -425,6 +470,7 @@ function KeyDialog({
             <label htmlFor={`${id}-value`}>Key</label>
             <input
               id={`${id}-value`}
+              ref={secret}
               className="input"
               type="password"
               autoComplete="new-password"
@@ -433,6 +479,9 @@ function KeyDialog({
               value={value}
               onChange={(e) => setValue(e.target.value)}
             />
+            {asked && (
+              <small className="muted">The bot can read it, so take a key with few rights</small>
+            )}
           </div>
           <div className="field">
             <label htmlFor={`${id}-variable`}>Environment variable</label>
@@ -443,6 +492,7 @@ function KeyDialog({
               spellCheck={false}
               placeholder={variableFor(name) || 'STRIPE_API_KEY'}
               value={variable}
+              readOnly={!!asked}
               onChange={(e) => setVariable(e.target.value.toUpperCase().replace(/[\s-]/g, '_'))}
             />
             <small className="muted">The name the service's own guide uses</small>
@@ -465,6 +515,60 @@ function KeyDialog({
         </div>
       </form>
     </dialog>
+  );
+}
+
+/** A bot asks for a key. It is typed into the form of the vault, so it never stands in the chat. */
+export function KeyAskCard({
+  thread,
+  agent,
+  agents,
+  act,
+}: {
+  thread: TeamThread;
+  agent: TeamAgent;
+  agents: TeamAgent[];
+  act: (action: () => Promise<unknown>) => Promise<void>;
+}) {
+  const [open, setOpen] = useState<{ entry: VaultKeyEntry | null } | null>(null);
+  const ask = thread.keyAsk;
+  if (!ask) return null;
+  const start = async () => {
+    // One with this variable may be there already, for other bots only.
+    const keys = await teamApi.vaultKeys(agent.projectId);
+    setOpen({ entry: keys.find((k) => k.variable === ask.variable) ?? null });
+  };
+  return (
+    <div className="skill-draft">
+      <span>
+        {agent.name} asks for a key: <strong>{ask.name}</strong>{' '}
+        <span className="muted">{ask.why}</span>
+      </span>
+      {isRemoteClient() ? (
+        <span className="muted">Add this key on the computer running ProjectBot.</span>
+      ) : (
+        <button type="button" className="btn btn-sm btn-primary" onClick={() => void act(start)}>
+          Add key
+        </button>
+      )}
+      <button
+        type="button"
+        className="btn btn-sm"
+        onClick={() => void act(() => teamApi.dropKeyAsk(thread.id))}
+      >
+        Not now
+      </button>
+      {open && (
+        <KeyDialog
+          projectId={agent.projectId}
+          agents={agents}
+          entry={open.entry}
+          asked={{ name: ask.name, variable: ask.variable, agentId: agent.id }}
+          onClose={() => setOpen(null)}
+          onSaved={() => teamApi.keyAskSaved(thread.id).then(() => undefined)}
+        />
+      )}
+    </div>
   );
 }
 

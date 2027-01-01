@@ -20,7 +20,7 @@ import { formatRelative, movedBy } from '../format';
 import { useStuckTop } from '../stuckTop';
 import { BoardListView, BoardViewTabs } from './BoardListView';
 import { CardDialog } from './CardDialog';
-import { BranchIcon, PlusIcon } from './icons';
+import { BranchIcon, CheckIcon, CloseIcon, KeyboardIcon, PlayIcon, PlusIcon } from './icons';
 import { NewCardDialog } from './NewCardDialog';
 import { RecentCache } from '../lib/recentCache';
 
@@ -380,22 +380,22 @@ function RunBadges({ summary }: { summary: CardRunSummary | undefined }) {
     <>
       {summary.liveSessionId !== null && (
         <span className="badge badge-live" title="A live terminal session is working on this card">
-          ⌨ live
+          <KeyboardIcon size={12} /> live
         </span>
       )}
       {summary.running > 0 && (
         <span className="badge" title={`${summary.running} agent run(s) still running`}>
-          ▶ {summary.running}
+          <PlayIcon size={12} /> {summary.running}
         </span>
       )}
       {summary.awaitingValidation > 0 && (
         <span className="badge badge-attention" title="Run finished — validate to move this card">
-          ✓ {summary.awaitingValidation}
+          <CheckIcon size={12} /> {summary.awaitingValidation}
         </span>
       )}
       {summary.failed > 0 && summary.running === 0 && summary.awaitingValidation === 0 && (
         <span className="badge badge-danger" title={`${summary.failed} run(s) failed`}>
-          ✗ {summary.failed}
+          <CloseIcon size={12} /> {summary.failed}
         </span>
       )}
     </>

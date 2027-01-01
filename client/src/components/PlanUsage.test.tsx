@@ -55,9 +55,22 @@ describe('PlanUsage', () => {
     ]);
     expect(bars[0]!.className).toContain('is-high');
     expect(screen.getByText('Resets in 3h 49m')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'View usage report' }).getAttribute('href')).toBe(
+      '/settings#usage',
+    );
+  });
+
+  it('omits an elapsed limit from the bars and the collapsed summary', async () => {
+    vi.useFakeTimers({ now: NOW + 4 * 3600_000, toFake: ['Date'] });
+    render(<PlanUsage />, { wrapper: MemoryRouter });
+    expect(await screen.findByText('Reset')).toBeTruthy();
+    expect(screen.queryByRole('meter', { name: 'Claude Code 5-hour limit used' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Plan usage/ }));
+    expect(screen.getByText('Claude Code 13% · Codex 28%')).toBeTruthy();
   });
 
   it('collapses to a one-line summary and remembers it', async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
     render(<PlanUsage />, { wrapper: MemoryRouter });
     fireEvent.click(await screen.findByRole('button', { name: /Plan usage/ }));
     expect(screen.queryAllByRole('meter')).toHaveLength(0);

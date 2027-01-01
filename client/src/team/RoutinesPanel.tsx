@@ -12,27 +12,30 @@ import {
   type Routine,
   OTHER_WAY,
   ROUTINE_CHECK_MAX,
+  ROUTINE_LINKS_MAX,
   ROUTINE_TASK_MAX,
   ROUTINE_STEPS_MAX,
   ROUTINE_TITLE_MAX,
   type RoutineInput,
   type Schedule,
+  type StepLink,
 } from '../../../shared/routines';
 import { type BotRules, DEFAULT_RULES, TEAM_PROVIDERS, type TeamAgent } from '../../../shared/team';
 import { ConfirmDelete } from '../components/ConfirmDelete';
 import { Dropdown } from '../components/Dropdown';
-import { ClockIcon, PlusIcon } from '../components/icons';
+import { ArrowDownIcon, ArrowUpIcon, ClockIcon, PlusIcon, TrashIcon } from '../components/icons';
 import { TargetList, targetText } from '../components/TargetList';
 import { useAccounts } from '../components/useAccounts';
 import { serialPoll } from '../lib/serialPoll';
 import { isRemoteClient } from '../remote';
-import { AgentAvatar } from './AgentAvatar';
+import { TeamAvatar } from './AgentAvatar';
 import { HookDialog } from './HookDialog';
 import { RoutineFlow } from './RoutineFlow';
 import { RoomFaces } from './RoomView';
 import { endWords, nextWords, runWords, scheduleWords, WEEK } from './routineWords';
 import { useSkillPicker } from './SkillPicker';
 import { teamApi } from './teamApi';
+import './team-forms.css';
 
 const WEEKDAYS = [1, 2, 3, 4, 5];
 const daily = (days: number[]): Schedule => ({ kind: 'days', time: '09:00', days });
@@ -163,7 +166,7 @@ export function RoutinesPanel({
               ));
           return (
             <li key={r.id} className={r.active ? undefined : 'is-paused'}>
-              {room ? <RoomFaces room={room} /> : <AgentAvatar id={r.agentId ?? 0} size={40} />}
+              {room ? <RoomFaces room={room} /> : <TeamAvatar id={r.agentId ?? 0} size={40} />}
               <div className="routine-words">
                 <strong>{r.title}</strong>
                 <span>
@@ -248,8 +251,11 @@ export function RoutinesPanel({
                 {(r.schedule.kind !== 'once' || r.active) && (
                   <button
                     type="button"
-                    className="btn btn-sm"
+                    role="switch"
+                    aria-checked={r.active}
+                    className="routine-switch"
                     aria-label={`${r.active ? 'Pause' : 'Resume'} ${r.title}`}
+                    title={r.active ? 'On: runs on its schedule' : 'Paused'}
                     onClick={() => {
                       // Its end has passed: it needs a new one first.
                       if (!r.active && r.endsAt && Date.parse(r.endsAt) <= Date.now())
@@ -257,7 +263,7 @@ export function RoutinesPanel({
                       else void act(() => teamApi.updateRoutine(r.id, { active: !r.active }));
                     }}
                   >
-                    {r.active ? 'Pause' : 'Resume'}
+                    <span aria-hidden="true" />
                   </button>
                 )}
                 <button
@@ -419,7 +425,20 @@ function RoutineDialog({
   };
   const steps = [draft.task, ...(draft.steps ?? [])];
   const stepAgents = steps.slice(1).map((_, i) => draft.stepAgents?.[i] ?? null);
-  const sequence = (tasks: string[], nextAgents: (number | null)[] = stepAgents) =>
+  const stepLinks = draft.stepLinks ?? [];
+  const pruneLinks = (links: StepLink[], count: number, hasContinueOn: boolean): StepLink[] =>
+    links.filter(
+      (l) =>
+        l.from >= 0 &&
+        l.from < count - 1 &&
+        (l.to === null || (l.to > l.from && l.to < count)) &&
+        !(l.from === 0 && hasContinueOn),
+    );
+  const sequence = (
+    tasks: string[],
+    nextAgents: (number | null)[] = stepAgents,
+    nextLinks: StepLink[] = stepLinks,
+  ) =>
     set({
       task: tasks[0]!,
       steps: tasks.slice(1),
@@ -427,6 +446,7 @@ function RoutineDialog({
         ? { joinStep: null, joinFinal: draft.joinStep === tasks.length - 1 }
         : {}),
       stepAgents: tasks.slice(1).map((_, i) => nextAgents[i] ?? null),
+      stepLinks: pruneLinks(nextLinks, tasks.length, !!draft.continueOn?.trim()),
     });
   const move = (index: number, offset: number) => {
     const other = index + offset;
@@ -436,11 +456,18 @@ function RoutineDialog({
     [nextBots[index], nextBots[other]] = [nextBots[other]!, nextBots[index]!];
     const primary = nextBots[0] ?? draft.agentId;
     const normalizedAgents = nextBots.slice(1).map((id) => (id === primary ? null : id));
+    const mapIdx = (n: number) => (n === index ? other : n === other ? index : n);
+    const remapped = stepLinks.map((l) => ({
+      ...l,
+      from: mapIdx(l.from),
+      to: l.to === null ? null : mapIdx(l.to),
+    }));
     set({
       agentId: primary,
       task: nextTasks[0]!,
       steps: nextTasks.slice(1),
       stepAgents: normalizedAgents,
+      stepLinks: pruneLinks(remapped, nextTasks.length, !!draft.continueOn?.trim()),
     });
   };
   async function save(event: FormEvent) {
@@ -467,6 +494,11 @@ function RoutineDialog({
       ...(draft.steps?.length
         ? {
             stepAgents: stepAgents.some((id) => id !== null) ? stepAgents : [],
+            stepLinks: pruneLinks(stepLinks, steps.length, !!draft.continueOn?.trim()).map((l) =>
+              l.when?.trim()
+                ? { from: l.from, when: l.when.trim(), to: l.to }
+                : { from: l.from, to: l.to },
+            ),
             reviewSteps: !!draft.reviewSteps,
             continueOn: draft.continueOn?.trim() ?? '',
             joinFinal: !!draft.joinFinal,
@@ -530,10 +562,59 @@ function RoutineDialog({
               {skills.list}
             </div>
             {steps.length > 1 && (
-              <div className="routine-sequence">
+              <div className="routine-sequence is-cards">
                 {steps.slice(1).map((task, i) => (
-                  <div className="field" key={i}>
-                    <label htmlFor={ids + '-step-' + i}>Step {i + 2}</label>
+                  <div className="routine-step-card" key={i}>
+                    <div className="target-head">
+                      <div className="target-rank">
+                        <span className="target-step" aria-hidden="true">
+                          {i + 2}
+                        </span>
+                        <label htmlFor={ids + '-step-' + i}>Step {i + 2}</label>
+                      </div>
+                      <div className="target-actions">
+                        <button
+                          type="button"
+                          className="target-action"
+                          aria-label={`Move step ${i + 2} up`}
+                          title={`Move step ${i + 2} up`}
+                          onClick={() => move(i + 1, -1)}
+                        >
+                          <ArrowUpIcon size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          className="target-action"
+                          aria-label={`Move step ${i + 2} down`}
+                          title={`Move step ${i + 2} down`}
+                          disabled={i + 2 === steps.length}
+                          onClick={() => move(i + 1, 1)}
+                        >
+                          <ArrowDownIcon size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          className="target-action is-remove"
+                          aria-label={`Remove step ${i + 2}`}
+                          title={`Remove step ${i + 2}`}
+                          onClick={() =>
+                            sequence(
+                              steps.filter((_, j) => j !== i + 1),
+                              stepAgents.filter((_, j) => j !== i),
+                              stepLinks
+                                .filter((l) => l.from !== i + 1 && l.to !== i + 1)
+                                .map((l) => ({
+                                  ...l,
+                                  from: l.from > i + 1 ? l.from - 1 : l.from,
+                                  to: l.to === null ? null : l.to > i + 1 ? l.to - 1 : l.to,
+                                })),
+                            )
+                          }
+                        >
+                          <TrashIcon size={14} />
+                        </button>
+                      </div>
+                    </div>
                     <textarea
                       id={ids + '-step-' + i}
                       className="textarea"
@@ -568,38 +649,6 @@ function RoutineDialog({
                         />
                       </div>
                     )}
-                    <div className="routine-step-actions">
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        aria-label={`Move step ${i + 2} up`}
-                        onClick={() => move(i + 1, -1)}
-                      >
-                        Up
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        aria-label={`Move step ${i + 2} down`}
-                        disabled={i + 2 === steps.length}
-                        onClick={() => move(i + 1, 1)}
-                      >
-                        Down
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        aria-label={`Remove step ${i + 2}`}
-                        onClick={() =>
-                          sequence(
-                            steps.filter((_, j) => j !== i + 1),
-                            stepAgents.filter((_, j) => j !== i),
-                          )
-                        }
-                      >
-                        Remove
-                      </button>
-                    </div>
                   </div>
                 ))}
                 <p className="muted">
@@ -612,7 +661,20 @@ function RoutineDialog({
                   primary={draft.agentId}
                   ids={ids}
                   draft={draft}
-                  set={set}
+                  set={(patch) =>
+                    set({
+                      ...patch,
+                      ...(patch.continueOn?.trim()
+                        ? { stepLinks: stepLinks.filter((l) => l.from !== 0) }
+                        : {}),
+                    })
+                  }
+                />
+                <BranchLinksFields
+                  stepsCount={steps.length}
+                  hasContinueOn={!!draft.continueOn?.trim()}
+                  links={stepLinks}
+                  onChange={(nextLinks) => set({ stepLinks: nextLinks })}
                 />
                 <label className="routine-review">
                   <input
@@ -627,10 +689,10 @@ function RoutineDialog({
             {schedule.kind !== 'web' && !draft.roomId && steps.length < ROUTINE_STEPS_MAX && (
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn btn-sm routine-add-btn"
                 onClick={() => sequence([...steps, ''], [...stepAgents, null])}
               >
-                Add step
+                <PlusIcon size={14} /> Add step
               </button>
             )}
           </div>
@@ -874,10 +936,10 @@ function RoutineDialog({
             </>
           )}
           {how === 'week' && schedule.kind === 'days' && (
-            <fieldset className="routine-days">
+            <fieldset className="routine-days is-pills">
               <legend className="sr-only">Days</legend>
               {[1, 2, 3, 4, 5, 6, 0].map((day) => (
-                <label key={day}>
+                <label key={day} className="routine-day">
                   <input
                     type="checkbox"
                     checked={schedule.days.includes(day)}
@@ -892,7 +954,7 @@ function RoutineDialog({
                       })
                     }
                   />
-                  {WEEK[day]}
+                  <span>{WEEK[day]}</span>
                 </label>
               ))}
             </fieldset>
@@ -975,6 +1037,108 @@ type Condition = Pick<
   RoutineInput,
   'continueOn' | 'fallbackTask' | 'fallbackAgent' | 'joinFinal' | 'joinStep'
 >;
+
+function BranchLinksFields({
+  stepsCount,
+  hasContinueOn,
+  links,
+  onChange,
+}: {
+  stepsCount: number;
+  hasContinueOn: boolean;
+  links: StepLink[];
+  onChange: (next: StepLink[]) => void;
+}) {
+  const fromOptions = Array.from({ length: Math.max(0, stepsCount - 1) }, (_, i) => i).filter(
+    (i) => !(i === 0 && hasContinueOn),
+  );
+  if (!fromOptions.length && !links.length) return null;
+  const updateAt = (idx: number, patch: Partial<StepLink>) =>
+    onChange(
+      links.map((l, i) => {
+        if (i !== idx) return l;
+        const next: StepLink = { ...l, ...patch };
+        if (next.to !== null && next.to <= next.from) next.to = null;
+        return next;
+      }),
+    );
+  const addLink = () => {
+    const from = fromOptions[0] ?? 0;
+    const taken = new Set(
+      links
+        .filter((l) => l.from === from && !l.when?.trim() && l.to !== null)
+        .map((l) => l.to as number),
+    );
+    let to: number | null = null;
+    for (let t = from + 1; t < stepsCount; t++) {
+      if (!taken.has(t)) {
+        to = t;
+        break;
+      }
+    }
+    onChange([...links, { from, to }]);
+  };
+  return (
+    <div className="routine-links">
+      <div className="routine-links-head">
+        <strong>Branch connections</strong>
+        <span className="muted">
+          Jump forward, end early, or add multiple connections from the same step to run branches in
+          parallel. Leave the line blank for a default path.
+        </span>
+      </div>
+      {links.map((link, idx) => {
+        const targets = Array.from(
+          { length: Math.max(0, stepsCount - link.from - 1) },
+          (_, k) => link.from + 1 + k,
+        );
+        return (
+          <div className="routine-link-row" key={idx}>
+            <Dropdown
+              label={`Source step for connection ${idx + 1}`}
+              value={String(link.from)}
+              options={fromOptions.map((i) => ({ value: String(i), label: `Step ${i + 1}` }))}
+              onChange={(val) => updateAt(idx, { from: Number(val) })}
+            />
+            <input
+              className="input"
+              maxLength={100}
+              aria-label={`Condition for connection ${idx + 1}`}
+              placeholder="Any reply (default)"
+              value={link.when ?? ''}
+              onChange={(e) => updateAt(idx, { when: e.target.value })}
+            />
+            <Dropdown
+              label={`Destination for connection ${idx + 1}`}
+              value={link.to === null ? 'end' : String(link.to)}
+              options={[
+                ...targets.map((t) => ({ value: String(t), label: `Step ${t + 1}` })),
+                { value: 'end', label: 'End the run' },
+              ]}
+              onChange={(val) => updateAt(idx, { to: val === 'end' ? null : Number(val) })}
+            />
+            <button
+              type="button"
+              className="target-action is-remove"
+              aria-label={`Remove connection ${idx + 1}`}
+              title={`Remove connection ${idx + 1}`}
+              onClick={() => onChange(links.filter((_, i) => i !== idx))}
+            >
+              <TrashIcon size={14} />
+            </button>
+          </div>
+        );
+      })}
+      {links.length < ROUTINE_LINKS_MAX && fromOptions.length > 0 && (
+        <div>
+          <button type="button" className="btn btn-sm" onClick={addLink}>
+            <PlusIcon size={14} /> Add connection
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function ConditionFields({
   later,

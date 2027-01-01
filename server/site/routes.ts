@@ -5,7 +5,12 @@ import { LAN_HEADER, REMOTE_HEADER } from '../fromOutside.js';
 import { type SiteLink, SiteLinkError } from './link.js';
 import { type SiteOpen, SiteOpenError } from './open.js';
 
-const beginBody = z.object({ name: z.string().trim().max(SITE_LINK_NAME_MAX).optional() }).strict();
+const beginBody = z
+  .object({
+    name: z.string().trim().max(SITE_LINK_NAME_MAX).optional(),
+    open: z.boolean().optional(),
+  })
+  .strict();
 
 /**
  * Settings, Access, "Your account". On this computer only: who sits at a phone on the network, or comes in from
@@ -32,7 +37,7 @@ export function registerSiteLinkRoutes(app: Hono, link: SiteLink, open?: SiteOpe
     route(async (c) => {
       const parsed = beginBody.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new SiteLinkError(400, 'A name has 60 letters at most');
-      return link.begin(parsed.data.name);
+      return link.begin(parsed.data.name, { open: parsed.data.open });
     }),
   );
   app.post(

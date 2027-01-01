@@ -5,7 +5,7 @@ import type { Context, Hono } from 'hono';
 import { z } from 'zod';
 import { LOOK_BACK_EVERY, type LookBack, MEMORY_MAX } from '../../shared/memory.js';
 import { type SpecialistTarget } from '../../shared/specialists.js';
-import type { ModelTarget } from '../../shared/team.js';
+import { OWN_LOGIN, type ModelTarget } from '../../shared/team.js';
 import type { Db } from '../db.js';
 import type { AttemptInput, AttemptResult } from '../specialists/runner.js';
 import { visibleLine } from '../toolServers/shapes.js';
@@ -40,8 +40,13 @@ interface Row {
 export type Way = Pick<AttemptInput, 'accountEnv' | 'accountHome' | 'dropEnv' | 'withKey'>;
 export interface LookBackOptions {
   /** The login that is used when the bot names none. */
-  login(providerId: string): number | null;
+  login(
+    providerId: string,
+    model: string | null,
+  ): number | null | undefined | Promise<number | null | undefined>;
   way(target: ModelTarget): Promise<Way>;
+  /** The model a short name stands for: it runs read only, where Claude Code swaps "haiku" for a bigger one. */
+  fullModel?(providerId: string, model: string, accountId: number | null): Promise<string>;
   run(input: AttemptInput): Promise<AttemptResult>;
 }
 
@@ -93,6 +98,7 @@ function read(answer: string): z.infer<typeof answered>['notes'] | null {
 export class LookBacks {
   private readonly waiting = new Set<number>();
   private running: Promise<void> | null = null;
+  private activeTarget: ModelTarget | null = null;
   private readonly abort = new AbortController();
 
   constructor(
@@ -100,6 +106,10 @@ export class LookBacks {
     private readonly team: TeamService,
     private readonly options: LookBackOptions,
   ) {}
+
+  usingLogin(provider: string, id: number | null): boolean {
+    return this.activeTarget?.providerId === provider && this.activeTarget.accountId === id;
+  }
 
   of(agentId: number): LookBack {
     return { every: this.row(agentId)?.every ?? null };
@@ -154,10 +164,13 @@ export class LookBacks {
     if (!newest) return;
     const wanted = targetsOf(agent)[0]!;
     const light = LIGHT[wanted.providerId];
+    const login =
+      wanted.accountId ?? (await this.options.login(wanted.providerId, light || wanted.model));
+    if (login === undefined) return;
     const target: ModelTarget = {
       ...wanted,
       ...(light ? { model: light, reasoningEffort: null } : {}),
-      accountId: wanted.accountId ?? this.options.login(wanted.providerId),
+      accountId: login === OWN_LOGIN ? null : login,
     };
     // Nothing was used, so it can try again after the next message.
     if (this.team.models.held(target)) return;
@@ -172,6 +185,7 @@ export class LookBacks {
     if (!said.size) return;
     // An empty folder: the instructions and files of a project have no part in this.
     const folder = mkdtempSync(path.join(os.tmpdir(), 'projectbot-look-back-'));
+    this.activeTarget = target;
     try {
       const cwd = path.join(folder, 'empty');
       mkdirSync(cwd);
@@ -179,6 +193,14 @@ export class LookBacks {
         ...(await this.options.way(target)),
         target: {
           ...target,
+          model:
+            (target.model &&
+              (await this.options.fullModel?.(
+                target.providerId,
+                target.model,
+                target.accountId,
+              ))) ||
+            target.model,
           accountId: target.accountId === null ? null : String(target.accountId),
         } as SpecialistTarget,
         access: 'read',
@@ -206,6 +228,7 @@ export class LookBacks {
       if (!notes) throw new Error(result.reason ?? 'The answer was not as asked for');
       this.keep(agentId, newest.id, new Set(said.keys()), notes);
     } finally {
+      this.activeTarget = null;
       rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   }

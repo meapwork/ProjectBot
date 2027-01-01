@@ -18,7 +18,8 @@
   flex-direction: column;
   gap: 6px;
   padding-bottom: 8px;
-  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
 }
 @media (max-width: 768px) {
   .fv-sticky {
@@ -210,19 +211,20 @@
   gap: 6px;
   box-sizing: border-box;
   height: 32px;
-  padding: 0 8px;
+  padding: 0 10px;
   border: 1px solid var(--border);
-  border-radius: 999px;
-  background: transparent;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
   color: var(--text-2);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-ui);
   line-height: 1;
   cursor: pointer;
   transition:
-    background 120ms,
-    border-color 120ms,
-    color 120ms;
+    background var(--motion-fast),
+    border-color var(--motion-fast),
+    color var(--motion-fast);
 }
 .fv-chip > svg {
   flex: none;
@@ -232,13 +234,14 @@
 }
 .fv-chip:hover {
   background: var(--surface-hover);
+  border-color: var(--border-strong);
   color: var(--text);
 }
 .fv-chip[aria-pressed='true'] {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 600;
+  border-color: var(--inverse);
+  background: var(--inverse);
+  color: var(--on-inverse);
+  font-weight: var(--weight-ui);
 }
 /* The label beside its menu, not above it: the second line stays one control tall. */
 .fv-field {

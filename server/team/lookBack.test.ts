@@ -15,7 +15,7 @@ afterEach(() => {
 });
 
 type Found = { message: number; text: string }[];
-function world() {
+function world(login: () => number | null | undefined = () => 4) {
   const db = openDb(':memory:');
   databases.push(db);
   migrateTeam(db);
@@ -35,8 +35,9 @@ function world() {
   let next: (input: AttemptInput) => Partial<AttemptResult> = () => ({ answer: '{"notes":[]}' });
   const make = () =>
     new LookBacks(db, team, {
-      login: () => 4,
+      login,
       way: async () => ({ accountEnv: { HOME_OF: '4' } }),
+      fullModel: async (_, name) => `claude-${name}-9`,
       run: async (input) => {
         calls.push(input);
         return {
@@ -85,6 +86,33 @@ function world() {
   };
 }
 
+it('waits for a usable pool member instead of starting on an excluded default login', async () => {
+  let available: number | undefined = undefined;
+  const w = world(() => available);
+  w.backs.set(w.atlas, 10);
+  await w.round();
+  expect(w.calls).toHaveLength(0);
+  available = 7;
+  await w.round(['One more']);
+  expect(w.calls[0]?.target.accountId).toBe('7');
+});
+
+it('protects only the login in use while a background read runs', async () => {
+  const w = world();
+  w.backs.set(w.atlas, 10);
+  let busy = false;
+  w.does(() => {
+    busy =
+      w.backs.usingLogin('claude', 4) &&
+      !w.backs.usingLogin('claude', 5) &&
+      !w.backs.usingLogin('codex', 4);
+    return { answer: '{"notes":[]}' };
+  });
+  await w.round();
+  expect(busy).toBe(true);
+  expect(w.backs.usingLogin('claude', 4)).toBe(false);
+});
+
 it('does nothing until it is turned on, and then reads only what comes after', async () => {
   const w = world();
   await w.round();
@@ -98,7 +126,7 @@ it('does nothing until it is turned on, and then reads only what comes after', a
   expect(call!.prompt).not.toContain('Word');
   // The small model, on the login of the bot's tool, without tools and away from the project.
   expect(call).toMatchObject({
-    target: { model: 'haiku', reasoningEffort: null, accountId: '4' },
+    target: { model: 'claude-haiku-9', reasoningEffort: null, accountId: '4' },
     noTools: true,
     access: 'read',
   });

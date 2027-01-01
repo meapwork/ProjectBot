@@ -34,6 +34,10 @@ export function registerRealtimeRoutes(app: Hono, realtime: RealtimeService): vo
     '/realtime',
     route(() => realtime.status()),
   );
+  app.get(
+    '/realtime/models',
+    route(() => realtime.models()),
+  );
   app.put(
     '/realtime',
     route(async (c) => {

@@ -37,6 +37,22 @@ describe('OrchestratorFailoverGate', () => {
     );
     expect(classifyFailoverError('Your location is not supported.')).toBe('overloaded');
     expect(classifyFailoverError('This model is not supported')).toBe('model_unavailable');
+    for (const gone of [
+      'Unknown model ID: gemini-3-flash-high',
+      'Invalid params: model not found: opencode/gone-free',
+      'The model `gpt-4o-mini` has been deprecated, learn more here',
+      'The model gpt-5.1 does not exist or you do not have access to it.',
+      'models/gemini-2.5-flash is not found for API version v1beta',
+      'This model has been retired',
+      'Model "grok-3" is no longer available',
+    ])
+      expect(classifyFailoverError(gone), gone).toBe('model_unavailable');
+    for (const other of [
+      'Warning: model gpt-5.1 is deprecated, use gpt-6-luna. Error: ENOENT notes.txt',
+      'The data model file does not exist',
+      'Cannot find module ./model',
+    ])
+      expect(classifyFailoverError(other), other).toBeNull();
   });
 
   it('holds a place refusal for the same ten minutes as an overload', () => {

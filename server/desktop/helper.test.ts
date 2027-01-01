@@ -79,6 +79,7 @@ describe.skipIf(!possible)('desktop control on a real window', () => {
   it('reads a window, presses, types, and never touches the password', async () => {
     const page = await begin();
     expect(page).toMatch(/- \[\d+\] button "Add"/);
+    expect(page).toMatch(/- \[\d+\] button "Details"/);
     expect(page).toContain('"Not now" (off)');
     expect(page).toContain('(password, for the owner)');
     expect(page).not.toContain('hunter2');

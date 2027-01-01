@@ -100,5 +100,58 @@ it('takes logins in turn only when the owner allowed it, and only signed-in ones
   expect(accounts.inTurn('claude')).toEqual([null, b]);
   expect(accounts.inTurn('claude')).not.toContain(a);
   expect(accounts.inTurn('grok')).toEqual([null]);
+  const agy = accounts.add('antigravity', 'Alt').id!;
+  db.prepare("UPDATE cli_accounts SET status = 'ready' WHERE id = ?").run(agy);
+  expect(accounts.inTurn('antigravity')).toEqual([null]);
+  accounts.setPool('antigravity', true);
+  expect(accounts.inTurn('antigravity')).toEqual([null, agy]);
   db.close();
+});
+
+it('keeps non-structured Antigravity terminals on the computer login even when pooled', async () => {
+  const db = openDb(':memory:');
+  const health = vi.spyOn(providers, 'providerBroken').mockResolvedValue(null);
+  const accounts = new AccountService(db, dir);
+  const supervisor = new AgentSupervisor(db, path.join(dir, 'logs'), { dataDir: dir });
+  supervisor.useAccounts(accounts);
+  try {
+    await supervisor.ready;
+    const projectId = insertProject(db, 'AgyProj', dir);
+    const agy = accounts.add('antigravity', 'Alt').id!;
+    db.prepare("UPDATE cli_accounts SET status = 'ready' WHERE id = ?").run(agy);
+    accounts.setPool('antigravity', true);
+    accounts.setPoolMember('antigravity', null, false);
+    expect(accounts.inTurn('antigravity')).toEqual([agy]);
+
+    const fakeAgy = path.join(dir, 'fake-agy.cjs');
+    writeFileSync(fakeAgy, 'setInterval(() => {}, 1000);');
+    const build = vi
+      .spyOn(providers, 'buildInteractiveArgv')
+      .mockReturnValue([process.execPath, fakeAgy]);
+    try {
+      const session = await supervisor.createSession(projectId, {
+        providerId: 'antigravity',
+        name: 'Agy terminal',
+        terminal: 'pipe',
+      });
+      const stored = db
+        .prepare('SELECT command_json FROM agent_sessions WHERE id = ?')
+        .get(session.id) as { command_json: string };
+      expect(JSON.parse(stored.command_json).accountId).toBeUndefined();
+      await expect(
+        supervisor.createSession(projectId, {
+          providerId: 'antigravity',
+          name: 'Explicit added',
+          terminal: 'pipe',
+          accountId: agy,
+        }),
+      ).rejects.toThrow("Antigravity's own terminal only runs on this computer's login");
+    } finally {
+      build.mockRestore();
+    }
+  } finally {
+    await supervisor.shutdown();
+    health.mockRestore();
+    db.close();
+  }
 });

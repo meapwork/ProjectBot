@@ -279,7 +279,7 @@ export function WorkFilters({
           aria-hidden="true"
         >
           <path
-            d="M2 3h12L9.5 8v4l-3 1V8Z"
+            d="M2.4 3.2h11.2L9.8 8.2v3.8l-3.2 1.1V8.2z"
             fill="none"
             stroke="currentColor"
             strokeWidth="1.4"

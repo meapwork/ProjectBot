@@ -3,9 +3,10 @@ import { Link, useNavigate } from 'react-router';
 import type { AgentSession, ProjectSummary } from '../../../shared/types';
 import type { GoalEvent } from '../../../shared/orchestrator';
 import type { SiteBrowser } from '../../../shared/siteLink';
-import type { LeftOpen, Waiting } from '../../../shared/team';
+import type { LeftOpen, ProjectTeam, Waiting, WaitingList } from '../../../shared/team';
 import { api } from '../api';
 import { teamApi } from '../team/teamApi';
+import { TeamPictures } from '../team/AgentAvatar';
 import { LeftOpenList } from '../team/LeftOpenList';
 import { WaitingBots } from '../team/WaitingBots';
 import { setWaitingTitle } from './usePageTitle';
@@ -13,6 +14,8 @@ import { formatRelative, formatReset } from '../format';
 import { sendAttentionCommand } from '../lib/attentionCommands';
 import {
   backupAlerts,
+  diskAlerts,
+  diskKey,
   botAlerts,
   browserAlerts,
   freshAlerts,
@@ -196,12 +199,14 @@ export function InboxButton() {
   const [bots, setBots] = useState<Waiting[]>([]);
   const [leftOpen, setLeftOpen] = useState<LeftOpen[]>([]);
   const [backups, setBackups] = useState<string | null>(null);
+  const [disk, setDisk] = useState<string | null>(null);
   const [browsers, setBrowsers] = useState<SiteBrowser[]>([]);
   const [botError, setBotError] = useState('');
   /** When the list was last read: the clock reset times count from. */
   const [now, setNow] = useState(() => Date.now());
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [open, setOpen] = useState(false);
+  const [teams, setTeams] = useState<ProjectTeam[]>([]);
   const [seen, setSeen] = useState<Set<string>>(loadSeen);
   const [details, setDetails] = useState<Record<string, Detail>>({});
   const [busy, setBusy] = useState<string | null>(null);
@@ -237,28 +242,29 @@ export function InboxButton() {
     setBots(waiting.items);
     setLeftOpen(waiting.open ?? []);
     setBackups(waiting.backups ?? null);
+    setDisk(waiting.disk ?? null);
     setBrowsers(waiting.browsers ?? []);
     if (notify) {
       if (polls.current++ % GOAL_EVERY === 0)
         goalEvents.current = await Promise.resolve()
           .then(() => api.goalEvents())
           .catch(() => goalEvents.current);
-      notifyNew(list, sessions, waiting.items, waiting.backups, waiting.browsers);
+      notifyNew(list, sessions, waiting, at);
     }
   };
 
   function notifyNew(
     list: InboxItem[],
     sessions: AgentSession[],
-    waiting: Waiting[],
-    backup: string | null | undefined,
-    fresh: SiteBrowser[] | undefined,
+    waiting: WaitingList,
+    at: number,
   ) {
     const next = freshAlerts(
       [
-        ...browserAlerts(fresh),
-        ...backupAlerts(backup),
-        ...botAlerts(waiting),
+        ...browserAlerts(waiting.browsers),
+        ...diskAlerts(waiting.disk, at),
+        ...backupAlerts(waiting.backups),
+        ...botAlerts(waiting.items),
         ...inboxAlerts(list, sessions, names.current, goalEvents.current),
       ],
       sent.current,
@@ -315,6 +321,20 @@ export function InboxButton() {
     saveNotify(true);
     setNotify(true);
   }
+
+  // Keep uploaded pictures out of the bell's background poll.
+  const showPictures = open && (bots.length > 0 || leftOpen.length > 0);
+  useEffect(() => {
+    if (!showPictures) return;
+    let current = true;
+    void teamApi.teams().then(
+      (list) => current && setTeams(list),
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [showPictures]);
 
   useEffect(() => {
     if (!open) return;
@@ -375,12 +395,30 @@ export function InboxButton() {
 
   const name = new Map(projects.map((p) => [p.id, p.name]));
   const unseen = items.filter((i) => !seen.has(i.key));
-  const backupKey = backups && `backup:${backups}`;
-  const backupNew = !!backupKey && !seen.has(backupKey);
-  const waits = items.length + bots.length + browsers.length + (backups ? 1 : 0);
-  const count = unseen.length + bots.length + browsers.length + (backupNew ? 1 : 0);
+  /** About this computer and not about a bot. */
+  const notices: {
+    key: string;
+    title: string;
+    text: string;
+    link?: { to: string; label: string };
+  }[] = [
+    ...(disk ? [{ key: diskKey(disk, now), title: 'Disk space', text: disk }] : []),
+    ...(backups
+      ? [
+          {
+            key: `backup:${backups}`,
+            title: 'Backups',
+            text: backups,
+            link: { to: '/settings?tab=backups', label: 'Open backups' },
+          },
+        ]
+      : []),
+  ];
+  const waits = items.length + bots.length + browsers.length + notices.length;
+  const count =
+    unseen.length + bots.length + browsers.length + notices.filter((n) => !seen.has(n.key)).length;
   const needs =
-    (backups ? 1 : 0) +
+    notices.length +
     browsers.length +
     items.filter((i) => i.reason !== 'finished').length +
     bots.filter((w) => w.kind !== 'news').length;
@@ -394,7 +432,7 @@ export function InboxButton() {
 
   function markSeen(keys: string[]) {
     // Forget occurrences that are gone, so the list can't grow forever.
-    const live = new Set([...items.map((i) => i.key), ...(backupKey ? [backupKey] : [])]);
+    const live = new Set([...items.map((i) => i.key), ...notices.map((n) => n.key)]);
     const next = new Set([...seen].filter((k) => live.has(k)));
     for (const k of keys) next.add(k);
     setSeen(next);
@@ -477,7 +515,7 @@ export function InboxButton() {
       .filter((c) => c.count > 0),
   ];
 
-  return (
+  const inbox = (
     <div className="inbox" ref={root}>
       <button
         ref={button}
@@ -535,7 +573,7 @@ export function InboxButton() {
                   className="btn btn-sm btn-ghost"
                   disabled={count === 0}
                   onClick={() => {
-                    markSeen([...items.map((i) => i.key), ...(backupKey ? [backupKey] : [])]);
+                    markSeen([...items.map((i) => i.key), ...notices.map((n) => n.key)]);
                     void readAnswers();
                   }}
                 >
@@ -577,39 +615,43 @@ export function InboxButton() {
               }}
             />
           )}
-          {backups && backupKey && (
-            <section className="inbox-section" aria-label="Backups">
-              <h3>Backups</h3>
+          {notices.map((n) => (
+            <section key={n.key} className="inbox-section" aria-label={n.title}>
+              <h3>{n.title}</h3>
               <ul>
-                <li className={`inbox-item${backupNew ? '' : ' is-seen'}`}>
-                  <p className="inbox-context">{backups}</p>
+                <li className={`inbox-item${seen.has(n.key) ? ' is-seen' : ''}`}>
+                  <p className="inbox-context">{n.text}</p>
                   <footer className="inbox-foot">
-                    <Link
-                      className="btn btn-sm"
-                      to="/settings?tab=backups"
-                      onClick={() => {
-                        markSeen([backupKey]);
-                        setOpen(false);
-                      }}
-                    >
-                      Open backups
-                    </Link>
-                    {backupNew ? (
+                    {n.link ? (
+                      <Link
+                        className="btn btn-sm"
+                        to={n.link.to}
+                        onClick={() => {
+                          markSeen([n.key]);
+                          setOpen(false);
+                        }}
+                      >
+                        {n.link.label}
+                      </Link>
+                    ) : (
+                      <span />
+                    )}
+                    {seen.has(n.key) ? (
+                      <span className="inbox-seen">Seen</span>
+                    ) : (
                       <button
                         type="button"
                         className="inbox-dismiss"
-                        onClick={() => markSeen([backupKey])}
+                        onClick={() => markSeen([n.key])}
                       >
                         Mark seen
                       </button>
-                    ) : (
-                      <span className="inbox-seen">Seen</span>
                     )}
                   </footer>
                 </li>
               </ul>
             </section>
-          )}
+          ))}
           {waits === 0 ? (
             <p className="inbox-empty">
               <strong>Nothing is waiting.</strong> What your bots ask and answer appears here, and
@@ -773,6 +815,7 @@ export function InboxButton() {
       )}
     </div>
   );
+  return <TeamPictures teams={teams}>{inbox}</TeamPictures>;
 }
 
 /** A long option can wrap past what the screen parser reads: say so when numbers are missing. */

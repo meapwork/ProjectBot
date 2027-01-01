@@ -6,6 +6,7 @@ import type {
   RoutineRun,
   RoutineRunStatus,
   Schedule,
+  StepLink,
 } from '../../shared/routines.js';
 import { isOver, type ModelTarget } from '../../shared/team.js';
 import type { Db } from '../db.js';
@@ -66,7 +67,25 @@ interface RoutineRow {
   fallback_task: string | null;
   fallback_agent: number | null;
   join_step: number | null;
+  step_links_json: string | null;
 }
+interface ParallelBranch {
+  step: number;
+  messageId: number;
+  fromName: string;
+}
+interface ParallelAnswer {
+  step: number;
+  fromName: string;
+  answer: string;
+}
+interface ParallelState {
+  active: ParallelBranch[];
+  pending: Record<string, ParallelAnswer[]>;
+  launched: number[];
+  error?: { status: 'failed' | 'stopped'; note: string | null };
+}
+
 interface RunRow {
   remaining_json: string | null;
   remaining_agents_json: string | null;
@@ -75,6 +94,10 @@ interface RunRow {
   fallback_task: string | null;
   fallback_agent: number | null;
   join_step: number | null;
+  step_links_json: string | null;
+  all_steps_json: string | null;
+  all_agents_json: string | null;
+  parallel_json: string | null;
   path_json: string | null;
   plan_hash: string | null;
   id: number;
@@ -102,9 +125,14 @@ const planOf = (row: RoutineRow): string | null =>
         row.fallback_task,
         ...(row.join_step ? ['join', row.join_step] : []),
         ...(row.fallback_agent ? [row.fallback_agent] : []),
+        ...(row.step_links_json ? ['links', row.step_links_json] : []),
       ]),
     )
     .digest('hex');
+const lastLineOf = (answer: string | null): string => {
+  const text = answer?.trimEnd() ?? '';
+  return text.slice(Math.max(text.lastIndexOf('\n'), text.lastIndexOf('\r')) + 1).trim();
+};
 const pathOf = (run: RunRow): number[] | null =>
   run.path_json ? (JSON.parse(run.path_json) as number[]) : null;
 
@@ -142,8 +170,13 @@ export class RoutineService {
     private readonly clock: () => number = Date.now,
     private readonly runCheck: CheckRunner = runCheckScript,
   ) {
+    team.runGoesOn = (messageId) => {
+      const run = this.runByMessage(messageId);
+      const row = run && this.rows('WHERE id = ?', run.routine_id)[0];
+      return !!row && this.isWorthIt(row);
+    };
     team.onRerun = (messageId) => {
-      const run = this.runs('WHERE message_id = ?', messageId)[0];
+      const run = this.runByMessage(messageId);
       if (!run) return () => undefined;
       const open = this.openRun(run.routine_id);
       if (open && open.id !== run.id)
@@ -192,10 +225,12 @@ export class RoutineService {
   create(input: RoutineInput, madeByBot = false): Routine {
     const who = this.whoDoes(input);
     if (
-      (input.steps?.length || input.stepAgents?.length) &&
+      (input.steps?.length || input.stepAgents?.length || input.stepLinks?.length) &&
       (madeByBot || who.room !== null || input.schedule.kind === 'web')
     )
       throw new TeamError(400, 'Choose one bot and a time for a sequence of steps.');
+    if (input.stepLinks?.length && !input.steps?.length)
+      throw new TeamError(400, 'Add a second step before adding connections.');
     const ends = endOf(input.schedule, input.endsAt);
     const check = madeByBot
       ? null
@@ -209,12 +244,17 @@ export class RoutineService {
       who.agent,
     );
     const continueOn = input.steps?.length ? input.continueOn?.trim() || null : null;
+    const stepLinks = this.normalizeStepLinks(
+      input.steps?.length ?? 0,
+      input.stepLinks,
+      !!continueOn,
+    );
     const fallbackTask = !madeByBot && continueOn ? input.fallbackTask?.trim() || null : null;
     const { lastInsertRowid } = this.db
       .prepare(
         `INSERT INTO routines
-           (project_id, agent_id, room_id, title, task, schedule_json, active, next_at, made_by_bot, created_at, ends_at, catch_up, target_json, check_script, steps_json, step_agents_json, review_steps, continue_on, fallback_task, fallback_agent, join_step)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (project_id, agent_id, room_id, title, task, schedule_json, active, next_at, made_by_bot, created_at, ends_at, catch_up, target_json, check_script, steps_json, step_agents_json, review_steps, continue_on, fallback_task, fallback_agent, join_step, step_links_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         who.project,
@@ -243,6 +283,7 @@ export class RoutineService {
               input.steps!.length,
             )
           : null,
+        stepLinks ? JSON.stringify(stepLinks) : null,
       );
     return this.view(this.row(Number(lastInsertRowid)));
   }
@@ -265,8 +306,10 @@ export class RoutineService {
     const schedule = patch.schedule ?? (JSON.parse(row.schedule_json) as Schedule);
     const nextRoom = patch.roomId === undefined ? row.room_id : patch.roomId;
     const nextAgent = patch.agentId === undefined ? row.agent_id : patch.agentId;
-    if (steps.length && (schedule.kind === 'web' || nextRoom !== null))
+    if ((steps.length || patch.stepLinks?.length) && (schedule.kind === 'web' || nextRoom !== null))
       throw new TeamError(400, 'Choose one bot and a time for a sequence of steps.');
+    if (patch.stepLinks?.length && !steps.length)
+      throw new TeamError(400, 'Add a second step before adding connections.');
     const fallbackAgent =
       patch.fallbackAgent === undefined
         ? row.fallback_agent
@@ -301,6 +344,21 @@ export class RoutineService {
     const replanned =
       patch.schedule !== undefined || active !== (row.active === 1) || ends !== row.ends_at;
     const continue_on = steps.length ? (patch.continueOn ?? row.continue_on)?.trim() || null : null;
+    const stepLinks =
+      patch.stepLinks !== undefined
+        ? this.normalizeStepLinks(steps.length, patch.stepLinks, !!continue_on)
+        : row.step_links_json && steps.length
+          ? this.normalizeStepLinks(
+              steps.length,
+              (JSON.parse(row.step_links_json) as StepLink[]).filter(
+                (l) =>
+                  l.from < steps.length + 1 &&
+                  (l.to === null || l.to < steps.length + 1) &&
+                  !(l.from === 0 && !!continue_on),
+              ),
+              !!continue_on,
+            )
+          : null;
     const fallback_task = continue_on
       ? (patch.fallbackTask ?? row.fallback_task)?.trim() || null
       : null;
@@ -314,6 +372,7 @@ export class RoutineService {
       review_steps: steps.length && (patch.reviewSteps ?? row.review_steps) ? 1 : 0,
       steps_json: steps.length ? JSON.stringify(steps) : null,
       step_agents_json: stepAgents ? JSON.stringify(stepAgents) : null,
+      step_links_json: stepLinks ? JSON.stringify(stepLinks) : null,
       schedule_json: JSON.stringify(schedule),
       active: active ? 1 : 0,
       ends_at: ends,
@@ -333,7 +392,7 @@ export class RoutineService {
     if (patch.active === false)
       this.db
         .prepare(
-          "UPDATE routine_runs SET remaining_json = NULL, remaining_agents_json = NULL, fallback_task = NULL WHERE routine_id = ? AND status = 'running'",
+          "UPDATE routine_runs SET remaining_json = NULL, remaining_agents_json = NULL, fallback_task = NULL, step_links_json = NULL, all_steps_json = NULL, all_agents_json = NULL, parallel_json = NULL WHERE routine_id = ? AND status = 'running'",
         )
         .run(id);
     if (!active || schedule.kind !== 'web') this.onHalt(id);
@@ -356,6 +415,51 @@ export class RoutineService {
     if (!steps.length || !raw?.length) return null;
     const out = steps.map((_, i) => this.stepAgent(projectId, raw[i], primaryAgentId));
     return out.some((id) => id !== null) ? out : null;
+  }
+
+  private normalizeStepLinks(
+    stepsCount: number,
+    raw: StepLink[] | undefined,
+    hasContinueOn: boolean,
+  ): StepLink[] | null {
+    if (!stepsCount || !raw?.length) return null;
+    const total = stepsCount + 1;
+    const seenEdges = new Set<string>();
+    const groupMode = new Map<string, { ends: boolean; branches: boolean }>();
+    const out: StepLink[] = [];
+    for (const link of raw) {
+      const when = link.when?.trim() || undefined;
+      if (!Number.isInteger(link.from) || link.from < 0 || link.from >= total)
+        throw new TeamError(400, 'Each connection must start at a step in this routine.');
+      if (
+        link.to !== null &&
+        (!Number.isInteger(link.to) || link.to <= link.from || link.to >= total)
+      )
+        throw new TeamError(400, 'Each connection must go to a later step or end the run.');
+      if (link.from === 0 && hasContinueOn)
+        throw new TeamError(
+          400,
+          'Clear the Step 1 condition before adding connections from Step 1.',
+        );
+      const edgeKey = `${link.from}:${when ?? ''}:${link.to ?? 'end'}`;
+      if (seenEdges.has(edgeKey))
+        throw new TeamError(400, 'That connection is already in the list.');
+      seenEdges.add(edgeKey);
+      const groupKey = `${link.from}:${when ?? ''}`;
+      const mode = groupMode.get(groupKey) ?? { ends: false, branches: false };
+      if (link.to === null) mode.ends = true;
+      else mode.branches = true;
+      if (mode.ends && mode.branches)
+        throw new TeamError(400, 'A step cannot both end the run and branch for the same line.');
+      groupMode.set(groupKey, mode);
+      out.push(when ? { from: link.from, when, to: link.to } : { from: link.from, to: link.to });
+    }
+    return out.sort(
+      (a, b) =>
+        a.from - b.from ||
+        Number(a.when === undefined) - Number(b.when === undefined) ||
+        (a.to ?? 999) - (b.to ?? 999),
+    );
   }
 
   private validateScript(projectId: number, raw: string | null): string | null {
@@ -440,7 +544,8 @@ export class RoutineService {
       'joinStep' in input ||
       'fallbackAgent' in input ||
       'fallbackTask' in input ||
-      'stepAgents' in input
+      'stepAgents' in input ||
+      'stepLinks' in input
     )
       throw new TeamError(409, 'Only the owner can change the steps.');
     const { agent, thread } = this.asked(sessionId);
@@ -461,6 +566,7 @@ export class RoutineService {
     if (
       'steps' in patch ||
       'stepAgents' in patch ||
+      'stepLinks' in patch ||
       'reviewSteps' in patch ||
       'continueOn' in patch ||
       'joinFinal' in patch ||
@@ -495,7 +601,7 @@ export class RoutineService {
     const run = work?.routine ? this.runOf(work) : undefined;
     if (!run)
       throw new TeamError(409, 'This is not a run of a routine. Write your answer as usual.');
-    if (run.remaining_json)
+    if (run.remaining_json || run.parallel_json)
       throw new TeamError(
         409,
         'More steps of this run follow, and start by themselves. Write your answer as usual.',
@@ -542,14 +648,18 @@ export class RoutineService {
 
   // ---- The clock ----------------------------------------------------------------------------------
 
+  /** Why nothing may start by itself now. Asked at every look, so that its answer is of now. */
+  onHold: () => string | null = () => null;
+
   tick(): void {
     for (const run of this.runs(`WHERE status = 'running'`)) this.guard(() => this.settle(run));
     this.guard(() => this.holdToClock());
+    const hold = this.onHold();
     const due = this.rows(
       'WHERE active = 1 AND next_at <= ? AND (ends_at IS NULL OR next_at <= ends_at) ORDER BY next_at',
       this.at(),
     );
-    for (const row of due) this.guard(() => this.due(row));
+    for (const row of due) this.guard(() => this.due(row, hold));
     // As soon as no run fits before the end, but not under a run that is still going.
     const over = this.rows('WHERE active = 1 AND (ends_at <= ? OR next_at > ends_at)', this.at());
     for (const row of over) if (!this.openRun(row.id)) this.guard(() => this.end(row));
@@ -593,17 +703,18 @@ export class RoutineService {
     if (bot) this.team.tell(bot, text);
   }
 
-  private due(row: RoutineRow): void {
+  private due(row: RoutineRow, hold: string | null): void {
     const dueAt = Date.parse(row.next_at!);
     const late = this.clock() - dueAt > LATE_MS;
     if (late && !this.isWorthIt(row))
       return this.pass(row, dueAt, 'missed', 'ProjectBot was not running');
     if (this.openRun(row.id))
       return this.pass(row, dueAt, 'skipped', 'The run before it was still going');
+    if (hold) return this.pass(row, dueAt, 'skipped', hold);
     this.begin(row, false, late ? lateWords(dueAt, this.clock()) : undefined);
   }
 
-  /** Whether to make up for a run that was missed. */
+  /** Whether to make up for a run that was missed, or cut off when the app stopped. */
   private isWorthIt(row: RoutineRow): boolean {
     const schedule = JSON.parse(row.schedule_json) as Schedule;
     // An interval goes on by itself.
@@ -619,10 +730,10 @@ export class RoutineService {
       this.insertRun(row.id, { status, note, started_at: at, ended_at: at });
       this.advance(row);
       // It does not come again, so nothing else would say it.
-      if (status === 'missed' && (JSON.parse(row.schedule_json) as Schedule).kind === 'once')
+      if ((JSON.parse(row.schedule_json) as Schedule).kind === 'once')
         this.tell(
           row,
-          `The routine "${row.title}" did not run: it was due ${clockWords(dueAt)}, when ProjectBot was not running. You can start it under Routines with Run now.`,
+          `The routine "${row.title}" did not run: it was due ${clockWords(dueAt)}. ${note}. You can start it under Routines with Run now.`,
         );
     });
   }
@@ -648,6 +759,7 @@ export class RoutineService {
           fallback_task: row.fallback_task,
           fallback_agent: row.fallback_agent,
           join_step: row.join_step,
+          ...this.graphSnapshot(row),
           plan_hash: planOf(row),
           message_id: null,
           by_hand: keep && !more ? 1 : 0,
@@ -685,6 +797,7 @@ export class RoutineService {
         fallback_task: row.fallback_task,
         fallback_agent: row.fallback_agent,
         join_step: row.join_step,
+        ...this.graphSnapshot(row),
         plan_hash: planOf(row),
         message_id: m.id,
         by_hand: keep && !more ? 1 : 0,
@@ -814,20 +927,145 @@ export class RoutineService {
     });
   }
 
+  private graphSnapshot(
+    row: RoutineRow,
+  ): Pick<RunRow, 'step_links_json' | 'all_steps_json' | 'all_agents_json'> {
+    if (!row.step_links_json || !row.steps_json)
+      return { step_links_json: null, all_steps_json: null, all_agents_json: null };
+    const later = JSON.parse(row.steps_json) as string[];
+    const rawAgents = row.step_agents_json
+      ? (JSON.parse(row.step_agents_json) as (number | null)[])
+      : [];
+    return {
+      step_links_json: row.step_links_json,
+      all_steps_json: JSON.stringify([row.task, ...later]),
+      all_agents_json: JSON.stringify([null, ...later.map((_, i) => rawAgents[i] ?? null)]),
+    };
+  }
+
+  private resolveTargets(
+    links: StepLink[],
+    from: number,
+    total: number,
+    answer: string | null,
+  ): number[] {
+    const outgoing = links.filter((l) => l.from === from);
+    if (!outgoing.length) return from + 1 < total ? [from + 1] : [];
+    const matched = outgoing.filter(
+      (l) => l.when !== undefined && answer !== null && lastLineOf(answer) === l.when,
+    );
+    if (matched.length) return [...new Set(matched.flatMap((l) => (l.to === null ? [] : [l.to])))];
+    const defaults = outgoing.filter((l) => l.when === undefined);
+    if (defaults.length)
+      return [...new Set(defaults.flatMap((l) => (l.to === null ? [] : [l.to])))];
+    return from + 1 < total ? [from + 1] : [];
+  }
+
+  private canReach(links: StepLink[], total: number, start: number, goal: number): boolean {
+    if (start === goal) return true;
+    if (start > goal) return false;
+    const seen = new Set<number>([start]);
+    const queue = [start];
+    while (queue.length) {
+      const cur = queue.shift()!;
+      const outgoing = links.filter((l) => l.from === cur);
+      const nexts = new Set<number>();
+      for (const l of outgoing) {
+        if (l.to !== null) nexts.add(l.to);
+      }
+      if (!outgoing.some((l) => l.when === undefined) && cur + 1 < total) nexts.add(cur + 1);
+      for (const n of nexts) {
+        if (n === goal) return true;
+        if (n < goal && !seen.has(n)) {
+          seen.add(n);
+          queue.push(n);
+        }
+      }
+    }
+    return false;
+  }
+
+  private branchThread(
+    row: RoutineRow,
+    targetAgentId: number,
+    stepIdx: number,
+    busyThreads: Set<number>,
+  ): { threadId: number | null; title: string } {
+    if (targetAgentId === row.agent_id && row.thread_id && !busyThreads.has(row.thread_id)) {
+      return { threadId: row.thread_id, title: row.title };
+    }
+    const existing = this.db
+      .prepare(
+        'SELECT id FROM team_threads WHERE agent_id = ? AND title = ? AND archived_at IS NULL ORDER BY id DESC LIMIT 1',
+      )
+      .get(targetAgentId, row.title) as { id: number } | undefined;
+    if (existing && !busyThreads.has(existing.id)) {
+      return { threadId: existing.id, title: row.title };
+    }
+    const branchTitle = `${row.title} (Step ${stepIdx + 1})`;
+    const branchExisting = this.db
+      .prepare(
+        'SELECT id FROM team_threads WHERE agent_id = ? AND title = ? AND archived_at IS NULL ORDER BY id DESC LIMIT 1',
+      )
+      .get(targetAgentId, branchTitle) as { id: number } | undefined;
+    return { threadId: branchExisting?.id ?? null, title: branchTitle };
+  }
+
+  private defaultTail(links: StepLink[], start: number, total: number): number[] {
+    const path: number[] = [];
+    let cur: number | null = start;
+    while (cur !== null && cur >= 0 && cur < total && (!path.length || cur > path.at(-1)!)) {
+      path.push(cur);
+      const fallback = links.find((l) => l.from === cur && l.when === undefined);
+      cur = fallback ? fallback.to : cur + 1 < total ? cur + 1 : null;
+    }
+    return path;
+  }
+
   private matches(run: RunRow, answer: string | null): boolean {
     if (!run.continue_on) return true;
-    const text = answer?.trimEnd() ?? '';
-    return (
-      text.slice(Math.max(text.lastIndexOf('\n'), text.lastIndexOf('\r')) + 1).trim() ===
-      run.continue_on
-    );
+    return lastLineOf(answer) === run.continue_on;
   }
 
   private nextPlan(
     run: RunRow,
     answer: string | null,
-  ): { steps: string[]; agents: (number | null)[] } | null {
+  ): {
+    steps: string[];
+    agents: (number | null)[];
+    indices?: number[];
+    parallelTargets?: number[];
+  } | null {
     if (!run.remaining_json) return null;
+    const current = pathOf(run)?.at(-1) ?? 0;
+    if (
+      run.step_links_json &&
+      run.all_steps_json &&
+      !(current === 0 && run.continue_on) &&
+      current !== OTHER_WAY
+    ) {
+      const allSteps = JSON.parse(run.all_steps_json) as string[];
+      const allAgents = run.all_agents_json
+        ? (JSON.parse(run.all_agents_json) as (number | null)[])
+        : [];
+      const links = JSON.parse(run.step_links_json) as StepLink[];
+      const targets = this.resolveTargets(links, current, allSteps.length, answer);
+      if (!targets.length) return null;
+      if (targets.length > 1) {
+        return {
+          indices: targets,
+          parallelTargets: targets,
+          steps: targets.map((i) => allSteps[i]!),
+          agents: targets.map((i) => allAgents[i] ?? null),
+        };
+      }
+      const indices = this.defaultTail(links, targets[0]!, allSteps.length);
+      return {
+        indices,
+        steps: indices.map((i) => allSteps[i]!),
+        agents: indices.map((i) => allAgents[i] ?? null),
+      };
+    }
     if (this.matches(run, answer)) {
       const steps = JSON.parse(run.remaining_json) as string[];
       const rawAgents = run.remaining_agents_json
@@ -852,16 +1090,27 @@ export class RoutineService {
     return { steps, agents };
   }
 
+  private hasBranchFromCurrent(run: RunRow): boolean {
+    const current = pathOf(run)?.at(-1) ?? 0;
+    if (current === 0 && run.continue_on) return true;
+    if (!run.step_links_json || current === OTHER_WAY) return false;
+    return (JSON.parse(run.step_links_json) as StepLink[]).some((l) => l.from === current);
+  }
+
   /**
    * Whether "nothing new" ends the run here. Not under an open condition that leads on: a bot says
    * it just when the condition is not met, and the task for "otherwise" would never start.
    */
   private endsQuietly(run: RunRow, m: MessageRow): boolean {
-    return !!m.quiet && !(run.continue_on && this.nextPlan(run, m.answer)?.steps.length);
+    return (
+      !!m.quiet && !(this.hasBranchFromCurrent(run) && this.nextPlan(run, m.answer)?.steps.length)
+    );
   }
 
   /** Where a run goes next: a step by its place, or the other way. */
   private stepAfter(run: RunRow, answer: string | null, skip = 0): number {
+    const plan = this.nextPlan(run, answer);
+    if (plan?.indices) return plan.indices[skip] ?? plan.indices.at(-1)!;
     const last = pathOf(run)?.at(-1) ?? 0;
     if (!this.matches(run, answer))
       return skip && run.join_step ? run.join_step + skip - 1 : OTHER_WAY;
@@ -909,14 +1158,152 @@ export class RoutineService {
     else
       this.db
         .prepare(
-          "UPDATE routine_runs SET status = 'stopped', remaining_json = NULL, remaining_agents_json = NULL, fallback_task = NULL, ended_at = ?, note = 'Stopped before the next step' WHERE id = ?",
+          "UPDATE routine_runs SET status = 'stopped', remaining_json = NULL, remaining_agents_json = NULL, fallback_task = NULL, step_links_json = NULL, all_steps_json = NULL, all_agents_json = NULL, parallel_json = NULL, ended_at = ?, note = 'Stopped before the next step' WHERE id = ?",
         )
         .run(this.at(), run.id);
     return this.get(id);
   }
 
+  private settleParallel(run: RunRow): void {
+    const state = JSON.parse(run.parallel_json!) as ParallelState;
+    const row = this.row(run.routine_id);
+    const allSteps = run.all_steps_json ? (JSON.parse(run.all_steps_json) as string[]) : [];
+    const allAgents = run.all_agents_json
+      ? (JSON.parse(run.all_agents_json) as (number | null)[])
+      : [];
+    const links = run.step_links_json ? (JSON.parse(run.step_links_json) as StepLink[]) : [];
+
+    const stillActive: ParallelBranch[] = [];
+    const finished: { branch: ParallelBranch; m: MessageRow | null }[] = [];
+    for (const branch of state.active) {
+      const m = this.team.store.message(branch.messageId) ?? null;
+      if (m && !isOver(m.status)) stillActive.push(branch);
+      else finished.push({ branch, m });
+    }
+    if (!finished.length) return;
+
+    let lastEnd = this.at();
+    for (const { branch, m } of finished) {
+      if (m?.ended_at) lastEnd = m.ended_at;
+      const targets =
+        m && m.status === 'completed' && !m.failure
+          ? this.resolveTargets(links, branch.step, allSteps.length, m.answer)
+          : [];
+      const hasOutgoing = links.some((l) => l.from === branch.step) && targets.length > 0;
+      const [bStatus, bNote]: [RoutineRunStatus, string | null] = !m
+        ? ['stopped', 'Its conversation was deleted']
+        : m.failure
+          ? ['failed', m.failure]
+          : m.status === 'completed'
+            ? [m.quiet && !hasOutgoing ? 'quiet' : 'done', null]
+            : [m.status === 'failed' ? 'failed' : 'stopped', m.reason];
+      if (bStatus === 'failed' || bStatus === 'stopped') {
+        state.error ??= { status: bStatus, note: bNote };
+      } else if (!state.error && bStatus === 'done') {
+        for (const t of targets) {
+          if (state.launched.includes(t)) continue;
+          const bucket = (state.pending[String(t)] ??= []);
+          if (!bucket.some((entry) => entry.step === branch.step)) {
+            bucket.push({ step: branch.step, fromName: branch.fromName, answer: m?.answer ?? '' });
+          }
+        }
+      }
+    }
+
+    state.active = stillActive;
+    const path = pathOf(run) ?? [];
+    const busyThreads = new Set<number>();
+    for (const branch of state.active) {
+      const m = this.team.store.message(branch.messageId);
+      if (m) busyThreads.add(m.to_thread);
+    }
+
+    const ready = state.error
+      ? []
+      : Object.keys(state.pending)
+          .map(Number)
+          .filter(
+            (step) =>
+              !state.launched.includes(step) &&
+              !state.active.some((a) => this.canReach(links, allSteps.length, a.step, step)),
+          )
+          .sort((a, b) => a - b);
+
+    const launchedNow: number[] = [];
+    if (ready.length && row.agent_id !== null) {
+      this.transaction(() => {
+        for (const step of ready) {
+          const inputs = state.pending[String(step)] ?? [];
+          delete state.pending[String(step)];
+          const targetAgentId = allAgents[step] ?? row.agent_id!;
+          const targetBot = this.team.store.agent(targetAgentId);
+          if (!targetBot || targetBot.project_id !== row.project_id) {
+            state.error ??= { status: 'failed', note: 'A bot in the next step was deleted' };
+            break;
+          }
+          const { threadId, title } = this.branchThread(row, targetAgentId, step, busyThreads);
+          const sameBotSingle =
+            inputs.length === 1 &&
+            (allAgents[inputs[0]!.step] ?? row.agent_id) === targetAgentId &&
+            threadId !== null &&
+            !busyThreads.has(threadId);
+          const prompt = sameBotSingle
+            ? allSteps[step]!
+            : this.handoffManyPrompt(inputs, allSteps[step]!);
+          const next = this.team.startRoutine(
+            { agentId: targetAgentId, threadId },
+            title,
+            prompt,
+            targetAgentId === row.agent_id ? row.target_json : null,
+          );
+          busyThreads.add(next.to_thread);
+          state.active.push({ step, messageId: next.id, fromName: targetBot.name });
+          state.launched.push(step);
+          if (!path.includes(step)) path.push(step);
+          launchedNow.push(step);
+        }
+      });
+    }
+
+    if (state.active.length > 0) {
+      this.db
+        .prepare(
+          'UPDATE routine_runs SET message_id = ?, parallel_json = ?, path_json = ? WHERE id = ?',
+        )
+        .run(
+          state.active[0]!.messageId,
+          JSON.stringify(state),
+          run.path_json ? JSON.stringify(path) : null,
+          run.id,
+        );
+      if (launchedNow.length) this.team.wake();
+      return;
+    }
+
+    const finalStatus: RoutineRunStatus = state.error?.status ?? 'done';
+    const finalNote = state.error?.note ?? null;
+    const failures = finalStatus === 'failed' ? row.failures + 1 : 0;
+    this.transaction(() => {
+      this.db
+        .prepare(
+          'UPDATE routine_runs SET status = ?, note = ?, ended_at = ?, remaining_json = NULL, remaining_agents_json = NULL, fallback_task = NULL, step_links_json = NULL, all_steps_json = NULL, all_agents_json = NULL, parallel_json = NULL, path_json = ? WHERE id = ?',
+        )
+        .run(finalStatus, finalNote, lastEnd, run.path_json ? JSON.stringify(path) : null, run.id);
+      this.patch(row.id, { failures });
+      if (failures === TELL_AFTER)
+        this.tell(
+          row,
+          `The routine "${row.title}" has failed ${TELL_AFTER} times in a row: ${finalNote ?? 'no reason given'}. It stays on. You can pause it under Routines.`,
+        );
+    });
+  }
+
   private settle(run: RunRow, approvedSkip?: number): void {
     if (this.checking.has(run.id)) return;
+    if (run.parallel_json) {
+      this.settleParallel(run);
+      return;
+    }
     const m = run.message_id ? this.team.store.message(run.message_id) : null;
     if (m && !isOver(m.status)) return;
     const row = this.row(run.routine_id);
@@ -937,11 +1324,85 @@ export class RoutineService {
         : m.status === 'completed'
           ? [this.endsQuietly(run, m) ? 'quiet' : 'done', null]
           : [m.status === 'failed' ? 'failed' : 'stopped', m.reason];
+    const current = pathOf(run)?.at(-1) ?? 0;
     const plan = status === 'done' && m && run.remaining_json ? this.nextPlan(run, m.answer) : null;
-    const unmatched = status === 'done' && m && run.remaining_json && !plan;
+    const unmatched =
+      status === 'done' && m && run.remaining_json && !plan && current === 0 && !!run.continue_on;
     if (plan && m && row.agent_id !== null) {
       if (run.review_steps && approvedSkip === undefined) return;
       const offset = approvedSkip ?? 0;
+      if (
+        plan.parallelTargets &&
+        plan.parallelTargets.length > 1 &&
+        offset === 0 &&
+        run.all_steps_json &&
+        run.step_links_json
+      ) {
+        const allSteps = JSON.parse(run.all_steps_json) as string[];
+        const allAgents = run.all_agents_json
+          ? (JSON.parse(run.all_agents_json) as (number | null)[])
+          : [];
+        const targets = plan.parallelTargets;
+        const missingBot = targets.some((step) => {
+          const targetAgentId = allAgents[step] ?? row.agent_id!;
+          const targetBot = this.team.store.agent(targetAgentId);
+          return !targetBot || targetBot.project_id !== row.project_id;
+        });
+        if (missingBot) {
+          this.db
+            .prepare(
+              "UPDATE routine_runs SET status = 'failed', note = ?, ended_at = ?, remaining_json = NULL, remaining_agents_json = NULL, fallback_task = NULL, step_links_json = NULL, all_steps_json = NULL, all_agents_json = NULL, parallel_json = NULL WHERE id = ?",
+            )
+            .run('A bot in the next step was deleted', m.ended_at ?? this.at(), run.id);
+          return;
+        }
+        const prevThread = this.team.store.thread(m.to_thread);
+        const prevName =
+          this.team.store.agent(prevThread?.agent_id ?? row.agent_id)?.name ?? 'Previous bot';
+        const path = [...(pathOf(run) ?? [0])];
+        const launched = [...path];
+        const busyThreads = new Set<number>();
+        const active: ParallelBranch[] = [];
+        this.transaction(() => {
+          for (const step of targets) {
+            const targetAgentId = allAgents[step] ?? row.agent_id!;
+            const targetBot = this.team.store.agent(targetAgentId)!;
+            const { threadId, title } = this.branchThread(row, targetAgentId, step, busyThreads);
+            const sameBot =
+              prevThread?.agent_id === targetAgentId &&
+              threadId !== null &&
+              threadId === m.to_thread &&
+              !busyThreads.has(threadId);
+            const prompt = sameBot
+              ? allSteps[step]!
+              : this.handoffPrompt(prevName, m.answer ?? '', allSteps[step]!);
+            const next = this.team.startRoutine(
+              { agentId: targetAgentId, threadId },
+              title,
+              prompt,
+              targetAgentId === row.agent_id ? row.target_json : null,
+            );
+            busyThreads.add(next.to_thread);
+            active.push({ step, messageId: next.id, fromName: targetBot.name });
+            if (!launched.includes(step)) launched.push(step);
+            if (!path.includes(step)) path.push(step);
+          }
+          const state: ParallelState = { active, pending: {}, launched };
+          this.db
+            .prepare(
+              'UPDATE routine_runs SET message_id = ?, remaining_json = ?, remaining_agents_json = NULL, path_json = ?, continue_on = NULL, fallback_task = NULL, parallel_json = ? WHERE id = ?',
+            )
+            .run(
+              active[0]!.messageId,
+              '[]',
+              run.path_json ? JSON.stringify(path) : null,
+              JSON.stringify(state),
+              run.id,
+            );
+        });
+        this.team.wake();
+        return;
+      }
       const [task, ...rest] = plan.steps.slice(offset);
       const [nextAgentId = null, ...restAgents] = plan.agents.slice(offset);
       if (task) {
@@ -950,7 +1411,7 @@ export class RoutineService {
         if (!targetBot || targetBot.project_id !== row.project_id) {
           this.db
             .prepare(
-              "UPDATE routine_runs SET status = 'failed', note = ?, ended_at = ?, remaining_json = NULL, remaining_agents_json = NULL, fallback_task = NULL WHERE id = ?",
+              "UPDATE routine_runs SET status = 'failed', note = ?, ended_at = ?, remaining_json = NULL, remaining_agents_json = NULL, fallback_task = NULL, step_links_json = NULL, all_steps_json = NULL, all_agents_json = NULL WHERE id = ?",
             )
             .run('A bot in the next step was deleted', m.ended_at ?? this.at(), run.id);
           return;
@@ -965,6 +1426,32 @@ export class RoutineService {
               task,
             );
         const path = pathOf(run);
+        const nextIdx = this.stepAfter(run, m.answer, offset);
+        let nextRemaining: string | null = rest.length ? JSON.stringify(rest) : null;
+        let nextRemainingAgents: string | null =
+          rest.length && restAgents.some((a) => a !== null) ? JSON.stringify(restAgents) : null;
+        let clearGraph = false;
+        if (plan.indices && run.all_steps_json && run.step_links_json) {
+          const allSteps = JSON.parse(run.all_steps_json) as string[];
+          const allAgents = run.all_agents_json
+            ? (JSON.parse(run.all_agents_json) as (number | null)[])
+            : [];
+          const links = JSON.parse(run.step_links_json) as StepLink[];
+          const mayContinue =
+            nextIdx + 1 < allSteps.length || links.some((l) => l.from === nextIdx && l.to !== null);
+          if (mayContinue) {
+            const tailSteps = allSteps.slice(nextIdx + 1);
+            const tailAgents = allAgents.slice(nextIdx + 1);
+            nextRemaining = JSON.stringify(tailSteps);
+            nextRemainingAgents = tailAgents.some((a) => a !== null)
+              ? JSON.stringify(tailAgents)
+              : null;
+          } else {
+            nextRemaining = null;
+            nextRemainingAgents = null;
+            clearGraph = true;
+          }
+        }
         const threadId = sameBot
           ? m.to_thread
           : targetAgentId === row.agent_id
@@ -985,13 +1472,13 @@ export class RoutineService {
           );
           this.db
             .prepare(
-              'UPDATE routine_runs SET message_id = ?, remaining_json = ?, remaining_agents_json = ?, path_json = ?, continue_on = NULL, fallback_task = NULL WHERE id = ?',
+              `UPDATE routine_runs SET message_id = ?, remaining_json = ?, remaining_agents_json = ?, path_json = ?, continue_on = NULL, fallback_task = NULL${clearGraph ? ', step_links_json = NULL, all_steps_json = NULL, all_agents_json = NULL' : ''} WHERE id = ?`,
             )
             .run(
               next.id,
-              rest.length ? JSON.stringify(rest) : null,
-              rest.length && restAgents.some((a) => a !== null) ? JSON.stringify(restAgents) : null,
-              path && JSON.stringify([...path, this.stepAfter(run, m.answer, offset)]),
+              nextRemaining,
+              nextRemainingAgents,
+              path && JSON.stringify([...path, nextIdx]),
               run.id,
             );
         });
@@ -1003,7 +1490,7 @@ export class RoutineService {
     this.transaction(() => {
       this.db
         .prepare(
-          'UPDATE routine_runs SET status = ?, note = ?, ended_at = ?, remaining_json = NULL, remaining_agents_json = NULL, fallback_task = NULL WHERE id = ?',
+          'UPDATE routine_runs SET status = ?, note = ?, ended_at = ?, remaining_json = NULL, remaining_agents_json = NULL, fallback_task = NULL, step_links_json = NULL, all_steps_json = NULL, all_agents_json = NULL WHERE id = ?',
         )
         .run(
           status,
@@ -1069,13 +1556,22 @@ export class RoutineService {
     return this.runs(`WHERE routine_id = ? AND status = 'running'`, routineId)[0];
   }
   private runOf(m: MessageRow): RunRow | undefined {
-    return this.runs('WHERE message_id = ?', m.id)[0];
+    return this.runByMessage(m.id);
+  }
+  private runByMessage(messageId: number): RunRow | undefined {
+    const direct = this.runs('WHERE message_id = ?', messageId)[0];
+    if (direct) return direct;
+    for (const run of this.runs("WHERE status = 'running' AND parallel_json IS NOT NULL")) {
+      const state = JSON.parse(run.parallel_json!) as ParallelState;
+      if (state.active.some((b) => b.messageId === messageId)) return run;
+    }
+    return undefined;
   }
   private insertRun(routineId: number, run: Partial<RunRow>): number {
     const { lastInsertRowid } = this.db
       .prepare(
-        `INSERT INTO routine_runs (routine_id, message_id, by_hand, status, note, started_at, ended_at, due_at, remaining_json, remaining_agents_json, review_steps, continue_on, fallback_task, fallback_agent, join_step, path_json, plan_hash)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO routine_runs (routine_id, message_id, by_hand, status, note, started_at, ended_at, due_at, remaining_json, remaining_agents_json, review_steps, continue_on, fallback_task, fallback_agent, join_step, step_links_json, all_steps_json, all_agents_json, path_json, plan_hash)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         routineId,
@@ -1093,6 +1589,9 @@ export class RoutineService {
         run.fallback_task ?? null,
         run.fallback_agent ?? null,
         run.join_step ?? null,
+        run.step_links_json ?? null,
+        run.all_steps_json ?? null,
+        run.all_agents_json ?? null,
         run.plan_hash ? '[0]' : null,
         run.plan_hash ?? null,
       );
@@ -1121,6 +1620,27 @@ export class RoutineService {
     return `${head}${shown || '(no answer text)'}${tail}`;
   }
 
+  private handoffManyPrompt(inputs: ParallelAnswer[], task: string): string {
+    if (inputs.length === 1) {
+      return this.handoffPrompt(inputs[0]!.fromName, inputs[0]!.answer, task);
+    }
+    const head = 'Previous steps:\n';
+    const tail = `\n\nYour step:\n${task}`;
+    const room = Math.max(0, BODY_CHARS - head.length - tail.length);
+    const overhead = inputs.reduce(
+      (sum, item) => sum + `\nStep ${item.step + 1} (${item.fromName}):\n`.length + 2,
+      0,
+    );
+    const each = Math.max(40, Math.floor(Math.max(0, room - overhead) / inputs.length));
+    const sections = inputs.map((item) => {
+      const body = item.answer.trim();
+      const shown =
+        body.length > each ? `${body.slice(0, Math.max(0, each - 1)).trimEnd()}…` : body;
+      return `Step ${item.step + 1} (${item.fromName}):\n${shown || '(no answer text)'}`;
+    });
+    return `${head}\n${sections.join('\n\n')}${tail}`;
+  }
+
   private joinPosition(position: number | null | undefined, count: number) {
     if (position == null) return null;
     if (!Number.isInteger(position) || position < 1 || position > count)
@@ -1142,6 +1662,7 @@ export class RoutineService {
         : {}),
       ...(r.fallback_agent ? { fallbackAgent: r.fallback_agent } : {}),
       ...(r.fallback_task ? { fallbackTask: r.fallback_task } : {}),
+      ...(r.step_links_json ? { stepLinks: JSON.parse(r.step_links_json) as StepLink[] } : {}),
       ...(r.review_steps ? { reviewSteps: true } : {}),
       id: r.id,
       projectId: r.project_id,
@@ -1175,6 +1696,13 @@ export class RoutineService {
           // Without a message its check is still going, or it never came to a step.
           ...(run.message_id !== null && run.path_json && run.plan_hash === plan
             ? { path: pathOf(run)! }
+            : {}),
+          ...(run.status === 'running' && run.parallel_json && run.plan_hash === plan
+            ? {
+                activeSteps: (JSON.parse(run.parallel_json) as ParallelState).active.map(
+                  (b) => b.step,
+                ),
+              }
             : {}),
         }),
       ),

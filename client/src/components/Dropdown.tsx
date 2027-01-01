@@ -1,36 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ChevronDownIcon } from './icons';
+import { floatPicker, PICKER_EDGE as EDGE } from '../lib/floatPicker';
+import { CheckIcon, ChevronDownIcon } from './icons';
 
-/** Gap kept between an open menu and the window edge. */
-const EDGE = 8;
 /** Tallest an open menu gets before it scrolls (rows with a description need the room). */
 const MAX_MENU_HEIGHT = 360;
-
-/**
- * For a dialog too small for its open menu (it would clip it): the menu goes above everything, at
- * the trigger, on the side with more room. A browser without popovers keeps it in the dialog.
- */
-function floatMenu(list: HTMLElement, button: HTMLElement) {
-  if (!list.showPopover) return;
-  list.popover = 'manual';
-  if (!list.matches(':popover-open')) list.showPopover();
-  // Measured now: with the menu out of it, the dialog may have lost a scrollbar.
-  const trigger = button.getBoundingClientRect();
-  const below = window.innerHeight - trigger.bottom - 4 - EDGE;
-  const above = trigger.top - 4 - EDGE;
-  const up = Math.min(MAX_MENU_HEIGHT, list.scrollHeight) > below && above > below;
-  Object.assign(list.style, {
-    position: 'fixed',
-    top: up ? 'auto' : `${trigger.bottom + 4}px`,
-    bottom: up ? `${window.innerHeight - trigger.top + 4}px` : 'auto',
-    right: 'auto',
-    minWidth: `${trigger.width}px`,
-    maxWidth: `${window.innerWidth - 2 * EDGE}px`,
-    maxHeight: `${Math.min(MAX_MENU_HEIGHT, up ? above : below)}px`,
-  });
-  const width = list.getBoundingClientRect().width;
-  list.style.left = `${Math.max(EDGE, Math.min(trigger.left, window.innerWidth - EDGE - width))}px`;
-}
 
 export interface DropdownOption<T extends string | number> {
   value: T;
@@ -61,8 +34,10 @@ export function Dropdown<T extends string | number>({
   id,
   disabled,
   multiple,
+  align = 'start',
   searchable,
   searchPlaceholder,
+  placeholder,
 }: {
   label: string;
   value: T;
@@ -71,11 +46,15 @@ export function Dropdown<T extends string | number>({
   /** Id for the trigger, so a visible `<label htmlFor>` can name it. */
   id?: string;
   disabled?: boolean;
+  /** Keep menus on right-aligned controls inside their column. */
+  align?: 'start' | 'end';
   /** Defaults to search for lists with eight or more options. */
   searchable?: boolean;
   multiple?: { values: T[]; allValue: T; onChange: (values: T[]) => void };
   /** Placeholder for the search box when the label is too long to read as one. */
   searchPlaceholder?: string;
+  /** Trigger text before an optional choice is made. */
+  placeholder?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -100,6 +79,7 @@ export function Dropdown<T extends string | number>({
   const [focusIndex, setFocusIndex] = useState(0);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef(false);
   const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const listRef = useRef<HTMLDivElement>(null);
   const listId = useId();
@@ -109,14 +89,14 @@ export function Dropdown<T extends string | number>({
         ? multiple.values.length === 0
         : multiple.values.includes(candidate)
       : candidate === value;
-  const selected = options.find((o) => o.value === value) ?? options[0];
+  const selected = options.find((o) => o.value === value) ?? (placeholder ? undefined : options[0]);
 
   const selectionLabel =
     multiple && multiple.values.length > 1
       ? `${label} (${multiple.values.length})`
       : multiple && multiple.values.length === 1
         ? (options.find((option) => option.value === multiple.values[0])?.label ?? `${label} (1)`)
-        : selected?.label;
+        : (selected?.label ?? placeholder);
 
   function enabledIndexes(): number[] {
     return visible.filter(({ option }) => !option.disabled).map(({ index }) => index);
@@ -136,14 +116,16 @@ export function Dropdown<T extends string | number>({
     );
     const trigger = triggerRef.current?.getBoundingClientRect();
     if (trigger) {
-      const bounds = triggerRef.current!.closest('.dialog-body')?.getBoundingClientRect();
+      const bounds = triggerRef
+        .current!.closest('.dialog-body, .app-main')
+        ?.getBoundingClientRect();
       const footer = triggerRef
         .current!.closest('dialog')
         ?.querySelector('.dialog-footer')
         ?.getBoundingClientRect();
       // The buttons of a dialog stay in view above what scrolls.
       const bottom = Math.min(
-        bounds?.bottom ?? window.innerHeight,
+        bounds?.bottom || window.innerHeight,
         footer?.top || window.innerHeight,
         window.innerHeight,
       );
@@ -155,8 +137,8 @@ export function Dropdown<T extends string | number>({
   }
 
   function closeMenu(refocus: boolean) {
+    returnFocus.current = refocus;
     setOpen(false);
-    if (refocus) triggerRef.current?.focus();
   }
 
   function choose(index: number, exclusive = false) {
@@ -228,7 +210,7 @@ export function Dropdown<T extends string | number>({
     list.style.left = '0px';
     list.style.right = 'auto';
     const { width, right: edge } = list.getBoundingClientRect();
-    if (edge > right) {
+    if (align === 'end' || edge > right) {
       // Right-aligned with the trigger, nudged back in if that runs off the left edge instead.
       const overLeft = trigger.right - width - left;
       list.style.left = 'auto';
@@ -238,30 +220,29 @@ export function Dropdown<T extends string | number>({
       .current!.closest('dialog')
       ?.querySelector('.dialog-footer')
       ?.getBoundingClientRect();
-    const end = Math.min(window.innerHeight, footer?.top || window.innerHeight);
-    const space = dropUp ? trigger.top - EDGE : end - trigger.bottom - EDGE;
+    // The phone tab bar and masthead sit outside the scrolling page.
+    const page = box ? undefined : list.closest('.app-main')?.getBoundingClientRect();
+    const end = Math.min(window.innerHeight, footer?.top || page?.bottom || window.innerHeight);
+    const space = (dropUp ? trigger.top - (page?.top ?? 0) : end - trigger.bottom) - EDGE;
     list.style.maxHeight = `${Math.max(120, Math.min(MAX_MENU_HEIGHT, space - 4))}px`;
     // Upwards the dialog's own edge cuts it off, not the window's.
     const inside = dropUp && box ? trigger.top - Math.max(0, box.top) : space;
-    if (!box || Math.min(MAX_MENU_HEIGHT, list.scrollHeight) <= inside - 4) return;
+    // A model picker can be much narrower than its dialog, or inside the chat header.
+    const nested = list.closest('.model-panel, [popover]');
+    if (!nested && (!box || Math.min(MAX_MENU_HEIGHT, list.scrollHeight) <= inside - 4)) return;
     // It stays at its trigger when the dialog scrolls, or a phone's keyboard opens.
-    const float = (event?: Event) => {
-      if (event?.target instanceof Node && list.contains(event.target)) return;
-      if (triggerRef.current) floatMenu(list, triggerRef.current);
-    };
-    float();
-    document.addEventListener('scroll', float, true);
-    window.addEventListener('resize', float);
-    return () => {
-      document.removeEventListener('scroll', float, true);
-      window.removeEventListener('resize', float);
-    };
+    return floatPicker(list, triggerRef.current!, { align, maxHeight: MAX_MENU_HEIGHT });
     // Choices can arrive while it is open, and make it wider.
-  }, [open, options.length, dropUp]);
+  }, [open, options.length, dropUp, align]);
 
-  // Focus follows the keyboard cursor while open.
-  useEffect(() => {
-    if (!open) return;
+  // Return focus after the list is gone. A final hover on the option can otherwise
+  // take focus back, leaving Escape to close the dialog around the picker.
+  useLayoutEffect(() => {
+    if (!open) {
+      if (returnFocus.current) triggerRef.current?.focus();
+      returnFocus.current = false;
+      return;
+    }
     if (focusIndex === -1 && hasSearch) searchRef.current?.focus();
     else optionRefs.current[focusIndex]?.focus();
   }, [open, focusIndex, hasSearch]);
@@ -409,7 +390,7 @@ export function Dropdown<T extends string | number>({
                   }}
                 >
                   <span className="dropdown-check" aria-hidden="true">
-                    {isSelected(option.value) ? '✓' : ''}
+                    {isSelected(option.value) ? <CheckIcon size={14} /> : ''}
                   </span>
                   {option.icon && <span className="dropdown-icon">{option.icon}</span>}
                   <span className="dropdown-text">

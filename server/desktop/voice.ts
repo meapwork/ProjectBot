@@ -13,6 +13,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { promisify } from 'node:util';
+import type { VoiceLanguage } from '../../shared/screenUse.js';
 import { buildProgram } from './helper.js';
 
 // Screen Use, voice: fetches what recognises speech on this computer once, when the owner asks for it, and keeps
@@ -20,20 +21,14 @@ import { buildProgram } from './helper.js';
 
 const exec = promisify(execFile);
 const MODELS = 'https://github.com/k2-fsa/sherpa-onnx/releases/download';
-const MODEL = 'sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2';
 const LIBRARY = 'sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-no-tts-lib.tar.bz2';
 /** Exactly these files: another one behind the same address is refused. scripts/desktop-voice.cs knows how version
  *  2.0.4 lays out its settings, so a newer library needs a change there too. */
-const PARTS = [
+const COMMON = [
   {
     url: `${MODELS}/v2.0.4/${LIBRARY}`,
     sha256: 'cb82aa455d4058ab68b64ba0db79f35aabc407c93b679608116555ea1b6a18ae',
     size: 8_477_986,
-  },
-  {
-    url: `${MODELS}/asr-models/${MODEL}`,
-    sha256: 'f628312e9fdf8686374cb01a69425c41732529d540860311f16f37cbc32cfe9b',
-    size: 108_035_095,
   },
   {
     url: `${MODELS}/asr-models/silero_vad.int8.onnx`,
@@ -41,6 +36,57 @@ const PARTS = [
     size: 212_860,
   },
 ];
+const WHISPER = 'https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/main';
+const MODELS_BY_LANGUAGE = {
+  en: {
+    folder: 'parakeet-110m-en-1',
+    parts: [
+      {
+        url: `${MODELS}/asr-models/sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2`,
+        sha256: 'f628312e9fdf8686374cb01a69425c41732529d540860311f16f37cbc32cfe9b',
+        size: 108_035_095,
+      },
+    ],
+  },
+  vi: {
+    folder: 'zipformer-vi-1',
+    parts: [
+      {
+        url: `${MODELS}/asr-models/sherpa-onnx-zipformer-vi-int8-2025-04-20.tar.bz2`,
+        sha256: '48d0fdc9b3515eb9b00c4dfec2883207ee5ebe5c95b1959e7afce87fc3391938',
+        size: 60_181_038,
+      },
+    ],
+  },
+  // Whisper base hears the language itself and needs no hint (PB-117). Its files are fetched one by one,
+  // each checked against the size and hash below, so a changed file at the same address is refused.
+  auto: {
+    folder: 'whisper-base-multi-1',
+    parts: [
+      {
+        url: `${WHISPER}/base-encoder.int8.onnx`,
+        sha256: '0b8fb1304b6109976038efff5ace81720e00386f3ff6b54ee8c75291ca0a1e11',
+        size: 29_120_534,
+      },
+      {
+        url: `${WHISPER}/base-decoder.int8.onnx`,
+        sha256: '9759d217388a01b3a4c7c15533201067b48ae819c4daafc8624e64b9409dc02d',
+        size: 130_672_026,
+      },
+      {
+        url: `${WHISPER}/base-tokens.txt`,
+        sha256: 'b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126',
+        size: 816_730,
+      },
+    ],
+  },
+};
+// The Vietnamese archive names its training checkpoint. Keep its decoder at full precision.
+const VI_FILES: Record<string, string> = {
+  'encoder.int8.onnx': 'encoder-epoch-12-avg-8.int8.onnx',
+  'decoder.onnx': 'decoder-epoch-12-avg-8.onnx',
+  'joiner.int8.onnx': 'joiner-epoch-12-avg-8.int8.onnx',
+};
 export const FILES = [
   'sherpa-onnx-c-api.dll',
   'onnxruntime.dll',
@@ -50,7 +96,15 @@ export const FILES = [
   'tokens.txt',
   'silero_vad.int8.onnx',
 ];
-const NAME = 'parakeet-110m-en-1';
+const VI_INSTALLED = FILES.map((f) => (f === 'decoder.int8.onnx' ? 'decoder.onnx' : f));
+const AUTO_FILES: Record<string, string> = {
+  'encoder.int8.onnx': 'base-encoder.int8.onnx',
+  'decoder.int8.onnx': 'base-decoder.int8.onnx',
+  'tokens.txt': 'base-tokens.txt',
+};
+const AUTO_INSTALLED = FILES.filter(
+  (f) => f in AUTO_FILES || !f.includes('.onnx') || f.includes('vad'),
+);
 /** The model that was fetched before this one. It is removed once the new one is there. */
 const BEFORE = 'moonshine-tiny-en-1';
 /** Loading the model takes seconds, and it needs about 250 MB. So long after the last use it goes. */
@@ -79,6 +133,13 @@ export interface VoiceTimes {
 }
 /** More would be found where nobody said them. */
 const MOST_NAMES = 300;
+// Zipformer's vocabulary is upper case. Keep accents, especially the difference between
+// "dừng" (stop) and "đừng" (don't). These hints must work even before a window has been read.
+const VI_HINTS =
+  'DỪNG/DỪNG LẠI/ĐỪNG/KHÔNG/HỦY BỎ/THÔI DỪNG LẠI/DỪNG NGAY/CUỘN/CUỘN XUỐNG/CUỘN LÊN/CUỘN TRANG/CHỌN TẤT CẢ/SAO CHÉP/DÁN/HOÀN TÁC/LƯU TỆP/CHUYỂN CỬA SỔ/MỞ/MÁY TÍNH/BẤM/NHẤN/NÚT/PHÍM/THẺ/QUAY LẠI/TẢI LẠI/TRANG/ENTER/NOTEPAD/GOOGLE CHROME/CHROME/PROJECTBOT'.split(
+    '/',
+  );
+const VI_LETTERS = /^[A-Z ÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬĐÈÉẺẼẸÊỀẾỂỄỆÌÍỈĨỊÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢÙÚỦŨỤƯỪỨỬỮỰỲÝỶỸỴ]+$/u;
 
 export interface Heard {
   /** The microphone is open. */
@@ -94,23 +155,28 @@ export interface Heard {
 
 /** The names that can be looked for in what is said: one with a digit or another strange sign would make the library
  *  forget them all. */
-export function sayable(names: string[]): string[] {
+export function sayable(names: string[], language: VoiceLanguage = 'en'): string[] {
   const found = new Map<string, string>();
+  if (language === 'vi') for (const word of VI_HINTS) found.set(word, word);
   for (const name of names) {
     const one = name
       .replace(/’/g, "'")
       .replace(/[-_&.,:()]+/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    if (one.length < 3 || one.length > 40 || one.split(' ').length > 4) continue;
-    if (/^[a-z' ]+$/i.test(one) && !found.has(one.toLowerCase())) found.set(one.toLowerCase(), one);
+    if (one.length > 40 || one.split(' ').length > 4) continue;
+    if (language === 'vi') {
+      const word = one.normalize('NFC').toUpperCase();
+      if (word.length >= 2 && VI_LETTERS.test(word) && !found.has(word)) found.set(word, word);
+    } else if (one.length >= 3 && /^[a-z' ]+$/i.test(one) && !found.has(one.toLowerCase()))
+      found.set(one.toLowerCase(), one);
     if (found.size === MOST_NAMES) break;
   }
   return [...found.values()];
 }
 
 export class Voice {
-  private names = '';
+  private names: string;
   private fetching: { got: number } | null = null;
   private problem: string | null = null;
   private program: Promise<VoiceProgram> | null = null;
@@ -128,23 +194,36 @@ export class Voice {
       dir: string;
       launch?: () => Promise<VoiceProgram>;
       get?: (url: string) => Promise<Response>;
-      parts?: typeof PARTS;
+      parts?: typeof COMMON;
       rest?: number;
     },
-  ) {}
+    private readonly language: VoiceLanguage = 'en',
+  ) {
+    this.names = sayable([], language).join('/');
+  }
 
   private get folder(): string {
-    return path.join(this.options.dir, NAME);
+    return path.join(this.options.dir, MODELS_BY_LANGUAGE[this.language].folder);
+  }
+  private get parts() {
+    return this.options.parts ?? [...COMMON, ...MODELS_BY_LANGUAGE[this.language].parts];
+  }
+  private get files() {
+    return this.language === 'vi'
+      ? VI_INSTALLED
+      : this.language === 'auto'
+        ? AUTO_INSTALLED
+        : FILES;
   }
   get ready(): boolean {
-    return FILES.every((file) => existsSync(path.join(this.folder, file)));
+    return this.files.every((file) => existsSync(path.join(this.folder, file)));
   }
   /** The owner had voice before, with the model of an older version. */
   get outdated(): boolean {
-    return !this.ready && existsSync(path.join(this.options.dir, BEFORE));
+    return this.language === 'en' && !this.ready && existsSync(path.join(this.options.dir, BEFORE));
   }
   status(): { state: 'none' | 'fetching' | 'ready'; percent: number; problem: string | null } {
-    const all = (this.options.parts ?? PARTS).reduce((sum, p) => sum + p.size, 0);
+    const all = this.parts.reduce((sum, p) => sum + p.size, 0);
     return {
       state: this.fetching ? 'fetching' : this.ready ? 'ready' : 'none',
       percent: this.fetching ? Math.min(99, Math.round((this.fetching.got / all) * 100)) : 0,
@@ -157,14 +236,14 @@ export class Voice {
     if (this.fetching || this.ready) return;
     const progress = (this.fetching = { got: 0 });
     this.problem = null;
-    const work = path.join(this.options.dir, `.fetching-${process.pid}`);
+    const work = path.join(this.options.dir, `.fetching-${this.language}-${process.pid}`);
     try {
       rmSync(work, { recursive: true, force: true });
       const out = path.join(work, 'out');
       const whole = path.join(work, 'whole');
       mkdirSync(out, { recursive: true });
       mkdirSync(whole);
-      for (const part of this.options.parts ?? PARTS) {
+      for (const part of this.parts) {
         const file = path.join(work, path.basename(part.url));
         writeFileSync(file, await this.fetch(part, progress));
         if (file.endsWith('.tar.bz2'))
@@ -177,14 +256,21 @@ export class Voice {
         else renameSync(file, path.join(out, path.basename(file)));
       }
       const there = readdirSync(out, { recursive: true, encoding: 'utf8' });
-      for (const name of FILES) {
-        const found = there.find((file) => path.basename(file) === name);
+      for (const name of this.files) {
+        const source =
+          this.language === 'vi'
+            ? (VI_FILES[name] ?? name)
+            : this.language === 'auto'
+              ? (AUTO_FILES[name] ?? name)
+              : name;
+        const found = there.find((file) => path.basename(file) === source);
         if (!found) throw new Error(`${name} is missing in what was fetched`);
         copyFileSync(path.join(out, found), path.join(whole, name));
       }
       rmSync(this.folder, { recursive: true, force: true });
       renameSync(whole, this.folder);
-      rmSync(path.join(this.options.dir, BEFORE), { recursive: true, force: true });
+      if (this.language === 'en')
+        rmSync(path.join(this.options.dir, BEFORE), { recursive: true, force: true });
     } catch (e) {
       this.problem = `Voice could not be fetched: ${(e as Error).message}`;
       console.error('[screen use]', this.problem);
@@ -193,7 +279,7 @@ export class Voice {
       rmSync(work, { recursive: true, force: true });
     }
   }
-  private async fetch(part: (typeof PARTS)[number], progress: { got: number }): Promise<Buffer> {
+  private async fetch(part: (typeof COMMON)[number], progress: { got: number }): Promise<Buffer> {
     const res = await (this.options.get ?? fetch)(part.url);
     if (!res.ok || !res.body) throw new Error(`the download answered ${res.status}`);
     const chunks: Uint8Array[] = [];
@@ -205,14 +291,14 @@ export class Voice {
       chunks.push(chunk);
     }
     const all = Buffer.concat(chunks);
-    if (createHash('sha256').update(all).digest('hex') !== part.sha256)
+    if (size !== part.size || createHash('sha256').update(all).digest('hex') !== part.sha256)
       throw new Error('it is not the file that was expected');
     return all;
   }
 
   /** What is on the screen and may be named next, the nearest first. */
   expect(names: string[]): void {
-    const next = sayable(names).join('/');
+    const next = sayable(names, this.language).join('/');
     if (next === this.names) return;
     this.names = next;
     void this.program?.then((p) => p.stdin.write(`names\t${next}\n`)).catch(() => undefined);
@@ -221,8 +307,9 @@ export class Voice {
    *  closed. */
   async prepare(): Promise<void> {
     if (!this.ready || this.program) return;
-    await this.start();
-    this.restLater();
+    const starting = this.start();
+    await starting;
+    if (this.program === starting && !this.told) this.restLater();
   }
   /** Ends the program: the icon is gone. */
   rest(): void {
@@ -354,7 +441,13 @@ export class Voice {
     };
   }
   private launch = async (): Promise<VoiceProgram> => {
-    const file = await buildProgram(this.options.source, this.options.built, []);
-    return spawn(file, [this.folder], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    const file = await buildProgram(this.options.source, this.options.built, ['-codepage:65001']);
+    const args =
+      this.language === 'vi'
+        ? [this.folder, '--vi']
+        : this.language === 'auto'
+          ? [this.folder, '--multi']
+          : [this.folder];
+    return spawn(file, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
   };
 }

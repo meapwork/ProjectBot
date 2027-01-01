@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { OTHER_WAY, type Routine } from '../../../shared/routines';
 import type { TeamAgent } from '../../../shared/team';
 import { ChevronRightIcon } from '../components/icons';
-import { AgentAvatar } from './AgentAvatar';
+import { TeamAvatar } from './AgentAvatar';
 import { scheduleWords } from './routineWords';
 
 type Mark = 'done' | 'now' | 'waiting' | 'skipped' | 'failed' | 'stopped';
@@ -24,6 +24,11 @@ function markOf(r: Routine, step: number): Mark | null {
   const run = displayedRun(r);
   const { path } = run ?? {};
   if (!run || !path?.length) return null;
+  if (run.status === 'running' && run.activeSteps?.length) {
+    if (run.activeSteps.includes(step)) return 'now';
+    if (path.includes(step)) return 'done';
+    return null;
+  }
   if (run.status === 'done') return path.includes(step) ? 'done' : 'skipped';
   if (!['running', 'failed', 'stopped'].includes(run.status)) return null;
   const next = r.pendingStep?.run === run.id ? r.pendingStep.step : undefined;
@@ -61,7 +66,7 @@ function Step({
   return (
     <>
       <div className={`flow-step${mark ? ` is-${mark}` : ''}`}>
-        <AgentAvatar id={bot?.id ?? 0} size={32} />
+        <TeamAvatar id={bot?.id ?? 0} size={32} />
         <div>
           <span className="muted">{label}</span>{' '}
           {bot ? (
@@ -107,6 +112,57 @@ export function RoutineFlow({
   if (!later.length) return null;
   const run = displayedRun(r);
   const botOf = (id: number | null | undefined) => agents.find((a) => a.id === (id ?? r.agentId));
+  const linksOf = (stepIndex: number) => {
+    const links = r.stepLinks?.filter((l) => l.from === stepIndex) ?? [];
+    if (!links.length || (stepIndex === 0 && r.continueOn)) return null;
+    const hasCond = links.some((l) => !!l.when);
+    const grouped: { when: string; targets: (number | null)[] }[] = [];
+    for (const l of links) {
+      const key = l.when ?? '';
+      const existing = grouped.find((g) => g.when === key);
+      if (existing) existing.targets.push(l.to);
+      else grouped.push({ when: key, targets: [l.to] });
+    }
+    return (
+      <div className="flow-choice flow-links">
+        {grouped.map((g, idx) => {
+          const targetWords = g.targets.map((to) =>
+            to === null ? 'end the run' : `Step ${to + 1}`,
+          );
+          if (g.targets.length > 1) {
+            const dest = targetWords.join(', ');
+            return (
+              <p key={`${stepIndex}-${g.when || 'default'}-${idx}`}>
+                {g.when ? (
+                  <>
+                    If the answer ends with <q>{g.when}</q> (in parallel): {dest}
+                  </>
+                ) : hasCond ? (
+                  <>Otherwise (in parallel): {dest}</>
+                ) : (
+                  <>Then (in parallel): {dest}</>
+                )}
+              </p>
+            );
+          }
+          const target = g.targets[0] === null ? 'end the run' : `go to Step ${g.targets[0]! + 1}`;
+          return (
+            <p key={`${stepIndex}-${g.when || 'default'}-${idx}`}>
+              {g.when ? (
+                <>
+                  If the answer ends with <q>{g.when}</q>: {target}
+                </>
+              ) : hasCond ? (
+                <>Otherwise: {target}</>
+              ) : (
+                <>Then: {target}</>
+              )}
+            </p>
+          );
+        })}
+      </div>
+    );
+  };
   // As server/routines/service.ts does it: only the first answer is looked at, and the other way is one task of the
   // chosen bot, optionally followed by shared steps.
   const asks = (step: number) =>
@@ -114,12 +170,17 @@ export function RoutineFlow({
   const at = [r.task, ...later].findIndex((_, i) =>
     ['now', 'waiting'].includes(markOf(r, i) ?? ''),
   );
+  const runningCount = run?.status === 'running' ? (run.activeSteps?.length ?? 0) : 0;
   return (
     <details className="changes flow">
       <summary>
         <ChevronRightIcon size={14} className="changes-chevron" />
         {later.length + 1} steps
-        {at >= 0 && <span className="flow-mark">at step {at + 1}</span>}
+        {runningCount > 1 ? (
+          <span className="flow-mark">{runningCount} steps running</span>
+        ) : (
+          at >= 0 && <span className="flow-mark">at step {at + 1}</span>
+        )}
       </summary>
       <ol>
         <li className="flow-end">
@@ -130,6 +191,7 @@ export function RoutineFlow({
         <li>
           <Step bot={botOf(null)} label="Step 1" task={r.task} edit={edit(0)} mark={markOf(r, 0)}>
             {conditionEditor}
+            {linksOf(0)}
             {r.continueOn && (
               <div className="flow-choice">
                 <p>
@@ -169,7 +231,9 @@ export function RoutineFlow({
               task={task}
               edit={edit(i + 1)}
               mark={markOf(r, i + 1)}
-            />
+            >
+              {linksOf(i + 1)}
+            </Step>
           </li>
         ))}
         <li className="flow-end">Ends. Sooner if a step fails or has nothing new.</li>

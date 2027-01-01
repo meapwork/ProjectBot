@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
@@ -6,6 +7,15 @@ import { describe, expect, it } from 'vitest';
 const read = (file: string) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
 
 describe('launcher entry', () => {
+  it('loads the development server modules with Node before opening a database or port', () => {
+    // Node checks named exports while linking. A transformed test import can miss a broken one.
+    execFileSync(
+      process.execPath,
+      ['--import', 'tsx', '--input-type=module', '--eval', "import './server/app.ts'"],
+      { cwd: new URL('../', import.meta.url), timeout: 30_000, windowsHide: true },
+    );
+  });
+
   it('starts through run-app.mjs, so no start command carries the launcher file name', () => {
     const scripts = (JSON.parse(read('package.json')) as { scripts: Record<string, string> })
       .scripts;

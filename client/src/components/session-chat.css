@@ -856,7 +856,8 @@
   overflow-wrap: break-word;
 }
 .chat-table code {
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .chat-list-block {
   margin: 8px 0;

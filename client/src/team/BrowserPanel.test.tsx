@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { BrowserState } from '../../../shared/browser';
+import type { BrowserChoice, BrowserState } from '../../../shared/browser';
 import { BrowserPanel } from './BrowserPanel';
 import { teamApi } from './teamApi';
 
 let feed: { onmessage?: (e: { data: string }) => void; onerror?: () => void; onopen?: () => void };
 const state = (more: Partial<BrowserState> = {}): BrowserState => ({
-  tabs: [{ id: 't', title: 'Shop', url: 'https://shop.com/', active: true }],
+  inputId: 'view-one',
+  tabs: [{ id: 't', title: 'Shop', url: 'https://shop.com/', active: true, pinned: false }],
   url: 'https://shop.com/',
   title: 'Shop',
   loading: false,
@@ -36,6 +37,7 @@ const panel = (working = true, threadId = 3, onSay?: () => Promise<void>) => (
     threadId={threadId}
     onSay={onSay}
     name="Forge"
+    color="#e11d48"
     working={working}
     onVault={() => undefined}
     onSaveSignIn={() => undefined}
@@ -45,6 +47,13 @@ const panel = (working = true, threadId = 3, onSay?: () => Promise<void>) => (
 
 beforeEach(() => {
   feed = {};
+  HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
+    this.open = false;
+    this.dispatchEvent(new Event('close'));
+  };
   class Feed {
     static CLOSED = 2;
     readyState = 1;
@@ -150,6 +159,22 @@ it('can stop a paused bot whose turn has ended but that would go on by itself', 
   expect(teamApi.stop).toHaveBeenCalledWith(3);
 });
 
+it('only retries Do it now with the same ID while the draft and action are unchanged', async () => {
+  const say = vi.fn().mockRejectedValue(new Error('No reply'));
+  render(panel(true, 3, say));
+  await show({});
+  const box = screen.getByRole('textbox', { name: 'Message Forge' });
+  fireEvent.change(box, { target: { value: 'Check' } });
+  for (let i = 0; i < 2; i++) {
+    fireEvent.click(screen.getByRole('button', { name: 'Do it now' }));
+    await screen.findByText('No reply');
+  }
+  expect(say.mock.calls[1]![2]).toBe(say.mock.calls[0]![2]);
+  fireEvent.submit(box.closest('form')!);
+  await screen.findByText('No reply');
+  expect(say.mock.calls[2]![2]).not.toBe(say.mock.calls[0]![2]);
+});
+
 it('sends a message from the browser, for later or instead of the work', async () => {
   const say = vi.fn().mockResolvedValue(undefined);
   render(
@@ -167,12 +192,13 @@ it('sends a message from the browser, for later or instead of the work', async (
   const box = screen.getByRole<HTMLInputElement>('textbox', { name: 'Message Forge' });
   fireEvent.change(box, { target: { value: 'The blue one' } });
   fireEvent.click(screen.getByRole('button', { name: 'Do it now' }));
-  expect(say).toHaveBeenCalledWith('The blue one', true);
+  expect(say).toHaveBeenCalledWith('The blue one', true, expect.any(String));
   await act(async () => undefined);
   expect(box.value).toBe('');
   fireEvent.change(box, { target: { value: 'Then the red one' } });
   fireEvent.submit(box.closest('form')!);
-  expect(say).toHaveBeenLastCalledWith('Then the red one', false);
+  expect(say).toHaveBeenLastCalledWith('Then the red one', false, expect.any(String));
+  expect(say.mock.calls[0]![2]).not.toBe(say.mock.calls[1]![2]);
   fireEvent.change(box, { target: { value: 'Next page' } });
   await act(async () => undefined);
   expect(box.value).toBe('Next page');
@@ -317,4 +343,363 @@ it('opens the browser help guide and closes it on Escape without stopping the bo
   expect(screen.queryByRole('region', { name: 'How to use this browser' })).toBeNull();
   expect(toggle.getAttribute('aria-expanded')).toBe('false');
   expect(teamApi.stop).not.toHaveBeenCalled();
+});
+
+it('lets the owner open a new tab and close tabs when in control', async () => {
+  const go = vi.spyOn(teamApi, 'browserGo').mockResolvedValue(state());
+  render(panel(false));
+  await show({
+    control: 'owner',
+    tabs: [
+      { id: 't1', url: 'https://a.example', title: 'First', active: true, pinned: false },
+      { id: 't2', url: 'https://b.example', title: 'Second', active: false, pinned: false },
+    ],
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'New tab' }));
+  expect(go).toHaveBeenCalledWith(3, { action: 'new' });
+  fireEvent.click(screen.getByRole('button', { name: 'Close Second' }));
+  expect(go).toHaveBeenCalledWith(3, { action: 'close', tab: 't2' });
+});
+
+it('colours tabs by bot, names the profile in the tooltip, and closes on Delete and middle-click', async () => {
+  const go = vi.spyOn(teamApi, 'browserGo').mockResolvedValue(state());
+  render(panel(false));
+  await connect(shared, {
+    control: 'owner',
+    tabs: [
+      { id: 't1', url: 'https://a.example', title: 'First', active: true, pinned: false },
+      { id: 't2', url: 'https://b.example', title: 'Second', active: false, pinned: false },
+    ],
+  });
+  const first = screen.getByRole('tab', { name: /First/ });
+  expect(first.getAttribute('aria-selected')).toBe('true');
+  expect(first.getAttribute('title')).toContain('Project browser');
+  expect(first.querySelector('.bot-browser-tab-dot')).not.toBeNull();
+  fireEvent.keyDown(first, { key: 'Delete' });
+  expect(go).toHaveBeenCalledWith(3, { action: 'close', tab: 't1' });
+  const second = screen.getByRole('tab', { name: /Second/ });
+  fireEvent(second, new MouseEvent('auxclick', { bubbles: true, button: 1 }));
+  expect(go).toHaveBeenCalledWith(3, { action: 'close', tab: 't2' });
+});
+
+it('reorders tabs with the Preview tab strip core: Alt+Arrow and a pointer drag', async () => {
+  vi.useFakeTimers();
+  const go = vi.spyOn(teamApi, 'browserGo').mockResolvedValue(state());
+  render(panel(false));
+  await connect(shared, {
+    control: 'owner',
+    tabs: [
+      { id: 't1', url: 'https://a.example', title: 'First', active: true, pinned: false },
+      { id: 't2', url: 'https://b.example', title: 'Second', active: false, pinned: false },
+      { id: 't3', url: 'https://c.example', title: 'Third', active: false, pinned: false },
+    ],
+  });
+  const first = screen.getByRole('tab', { name: /First/ });
+  fireEvent.keyDown(first, { key: 'ArrowRight', altKey: true });
+  expect(go).toHaveBeenCalledWith(3, { action: 'move', tab: 't1', to: 1 });
+
+  const wrappers = screen.getAllByRole('tab').map((tab) => tab.parentElement!);
+  wrappers.forEach((w, i) => {
+    w.getBoundingClientRect = () =>
+      ({
+        left: i * 104,
+        right: i * 104 + 100,
+        width: 100,
+        top: 0,
+        bottom: 32,
+        height: 32,
+      }) as DOMRect;
+    w.setPointerCapture = () => {};
+  });
+  fireEvent.pointerDown(wrappers[0]!, {
+    button: 0,
+    pointerId: 1,
+    clientX: 50,
+    pointerType: 'mouse',
+  });
+  fireEvent.pointerMove(wrappers[0]!, { pointerId: 1, clientX: 270 });
+  fireEvent.pointerUp(wrappers[0]!, { pointerId: 1, clientX: 270 });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(go).toHaveBeenCalledWith(3, { action: 'move', tab: 't1', to: 2 });
+  vi.useRealTimers();
+});
+
+it('pins a tab from its menu, shows it as icon only, and keeps moves inside its group', async () => {
+  const go = vi.spyOn(teamApi, 'browserGo').mockResolvedValue(state());
+  render(panel(false));
+  await connect(shared, {
+    control: 'owner',
+    tabs: [
+      { id: 'p', url: 'https://a.example', title: 'Pinned', active: true, pinned: true },
+      { id: 'u', url: 'https://b.example', title: 'Loose', active: false, pinned: false },
+    ],
+  });
+  expect(screen.getByRole('tab', { name: /Pinned/ }).textContent).not.toContain('Pinned');
+  expect(screen.queryByRole('button', { name: 'Close Pinned' })).toBeNull();
+
+  fireEvent.contextMenu(screen.getByRole('tab', { name: /Loose/ }).parentElement!, {
+    clientX: 20,
+    clientY: 20,
+  });
+  expect(screen.getByRole<HTMLButtonElement>('menuitem', { name: 'Move left' }).disabled).toBe(
+    true,
+  );
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Pin tab' }));
+  expect(go).toHaveBeenCalledWith(3, { action: 'pin', tab: 'u', pinned: true });
+
+  fireEvent.contextMenu(screen.getByRole('tab', { name: /Pinned/ }).parentElement!, {
+    clientX: 20,
+    clientY: 20,
+  });
+  expect(screen.getByRole<HTMLButtonElement>('menuitem', { name: 'Move right' }).disabled).toBe(
+    true,
+  );
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin tab' }));
+  expect(go).toHaveBeenCalledWith(3, { action: 'pin', tab: 'p', pinned: false });
+});
+
+it('offers the tab menu only in control, and runs its commands', async () => {
+  const go = vi.spyOn(teamApi, 'browserGo').mockResolvedValue(state());
+  render(panel(false));
+  await connect(shared, {
+    control: 'owner',
+    tabs: [
+      { id: 't1', url: 'https://a.example', title: 'First', active: true, pinned: false },
+      { id: 't2', url: 'https://b.example', title: 'Second', active: false, pinned: false },
+    ],
+  });
+  fireEvent.contextMenu(screen.getByRole('tab', { name: /Second/ }).parentElement!, {
+    clientX: 20,
+    clientY: 20,
+  });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Reload' }));
+  expect(go).toHaveBeenCalledWith(3, { action: 'reload', tab: 't2' });
+  fireEvent.contextMenu(screen.getByRole('tab', { name: /Second/ }).parentElement!, {
+    clientX: 20,
+    clientY: 20,
+  });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Move left' }));
+  expect(go).toHaveBeenCalledWith(3, { action: 'move', tab: 't2', to: 0 });
+  fireEvent.contextMenu(screen.getByRole('tab', { name: /Second/ }).parentElement!, {
+    clientX: 20,
+    clientY: 20,
+  });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Clear site data' }));
+  const dialog = screen.getByRole('dialog');
+  expect(dialog.textContent).toContain('Clear site data for https://b.example?');
+  expect(dialog.textContent).toContain('Project browser');
+  await act(async () => {
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Clear site data' }));
+  });
+  expect(go).toHaveBeenCalledWith(3, { action: 'clear', tab: 't2' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+
+  await connect(shared, {
+    control: 'bot',
+    tabs: [
+      { id: 't1', url: 'https://a.example', title: 'First', active: true, pinned: false },
+      { id: 't2', url: 'https://b.example', title: 'Second', active: false, pinned: false },
+    ],
+  });
+  fireEvent.contextMenu(screen.getByRole('tab', { name: /First/ }).parentElement!, {
+    clientX: 20,
+    clientY: 20,
+  });
+  expect(screen.queryByRole('menu')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'New tab' })).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>('tab', { name: /First/ }).disabled).toBe(true);
+});
+
+const shared: BrowserChoice = {
+  current: 'project',
+  source: 'project',
+  projectId: 7,
+  projectDefault: 'project',
+  name: '',
+  enabled: true,
+  signInPages: [
+    { name: 'Google', url: 'https://accounts.google.com/' },
+    { name: 'GitHub', url: 'https://github.com/login' },
+    { name: 'Microsoft', url: 'https://login.live.com/' },
+  ],
+};
+
+const connect = async (profile: BrowserChoice, more: Partial<BrowserState> = {}) =>
+  act(async () => {
+    feed.onmessage!({ data: JSON.stringify({ v: ++v, profile, state: state(more), image: null }) });
+  });
+
+async function chooseBrowser(name: RegExp) {
+  fireEvent.click(await screen.findByRole('button', { name: 'Signed in to websites' }));
+  fireEvent.click((await screen.findByRole('option', { name })).querySelector('button')!);
+}
+
+it('offers website sign-ins in the owner’s empty browser, only when browsing is allowed', async () => {
+  const go = vi.spyOn(teamApi, 'browserGo').mockResolvedValue(state());
+  render(panel(false));
+  const empty = { tabs: [], url: '', title: '' };
+  await connect({ ...shared, enabled: false }, empty);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Take over' }).disabled).toBe(true);
+  expect(screen.queryByRole('button', { name: 'Google' })).toBeNull();
+  await connect(shared, empty);
+  expect(screen.queryByRole('button', { name: 'Google' })).toBeNull();
+  await connect({ ...shared, signInPages: [] }, { ...empty, control: 'owner' });
+  expect(screen.queryByRole('button', { name: 'Google' })).toBeNull();
+  expect(screen.getByText('Type a website address above.')).toBeTruthy();
+  await connect(shared, { ...empty, control: 'owner' });
+  const sites = {
+    Google: 'https://accounts.google.com/',
+    GitHub: 'https://github.com/login',
+    Microsoft: 'https://login.live.com/',
+  };
+  for (const [site, url] of Object.entries(sites)) {
+    fireEvent.click(screen.getByRole('button', { name: site }));
+    expect(go).toHaveBeenLastCalledWith(3, { action: 'go', url });
+  }
+  await show({ control: 'owner', url: 'about:blank', title: '', inputId: 'fresh-page' });
+  expect(screen.getByRole('button', { name: 'Google' })).toBeTruthy();
+  expect(screen.queryByLabelText('Type into the page of Forge')).toBeNull();
+});
+
+it('shows the full site origin during sign-in even while editing the address on a small screen', async () => {
+  render(panel(false));
+  await show({ control: 'owner', url: 'https://accounts.example.test:8443/path?continue=shop' });
+  const address = screen.getByRole('textbox', { name: 'Address' });
+  fireEvent.change(address, { target: { value: 'store.test' } });
+  expect(screen.getByText('https://accounts.example.test:8443')).toBeTruthy();
+  await show({ control: 'owner', url: 'http://shop.test/path', inputId: 'next-page' });
+  expect(screen.getByText('http://shop.test')).toBeTruthy();
+  expect(screen.queryByText('https://accounts.example.test:8443')).toBeNull();
+  await show({ url: 'http://shop.test/path' });
+  expect(screen.queryByText('http://shop.test')).toBeNull();
+});
+
+it('explains a Google refusal to the owner only on the rejected page', async () => {
+  render(panel(false));
+  const url = 'https://accounts.google.com/v3/signin/rejected?continue=example';
+  await show({ url });
+  expect(screen.queryByRole('alert')).toBeNull();
+  await show({ control: 'owner', url });
+  expect(screen.getByRole('alert').textContent).toContain('Google declined this browser');
+  await show({ control: 'owner', url: 'https://accounts.google.com/v3/signin/identifier' });
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('shows who shares a browser and switches only this bot after a warning', async () => {
+  vi.spyOn(teamApi, 'browserProfile').mockResolvedValue(shared);
+  vi.spyOn(teamApi, 'browsers').mockResolvedValue([
+    { id: null, name: '', usedBy: ['Atlas', 'Forge'] },
+  ]);
+  const change = vi
+    .spyOn(teamApi, 'changeBrowser')
+    .mockResolvedValue({ ...shared, current: 'own', source: 'override' });
+  const { container } = render(panel(false));
+  await connect(shared);
+  await show({});
+  fireEvent.click(screen.getByRole('button', { name: 'Browser for Forge, Project browser' }));
+  expect(await screen.findByText(/Atlas and Forge use the project browser/)).toBeTruthy();
+  const picker = screen.getByRole('button', { name: 'Signed in to websites' });
+  fireEvent.click(picker);
+  expect(screen.getByRole('listbox')).toBeTruthy();
+  expect(fireEvent.keyDown(document.activeElement!, { key: 'Escape' })).toBe(false);
+  expect(screen.queryByRole('listbox')).toBeNull();
+  expect(document.activeElement).toBe(picker);
+  await chooseBrowser(/On its own/);
+  expect(screen.getByText(/Only Forge can use/)).toBeTruthy();
+  expect(screen.getByText(/closes Forge’s tabs in every chat/)).toBeTruthy();
+  expect(change).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Switch browser' }));
+  await screen.findByRole('button', { name: 'Browser for Forge, Only Forge' });
+  expect(change).toHaveBeenCalledWith(3, shared, 'own');
+  expect(container.querySelector('.bot-browser-picture img')).toBeNull();
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('does not switch under the owner or silently apply a stale choice', async () => {
+  const own: BrowserChoice = { ...shared, current: 'own', source: 'override' };
+  vi.spyOn(teamApi, 'browserProfile').mockResolvedValue(own);
+  vi.spyOn(teamApi, 'browsers').mockResolvedValue([{ id: null, name: '', usedBy: ['Atlas'] }]);
+  const change = vi
+    .spyOn(teamApi, 'changeBrowser')
+    .mockRejectedValue(new Error('The browser choice has changed.'));
+  render(panel(false));
+  await connect(own, { control: 'owner' });
+  fireEvent.click(screen.getByRole('button', { name: /Browser for Forge/ }));
+  await chooseBrowser(/Follow project rules/);
+  const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Switch browser' });
+  expect(save.disabled).toBe(true);
+  expect(screen.getByText(/Give Forge the browser back/)).toBeTruthy();
+  await show({ control: 'bot' });
+  expect(save.disabled).toBe(false);
+  fireEvent.click(save);
+  expect(await screen.findByRole('alert')).toHaveProperty(
+    'textContent',
+    'The browser choice has changed.',
+  );
+  expect(change).toHaveBeenCalledWith(3, own, null);
+  expect(screen.getByRole('dialog')).toBeTruthy();
+});
+
+it('creates a named profile and keeps the choice pending until Switch browser', async () => {
+  const before = { ...shared, source: 'custom' as const };
+  vi.spyOn(teamApi, 'browserProfile').mockResolvedValue(before);
+  vi.spyOn(teamApi, 'browsers').mockResolvedValue([]);
+  vi.spyOn(teamApi, 'addBrowserProfile').mockResolvedValue({ id: 19, name: 'Work', usedBy: [] });
+  const change = vi
+    .spyOn(teamApi, 'changeBrowser')
+    .mockResolvedValue({ ...before, current: 19, name: 'Work' });
+  render(panel(false));
+  await connect(before);
+  fireEvent.click(screen.getByRole('button', { name: /Browser for Forge/ }));
+  await chooseBrowser(/A new profile/);
+  fireEvent.change(screen.getByLabelText('Name of the profile'), { target: { value: 'Work' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+  const save = await screen.findByRole('button', { name: 'Switch browser' });
+  expect(change).not.toHaveBeenCalled();
+  expect(teamApi.addBrowserProfile).toHaveBeenCalledWith(7, 'Work');
+  fireEvent.click(save);
+  await screen.findByRole('button', { name: 'Browser for Forge, Profile · Work' });
+  expect(change).toHaveBeenCalledWith(3, before, 19);
+});
+
+it('drops unflushed input and the old image on a different document of the same tab', async () => {
+  const send = vi.spyOn(teamApi, 'browserInput').mockResolvedValue({ editable: null });
+  render(panel(false));
+  await show({ control: 'owner' });
+  fireEvent.input(screen.getByLabelText('Type into the page of Forge'), {
+    target: { value: 'discard this' },
+  });
+  await connect(shared, { control: 'owner', inputId: 'document-two' });
+  expect(screen.queryByLabelText('Type into the page of Forge')).toBeNull();
+  await show({ control: 'owner', inputId: 'document-two' });
+  fireEvent.input(screen.getByLabelText('Type into the page of Forge'), {
+    target: { value: 'hello' },
+  });
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  expect(send).toHaveBeenCalledWith(3, [{ type: 'text', text: 'hello' }], 'document-two');
+});
+
+it('shows the current site after a fast submit and when a sign-in page takes focus', async () => {
+  const go = vi.spyOn(teamApi, 'browserGo').mockResolvedValue(state());
+  render(panel(false));
+  await show({ control: 'owner' });
+  const address = screen.getByLabelText<HTMLInputElement>('Address');
+  let select!: FrameRequestCallback;
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    select = callback;
+    return 1;
+  });
+  const selected = vi.spyOn(address, 'select');
+  act(() => address.focus());
+  fireEvent.change(address, { target: { value: 'shop.com/account' } });
+  fireEvent.submit(address.form!);
+  act(() => select(0));
+  expect(go).toHaveBeenCalledWith(3, { action: 'go', url: 'shop.com/account' });
+  expect(selected).not.toHaveBeenCalled();
+  await show({ control: 'owner', inputId: 'account-view', url: 'https://shop.com/account' });
+  expect(address.value).toBe('shop.com/account');
+  act(() => address.focus());
+  fireEvent.change(address, { target: { value: 'unfinished address' } });
+  await show({ control: 'owner', inputId: 'login-view', url: 'https://id.example/signin' });
+  expect(address.value).toBe('id.example/signin');
 });

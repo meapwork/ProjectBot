@@ -3,6 +3,10 @@
 An MCP server gives a bot the tools of another program or an online service. The owner connects one per project
 under **Tools and other apps** (the ⋮ menu of a project or a bot) and chooses which bots get it.
 
+Open the menu on the computer running ProjectBot to set up tools or manage the vault. On another
+device the chat skips the five-second check for tool suggestions. A bot can still ask for a key.
+You can dismiss the request there or add the key on the computer (PM-1968).
+
 ## Connecting one
 
 - **On this computer:** a command, such as `npx -y @example/mcp-server`. It is split into a program and its arguments
@@ -225,6 +229,16 @@ tool is set up". A project's own `opencode.json` could switch that off again, so
 agent of its own whose name no project knows: what `agent.build` says does not count for it, and OpenCode's subagents
 are off. Grok follows its own settings there: with `always-approve` it uses connected tools without a question.
 Choose "Change files, and ask me for the rest" for such a bot. Both were seen with real bots.
+
+Meta's Muse models (such as `opencode-go/muse-ember-1.1` in OpenCode) refuse a whole request when
+one connected tool's input schema refers back to itself (`Recursive JSON schemas are not currently
+supported`). When a bot's turn fails with that error, ProjectBot asks the bot's connected servers
+for their tools and checks each input schema for a loop by `$ref` or `$dynamicRef` through JSON
+pointers, `$anchor` or `$id` (`schemaLoops` in `server/toolServers/check.ts`). It leaves the
+servers with a loop out of that session (`AgentSupervisor.restartWithoutTools`), restarts the same
+conversation, and lets the bot go on from the message that is already there with a short note
+instead of repeating it. It tries this once for a message. A server that does not answer or needs
+a sign-in again is not named, and the original model error stays in the chat.
 
 When a server changes, the conversation goes on with the new list. With each of the three a server was added, removed,
 changed and taken away by "Only read" in one conversation, and a removed program was not started again.

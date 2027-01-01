@@ -1,6 +1,14 @@
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -114,6 +122,106 @@ it('refuses a file that is not the one it expects, and leaves nothing behind', a
     expect(readdirSync(dir)).toEqual([]);
   }
   expect(existsSync(dir)).toBe(true);
+});
+
+it('installs Vietnamese separately, checks each file and keeps both models ready', async () => {
+  const { voice: english } = setup();
+  const checkpoint: Record<string, string> = {
+    'encoder.int8.onnx': 'encoder-epoch-12-avg-8.int8.onnx',
+    'decoder.int8.onnx': 'decoder-epoch-12-avg-8.onnx',
+    'joiner.int8.onnx': 'joiner-epoch-12-avg-8.int8.onnx',
+  };
+  const parts = FILES.map((file) => {
+    const data = checkpoint[file] ?? file;
+    return {
+      url: 'https://example.com/' + data,
+      sha256: createHash('sha256').update(data).digest('hex'),
+      size: data.length,
+    };
+  });
+  const get = vi.fn(async (url: string) => new Response(path.basename(url)));
+  const voice = new Voice({ source: '', built: '', dir, parts, get }, 'vi');
+  expect(english.ready).toBe(true);
+  expect(voice.ready).toBe(false);
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  get.mockResolvedValueOnce(new Response('wrong file'));
+  await voice.install();
+  expect(voice.status()).toMatchObject({
+    state: 'none',
+    problem: expect.stringMatching(/expected/),
+  });
+  expect(readdirSync(dir)).toEqual(['parakeet-110m-en-1']);
+  await voice.install();
+  expect(voice.status()).toMatchObject({ state: 'ready', problem: null });
+  expect(english.ready).toBe(true);
+  const folder = path.join(dir, 'zipformer-vi-1');
+  expect(readFileSync(path.join(folder, 'decoder.onnx'), 'utf8')).toBe(
+    checkpoint['decoder.int8.onnx'],
+  );
+  expect(existsSync(path.join(folder, 'decoder.int8.onnx'))).toBe(false);
+  await voice.install();
+  expect(get).toHaveBeenCalledTimes(parts.length + 1);
+});
+
+it('installs the any-language model under the names the helper expects, with no joiner', async () => {
+  const names: Record<string, string> = {
+    'base-encoder.int8.onnx': 'encoder.int8.onnx',
+    'base-decoder.int8.onnx': 'decoder.int8.onnx',
+    'base-tokens.txt': 'tokens.txt',
+  };
+  const parts = [
+    ...Object.keys(names),
+    'sherpa-onnx-c-api.dll',
+    'onnxruntime.dll',
+    'silero_vad.int8.onnx',
+  ].map((name) => ({
+    url: 'https://example.com/' + name,
+    sha256: createHash('sha256').update(name).digest('hex'),
+    size: name.length,
+  }));
+  const voice = new Voice(
+    {
+      source: '',
+      built: '',
+      dir,
+      parts,
+      get: async (url: string) => new Response(path.basename(new URL(url).pathname)),
+    },
+    'auto',
+  );
+  await voice.install();
+  expect(voice.status()).toMatchObject({ state: 'ready', problem: null });
+  const folder = path.join(dir, 'whisper-base-multi-1');
+  for (const [from, to] of Object.entries(names))
+    expect(readFileSync(path.join(folder, to), 'utf8')).toBe(from);
+  expect(existsSync(path.join(folder, 'joiner.int8.onnx'))).toBe(false);
+});
+
+it('sends Vietnamese hints before opening the mic and keeps screen accents intact', async () => {
+  const { program, heard } = setup();
+  const voice = new Voice({ source: '', built: '', dir, launch: async () => program }, 'vi');
+  const listening = voice.listen(heard);
+  await tick();
+  expect(String(program.stdin.read())).toMatch(/^names\tDỪNG\/.*\/ĐỪNG\/.*\nopen\t1\n$/);
+  voice.expect(['Tìm kiếm'.normalize('NFD'), 'TÌM KIẾM', 'Bỏ', '7-Zip', 'A/B', 'x:y+z']);
+  await tick();
+  const line = String(program.stdin.read());
+  expect(line).toContain('/TÌM KIẾM/BỎ\n');
+  expect(line).not.toMatch(/7|A\/B|X Y|TÌM KIẾM\/TÌM KIẾM/);
+  program.stdout.write('1\tlistening\n1\tspeaks\n1\ttimes\t432 42\n1\ttext\tđừng bấm nút gửi\n');
+  await tick();
+  expect(heard.done).toHaveBeenCalledWith('đừng bấm nút gửi', false, { words: 432, recognise: 42 });
+  listening.cancel();
+  voice.rest();
+  const many = sayable(
+    Array.from(
+      { length: 500 },
+      (_, i) => 'Lưu ' + String.fromCharCode(65 + (i % 26), 65 + Math.floor(i / 26)),
+    ),
+    'vi',
+  );
+  expect(many).toHaveLength(300);
+  expect(many).toContain('DỪNG');
 });
 
 it('tells the program which names to expect, also one that starts later', async () => {

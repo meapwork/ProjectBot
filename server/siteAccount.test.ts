@@ -375,33 +375,34 @@ describe('signing in with Google', () => {
 describe('linking a computer', () => {
   async function linked(s: ReturnType<typeof site>, cookie: string, name = 'Desk') {
     const start = await s.newLink(name);
-    await s.call('POST', '/api/link/approve', { body: { code: start.said.code }, cookie });
+    await s.call('POST', '/api/link/approve', { body: { token: start.said.token }, cookie });
     const done = await s.program('POST', '/api/link/finish', { poll: start.said.poll });
     expect(done.status).toBe(200);
     return done.said.key as string;
   }
 
-  it('goes from a code on the computer to a yes on the site and a last yes on the computer', async () => {
+  it('adds a computer with a connect token and one confirmation on the account page', async () => {
     const s = site();
     const cookie = await s.signIn('owner@example.com');
     const start = await s.newLink();
-    expect(start.said).toMatchObject({ page: `${ORIGIN}/link`, expiresAt: START + 10 * MINUTE });
-    expect(start.said.code).toMatch(/^[A-HJKMNP-TV-Z2-9]{4}-[A-HJKMNP-TV-Z2-9]{4}$/);
+    expect(start.said).toMatchObject({ page: `${ORIGIN}/app`, expiresAt: START + 10 * MINUTE });
+    expect(start.said.token).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(start.said.code).toBeUndefined();
     const poll = { poll: start.said.poll };
     expect((await s.program('POST', '/api/link/poll', poll)).said).toEqual({ state: 'waiting' });
     expect((await s.program('POST', '/api/link/finish', poll)).status).toBe(409);
 
-    const typed = (start.said.code as string).toLowerCase().replace('-', ' ');
-    const look = await s.call('POST', '/api/link/look', { body: { code: typed }, cookie });
+    const token = start.said.token as string;
+    const look = await s.call('POST', '/api/link/look', { body: { token }, cookie });
     expect(look.said).toEqual({ name: 'Desk', platform: 'Windows' });
-    // Looking is not yet a yes.
+    // Looking is not yet a confirmation.
     expect((await s.program('POST', '/api/link/poll', poll)).said).toEqual({ state: 'waiting' });
-    await s.call('POST', '/api/link/approve', { body: { code: typed }, cookie });
+    await s.call('POST', '/api/link/approve', { body: { token }, cookie });
     expect((await s.program('POST', '/api/link/poll', poll)).said).toEqual({
       state: 'approved',
       email: 'owner@example.com',
     });
-    // Not in the account before the computer itself said yes.
+    // Not in the account before the computer finishes the handshake.
     expect((await s.call('GET', '/api/me', { cookie })).said.computers).toEqual([]);
 
     const done = await s.program('POST', '/api/link/finish', poll);
@@ -411,7 +412,7 @@ describe('linking a computer', () => {
     expect(me.said.computers).toMatchObject([
       { name: 'Desk', platform: 'Windows', version: '0.1.0', online: true },
     ]);
-    // The code and what the computer proves itself with are used up and kept nowhere.
+    // The connect token and what the computer proves itself with are used up and kept nowhere.
     expect((await s.program('POST', '/api/link/finish', poll)).status).toBe(410);
     const kept = JSON.stringify((await s.env.DB.prepare('SELECT * FROM computers').all()).results);
     expect(kept).not.toContain((done.said.key as string).split('.')[1]);
@@ -471,11 +472,11 @@ describe('linking a computer', () => {
     expect(rename.status).toBe(404);
     await s.call('DELETE', `/api/computers/${id}`, { cookie: other });
     expect((await s.call('GET', '/api/me', { cookie: owner })).said.computers).toHaveLength(1);
-    // A code that one account said yes to is no code for another.
+    // A connect token that one account confirmed is not valid for another.
     const start = await s.newLink('Laptop');
-    await s.call('POST', '/api/link/approve', { body: { code: start.said.code }, cookie: owner });
+    await s.call('POST', '/api/link/approve', { body: { token: start.said.token }, cookie: owner });
     const taken = await s.call('POST', '/api/link/approve', {
-      body: { code: start.said.code },
+      body: { token: start.said.token },
       cookie: other,
     });
     expect(taken.status).toBe(404);
@@ -484,33 +485,34 @@ describe('linking a computer', () => {
     );
   });
 
-  it('counts wrong codes and stops after ten in an hour', async () => {
+  it('counts invalid connect tokens and stops after ten in an hour', async () => {
     const s = site();
     const cookie = await s.signIn('owner@example.com');
     const start = await s.newLink();
+    const wrongToken = 'a'.repeat(32);
     for (let i = 0; i < 10; i++) {
-      const no = await s.call('POST', '/api/link/look', { body: { code: 'AAAA-AAAA' }, cookie });
+      const no = await s.call('POST', '/api/link/look', { body: { token: wrongToken }, cookie });
       expect(no.status).toBe(404);
     }
-    const stopped = await s.call('POST', '/api/link/look', { body: { code: 'AAAA-AAAA' }, cookie });
+    const stopped = await s.call('POST', '/api/link/look', { body: { token: wrongToken }, cookie });
     expect(stopped.status).toBe(429);
-    // A right code is still found: only guessing is stopped.
+    // A valid token still works: only guessing is stopped.
     const right = await s.call('POST', '/api/link/look', {
-      body: { code: start.said.code },
+      body: { token: start.said.token },
       cookie,
     });
     expect(right.status).toBe(200);
   });
 
-  it('lets a code work for 10 minutes and needs a sign-in to use it', async () => {
+  it('lets a connect token work for 10 minutes and needs a sign-in to use it', async () => {
     const s = site();
     const cookie = await s.signIn('owner@example.com');
     const start = await s.newLink();
-    const nobody = await s.call('POST', '/api/link/look', { body: { code: start.said.code } });
+    const nobody = await s.call('POST', '/api/link/look', { body: { token: start.said.token } });
     expect([nobody.status, nobody.said.ways]).toEqual([401, { email: true, google: true }]);
     s.later(10 * MINUTE + 1);
     const late = await s.call('POST', '/api/link/look', {
-      body: { code: start.said.code },
+      body: { token: start.said.token },
       cookie,
     });
     expect(late.status).toBe(404);
@@ -576,11 +578,11 @@ describe('sign-ins and the account itself', () => {
     const s = site();
     const cookie = await s.signIn('owner@example.com');
     const start = await s.newLink();
-    await s.call('POST', '/api/link/approve', { body: { code: start.said.code }, cookie });
+    await s.call('POST', '/api/link/approve', { body: { token: start.said.token }, cookie });
     const { said } = await s.program('POST', '/api/link/finish', { poll: start.said.poll });
     await s
       .newLink('Second')
-      .then((l) => s.call('POST', '/api/link/approve', { body: { code: l.said.code }, cookie }));
+      .then((l) => s.call('POST', '/api/link/approve', { body: { token: l.said.token }, cookie }));
     expect((await s.call('DELETE', '/api/me', { cookie })).status).toBe(200);
     for (const table of ['accounts', 'sessions', 'computers', 'links', 'email_codes', 'tries'])
       expect([table, (await s.env.DB.prepare(`SELECT * FROM ${table}`).all()).results]).toEqual([
@@ -594,11 +596,14 @@ describe('sign-ins and the account itself', () => {
 describe('the pages around it', () => {
   it('lets only the page of the account run a script, and never keeps a copy of it', async () => {
     const s = site();
-    for (const path of ['/app', '/link']) {
+    for (const path of ['/app', '/app/board', '/link']) {
       const { res } = await s.call('GET', path);
       expect(await res.text()).toBe('page /app');
       expect(res.headers.get('Content-Security-Policy')).toContain("script-src 'self'");
       expect(res.headers.get('Content-Security-Policy')).toContain("connect-src 'self'");
+      expect(res.headers.get('Content-Security-Policy')).toContain(
+        'frame-src https://*.projectbot.me',
+      );
       expect(res.headers.get('Cache-Control')).toBe('no-store');
     }
     const home = await s.call('GET', '/privacy');

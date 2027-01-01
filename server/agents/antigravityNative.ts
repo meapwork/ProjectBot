@@ -116,11 +116,12 @@ async function credentialBridge(
 }
 /** The login this computer uses, wherever `agy` keeps it. Read only. */
 export async function agyLoginInUse(home = os.homedir()): Promise<string | null> {
-  if (process.platform === 'win32')
-    return (
-      (await credentialBridge('read', undefined, 'unified')) ?? (await credentialBridge('read'))
-    );
   const file = path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+  if (process.platform === 'win32') {
+    const stored =
+      (await credentialBridge('read', undefined, 'unified')) ?? (await credentialBridge('read'));
+    if (stored) return stored;
+  }
   return existsSync(file) ? readFileSync(file, 'utf8') : null;
 }
 export class AntigravityBusy extends Error {

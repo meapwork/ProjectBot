@@ -38,7 +38,8 @@ import {
 } from './permissions.js';
 import { getCpuBudget, setCpuBudget, totalThreads } from './cpuBudget.js';
 import { latestVersions } from './managedTools.js';
-import { askModels, MODEL_TOOLS, ModelBook } from './models.js';
+import { MODEL_TOOLS, ModelBook } from './models.js';
+import { AccountError, type AccountService } from '../accounts/service.js';
 import { readMachineCapacity } from './machineCapacity.js';
 import { slashCommands, suggestFiles } from './completions.js';
 import { findTranscript, readSubagent, transcriptSource } from './transcript.js';
@@ -153,6 +154,7 @@ export function registerAgentRoutes(
   db: Db,
   supervisor: AgentSupervisor,
   dataDir: string,
+  accounts?: AccountService,
 ): void {
   // A login belongs to whoever sits at this computer, as in server/accounts/routes.ts. Reading usage is no change.
   app.use('/agents/*', async (c, next) => {
@@ -188,7 +190,9 @@ export function registerAgentRoutes(
           ),
       }),
     );
-    return c.json(setPermissions(db, body));
+    const saved = setPermissions(db, body);
+    supervisor.refreshAllPermissions();
+    return c.json(saved);
   });
 
   // CPU budget for agent processes (Settings): applied at once to everything running.
@@ -255,11 +259,25 @@ export function registerAgentRoutes(
   });
 
   /** The models a tool offers, from the tool itself. `refresh=1` asks again now. */
-  const models = new ModelBook(db, async (id) => askModels(id, await supervisor.forModels(id)));
+  const models = accounts?.models ?? new ModelBook(db);
   app.get('/agents/models/:providerId', async (c) => {
     const id = c.req.param('providerId');
     if (!MODEL_TOOLS.includes(id)) throw new AgentError(404, `Unknown tool: ${id}`);
-    return c.json(await models.get(id, c.req.query('refresh') === '1'));
+    const pin = c.req.query('accountId');
+    if (pin !== undefined && (!/^(0|[1-9]\d*)$/.test(pin) || !Number.isSafeInteger(Number(pin))))
+      throw new AgentError(400, 'Invalid account.');
+    const refresh = c.req.query('refresh') === '1';
+    try {
+      if (accounts)
+        return c.json(
+          await accounts.modelsFor(id, pin === undefined ? null : Number(pin), refresh),
+        );
+      if (pin && pin !== '0') throw new AgentError(404, 'Account not found.');
+      return c.json(await models.get(id, refresh));
+    } catch (error) {
+      if (error instanceof AccountError) throw new AgentError(error.status, error.message);
+      throw error;
+    }
   });
 
   app.get('/agent-installs', (c) => c.json(supervisor.listInstalls()));

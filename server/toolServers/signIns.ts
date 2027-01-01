@@ -216,6 +216,7 @@ const MOST_OPEN = 10;
 interface Open {
   id: string;
   projectId: number;
+  alsoProjects: number[];
   serverId: number | null;
   input: ToolSignInInput;
   authority: Authority;
@@ -277,6 +278,10 @@ export class SignInFlow {
     serverId: number | null,
     input: ToolSignInInput,
   ): Promise<ToolSignIn> {
+    const alsoProjects =
+      serverId === null
+        ? [...new Set((input.alsoProjects ?? []).filter((pid) => pid !== projectId))]
+        : [];
     const { url } = this.servers.vet(projectId, serverId, input);
     if (!url || input.keys.length)
       throw new TeamError(400, 'Only a server on the web without a key has a sign-in');
@@ -352,7 +357,18 @@ export class SignInFlow {
     if (this.open.size >= MOST_OPEN) this.open.delete(this.open.keys().next().value!);
     const until = this.now() + OPEN_MS;
     this.open.set(state, {
-      ...{ id, projectId, serverId, input, authority, client, redirect, verifier, until },
+      ...{
+        id,
+        projectId,
+        alsoProjects,
+        serverId,
+        input,
+        authority,
+        client,
+        redirect,
+        verifier,
+        until,
+      },
       byHand: !!known,
     });
     this.outcomes.set(id, { until, said: { state: 'waiting' } });
@@ -443,7 +459,9 @@ export class SignInFlow {
         ? new TeamError(400, 'The service took too long. Start the sign-in again')
         : e;
     }
-    const { client, ...input } = o.input;
+    const { client, ...rest } = o.input;
+    const input = { ...rest };
+    delete input.alsoProjects;
     const sealed = await this.store.seal(
       {
         issuer: authority.issuer,
@@ -456,5 +474,22 @@ export class SignInFlow {
       url,
     );
     await this.servers.save(o.projectId, o.serverId, input, { access: got.access, sealed });
+    // All projects was reconciled with the current list in the same transaction as the sign-in.
+    if (input.allProjects) return;
+    for (const pid of o.alsoProjects) {
+      const existing = this.servers.list(pid);
+      if (
+        existing.some(
+          (s) => s.name === input.name || (s.url !== null && asKept(s.url) === asKept(url)),
+        )
+      )
+        continue;
+      await this.servers.save(
+        pid,
+        null,
+        { ...input, keys: [], usedBy: 'all' },
+        { access: got.access, sealed },
+      );
+    }
   }
 }

@@ -53,3 +53,12 @@ export interface VaultKeyInput {
   value?: string;
   usedBy: 'all' | number[];
 }
+
+/** A key a bot asks for. Its words, so they are shown and never followed. */
+export interface KeyAsk {
+  name: string;
+  variable: string;
+  why: string;
+}
+/** The name of an environment variable for a key. */
+export const VARIABLE = /^[A-Z][A-Z0-9_]{1,63}$/;

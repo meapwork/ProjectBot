@@ -56,6 +56,41 @@ export const TOOLS = {
     files: ['agy', 'antigravity'],
     env: { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
   },
+  muse: {
+    museChannel: 'https://api.meta.ai/muse-code/channels/muse-stable',
+    artifact: (os, arch) =>
+      `${arch === 'arm64' ? 'aarch64' : 'x86'}_${{ win32: 'windows', darwin: 'macos', linux: 'linux' }[os]}`,
+    rawBinary: true,
+    files: ['muse'],
+    env: {},
+  },
+  copilot: {
+    github: 'github/copilot-cli',
+    asset: (os, arch, musl) =>
+      `copilot-${os}${musl === '-musl' ? 'musl' : ''}-${arch}${os === 'win32' ? '.zip' : '.tar.gz'}`,
+    files: ['copilot'],
+    env: { COPILOT_AUTO_UPDATE: 'false' },
+  },
+  cline: {
+    npm: 'cline',
+    platformPackage: (os, arch) => `@cline/cli-${os === 'win32' ? 'windows' : os}-${arch}`,
+    files: ['cline'],
+    env: {},
+  },
+  devin: {
+    manifest: 'https://static.devin.ai/cli/current/manifest.json',
+    platformKey: (os, arch, musl) =>
+      `${arch === 'arm64' ? 'aarch64' : 'x86_64'}-${os === 'win32' ? 'pc-windows' : os === 'darwin' ? 'apple-darwin' : `unknown-linux${musl}`}`,
+    files: ['devin'],
+    env: {},
+  },
+  mistral: {
+    github: 'mistralai/mistral-vibe',
+    asset: (os, arch, _musl, version) =>
+      `vibe-acp-${os === 'win32' ? 'windows' : os}-${arch === 'arm64' ? 'aarch64' : 'x86_64'}-${version}${os === 'win32' ? '.zip' : '.tar.gz'}`,
+    files: ['vibe-acp'],
+    env: { VIBE_ENABLE_TELEMETRY: 'false' },
+  },
 };
 
 const muslSuffix = () =>
@@ -78,13 +113,18 @@ const checkedVersion = (value) => {
 /** Newest release of a tool: { version, meta }. One small request. */
 export async function latest(tool, fetchFn = fetch) {
   const spec = TOOLS[tool];
-  const meta = await json(
-    fetchFn,
-    spec.npm
-      ? `${NPM}${spec.npm}/latest`
-      : `https://api.github.com/repos/${spec.github}/releases/latest`,
-  );
-  const version = spec.npm ? meta.version : String(meta.tag_name).replace(/^v/, '');
+  const url = spec.npm
+    ? `${NPM}${spec.npm}/latest`
+    : spec.museChannel
+      ? spec.museChannel
+      : spec.manifest
+        ? spec.manifest
+        : `https://api.github.com/repos/${spec.github}/releases/latest`;
+  const meta = await json(fetchFn, url);
+  const version =
+    spec.npm || spec.museChannel || spec.manifest
+      ? meta.version
+      : String(meta.tag_name).replace(/^v/, '');
   return { version: checkedVersion(version), meta };
 }
 
@@ -95,8 +135,31 @@ export async function findRelease(
 ) {
   const spec = TOOLS[tool];
   const { version, meta } = await latest(tool, fetchFn);
+  if (spec.museChannel) {
+    if (typeof meta.manifest_url !== 'string' || !meta.manifest_url.startsWith('https://'))
+      throw new Error('The channel gives no release manifest address');
+    const release = await json(fetchFn, meta.manifest_url);
+    if (release.checksum_algorithm !== 'sha256')
+      throw new Error('The release does not use SHA-256, so it cannot be verified');
+    const entry = release.artifacts?.[spec.artifact(os, arch)];
+    if (!entry) throw new Error(`There is no build of ${version} for ${os} ${arch}`);
+    const hash = /^[0-9a-f]{64}$/.test(entry.checksum ?? '') ? entry.checksum : null;
+    if (!hash) throw new Error('The release gives no SHA-256, so it cannot be verified');
+    if (typeof entry.url !== 'string' || !entry.url.startsWith('https://'))
+      throw new Error('The release points at an unexpected address');
+    return { version, url: entry.url, algorithm: 'sha256', hash };
+  }
+  if (spec.manifest) {
+    const entry = meta.platforms?.[spec.platformKey(os, arch, musl)];
+    if (!entry) throw new Error(`There is no build of ${version} for ${os} ${arch}`);
+    const hash = /^[0-9a-f]{64}$/.test(entry.sha256 ?? '') ? entry.sha256 : null;
+    if (!hash) throw new Error('The release gives no SHA-256, so it cannot be verified');
+    if (typeof entry.url !== 'string' || !entry.url.startsWith('https://static.devin.ai/cli/'))
+      throw new Error('The release points at an unexpected address');
+    return { version, url: entry.url, algorithm: 'sha256', hash };
+  }
   if (spec.github) {
-    const asset = meta.assets?.find((a) => a.name === spec.asset(os, arch));
+    const asset = meta.assets?.find((a) => a.name === spec.asset(os, arch, musl, version));
     if (!asset) throw new Error(`There is no build of ${version} for ${os} ${arch}`);
     const hash = /^sha256:([0-9a-f]{64})$/.exec(asset.digest ?? '')?.[1];
     if (!hash) throw new Error('The release gives no SHA-256, so it cannot be verified');
@@ -228,13 +291,21 @@ export async function install(tool, root, options = {}) {
   const dir = path.join(home, name);
   await mkdir(dir, { recursive: true });
   try {
-    const archive = path.join(dir, 'download');
-    await download(release, archive, fetchFn, log);
-    log(`${release.algorithm.toUpperCase()} matches. Extracting.`);
-    // Relative names: a drive letter reads as a remote host to some tars.
-    await run(tarProgram(), ['-xf', 'download'], { cwd: dir, timeout: 5 * 60_000 });
-    await rm(archive);
-    const program = await findProgram(dir, spec.files);
+    let program;
+    if (spec.rawBinary) {
+      const exe = process.platform === 'win32' ? '.exe' : '';
+      program = path.join(dir, `${spec.files[0]}${exe}`);
+      await download(release, program, fetchFn, log);
+      log(`${release.algorithm.toUpperCase()} matches.`);
+    } else {
+      const archive = path.join(dir, 'download');
+      await download(release, archive, fetchFn, log);
+      log(`${release.algorithm.toUpperCase()} matches. Extracting.`);
+      // Relative names: a drive letter reads as a remote host to some tars.
+      await run(tarProgram(), ['-xf', 'download'], { cwd: dir, timeout: 5 * 60_000 });
+      await rm(archive);
+      program = await findProgram(dir, spec.files);
+    }
     if (process.platform !== 'win32') await chmod(program, 0o755);
     log('Trying it.');
     const said = await run(program, ['--version'], {

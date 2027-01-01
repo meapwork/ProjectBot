@@ -20,11 +20,33 @@ it('keeps what a step was and the end of what went wrong', () => {
   );
   // A step that worked has no output here, whatever came with it.
   expect(keptStep({ ...step('ls'), error: 'a.txt' }, [])).toEqual({
+    kind: 'tool',
     label: 'ls',
     failed: 0,
     error: null,
   });
   expect(keptStep(step(''), []).label).toBe('tool call');
+});
+
+it('keeps multiline model thinking steps, masks secrets, and clips very long notes', () => {
+  const thought = {
+    id: 't1',
+    kind: 'thinking' as const,
+    label: 'First line\n\n\nSecond line with TOKEN=hunter2 and secret-vault-value',
+    failed: false,
+    error: null,
+  };
+  const kept = keptStep(thought, ['secret-vault-value']);
+  expect(kept).toEqual({
+    kind: 'thinking',
+    label: 'First line\n\nSecond line with TOKEN=[masked] and [masked]',
+    failed: 0,
+    error: null,
+  });
+  const long = keptStep({ ...thought, label: 'a'.repeat(2_000) }, []);
+  expect(long.label.endsWith('…')).toBe(true);
+  expect(long.label.length).toBeLessThanOrEqual(1_501);
+  expect(keptStep({ ...thought, label: '   \n  ' }, []).label).toBe('');
 });
 
 it.each([

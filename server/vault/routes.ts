@@ -1,6 +1,6 @@
 import type { Context, Hono } from 'hono';
 import { z } from 'zod';
-import { HINT_MAX } from '../../shared/vault.js';
+import { HINT_MAX, VARIABLE } from '../../shared/vault.js';
 import type { Db } from '../db.js';
 import { LAN_HEADER, REMOTE_HEADER } from '../fromOutside.js';
 import { getProjectRow } from '../store.js';
@@ -36,7 +36,7 @@ const keyBody = z
     variable: z
       .string()
       .trim()
-      .regex(/^[A-Z][A-Z0-9_]{1,63}$/, 'Use capital letters, digits and _, such as STRIPE_API_KEY'),
+      .regex(VARIABLE, 'Use capital letters, digits and _, such as STRIPE_API_KEY'),
     value: z
       .string()
       .trim()

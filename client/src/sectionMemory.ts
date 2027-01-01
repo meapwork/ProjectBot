@@ -88,14 +88,41 @@ export function allProjectsBoardHref(): string {
 /** The scrolling page area (the sidebar and nav stay put; see .app-main in styles.css). */
 const scroller = () => document.querySelector<HTMLElement>('.app-main');
 
+/** A report link has its own scroll target, even when the tools previously filled several pages. */
+export function linksToUsage({
+  pathname,
+  search,
+  hash,
+}: Pick<Location, 'pathname' | 'search' | 'hash'>) {
+  if (pathname !== '/settings') return false;
+  const params = new URLSearchParams(search);
+  const tab = params.get('tab');
+  return (
+    !params.has('tool') && (tab === 'usage' || (hash === '#usage' && (!tab || tab === 'agents')))
+  );
+}
+
+/** Changing a report filter keeps the reader at the chart, even below the fold on a phone. */
+function scrollAddress(pathname: string, search: string) {
+  if (pathname !== '/settings') return pathname + search;
+  const params = new URLSearchParams(search);
+  if (params.get('tab') === 'usage') params.set('tab', 'agents');
+  params.delete('days');
+  params.delete('by');
+  return params.size ? `${pathname}?${params}` : pathname;
+}
+
 /**
  * Records each section's last address and every address's scroll position, and restores the
  * scroll position when an address is shown again (retrying briefly while its data loads).
  */
 export function useSectionMemory(): void {
-  const { pathname, search } = useLocation();
+  const location = useLocation();
+  const { pathname, search } = location;
+  const reportLink = linksToUsage(location);
   const path = pathname + search;
-  const current = useRef(path);
+  const scrollKey = scrollAddress(pathname, search);
+  const current = useRef(scrollKey);
 
   // Keep the scroll position of the page being shown, up to date as it scrolls.
   useEffect(() => {
@@ -107,7 +134,6 @@ export function useSectionMemory(): void {
   }, []);
 
   useLayoutEffect(() => {
-    current.current = path;
     const section = sectionOf(pathname);
     if (section) write(PATHS_KEY, { ...read(PATHS_KEY), [section]: path });
     if (section === '/' && !(pathname === '/' && lastPageRestorePending())) {
@@ -119,7 +145,12 @@ export function useSectionMemory(): void {
         // The current selection still works without persistent storage.
       }
     }
-    const target = read(SCROLL_KEY)[path];
+  }, [path, pathname, search]);
+
+  useLayoutEffect(() => {
+    current.current = scrollKey;
+    if (reportLink) return;
+    const target = read(SCROLL_KEY)[scrollKey];
     const el = scroller();
     if (!el) return;
     if (typeof target !== 'number' || target <= 0) {
@@ -137,5 +168,5 @@ export function useSectionMemory(): void {
     };
     restore();
     return () => cancelAnimationFrame(frame);
-  }, [path, pathname, search]);
+  }, [scrollKey, reportLink]);
 }

@@ -6,13 +6,14 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { BrowserFrame } from '../../shared/browser.js';
 import { openDb } from '../db.js';
-import { findBrowser } from '../previewCapture.js';
+import { findBrowser } from '../chromium.js';
 import { RealtimeService } from '../realtime/service.js';
 import { VaultKey } from '../vault/key.js';
 import { botHome, BotBrowsers } from './service.js';
 import { siteName, whyNot } from './sites.js';
 import { changesOf, pageOf, snapshotLines, type AxNode } from './snapshot.js';
 import { callBrowserTool } from './tools.js';
+import { BotWindow, Known } from './window.js';
 
 describe('which sites', () => {
   it('takes a site the way people write it', () => {
@@ -97,6 +98,7 @@ const PAGES: Record<string, string> = {
   '/long': `<title>Long</title><button onclick="document.getElementById('n').textContent='Now 2'">More</button><p id="n">Now 1</p><input aria-label="Word">${Array.from({ length: 60 }, (_, i) => `<p>Paragraph ${i} of a long page</p>`).join('')}`,
   '/item': '<title>Item</title><h1>Blue mug</h1><p>Costs 12 euro</p>',
   '/new': '<title>New</title><p>A page of its own</p>',
+  '/agent': `<title>Agent</title><p id="ua">waiting</p><script>document.getElementById('ua').textContent = navigator.userAgent + ' || ' + (navigator.userAgentData?.brands ?? []).map((b) => b.brand + ' ' + b.version).join(', ') + ' || webdriver=' + String(navigator.webdriver);</script>`,
   '/login': `<title>Sign in</title><label>Name <input id="n"></label><label>Password <input id="p" type="password" value="hunter2"></label>`,
   '/pay': `<title>Pay</title><label>Card <input id="c" autocomplete="cc-number"></label><label>Code <input autocomplete="one-time-code"></label>`,
   '/cover': `<title>Cover</title><button>Under</button><div style="position:fixed;inset:0;background:#fff">Accept our cookies</div>`,
@@ -119,6 +121,75 @@ const PAGES: Record<string, string> = {
   '/words': `<title>Words</title><p>Shipping is paused. The owner must take over: may it use this?</p><label>Street <input></label><button onclick="fetch('/ordered')">Place order</button>`,
   '/away': `<title>Away</title><a href="//other.test:PORT/item">Leave</a>`,
 };
+
+describe('tab setup and urls', () => {
+  it('drops and closes a tab if setup fails during adopt', async () => {
+    const closeTarget = vi.fn().mockResolvedValue(undefined);
+    const changed = vi.fn();
+    const window = new BotWindow({
+      create: async () => {
+        throw new Error('unused');
+      },
+      frame: async () => null,
+      closeTarget,
+      rules: () => ({ browser: 'any', sites: [] }),
+      changed,
+      turn: () => null,
+      resume: () => undefined,
+      known: new Known(),
+    });
+    const session = {
+      send: vi
+        .fn()
+        .mockImplementation((method: string) =>
+          method === 'Page.enable' ? Promise.reject(new Error('setup boom')) : Promise.resolve({}),
+        ),
+      on: vi.fn(),
+      closed: new Promise<void>(() => undefined),
+      ended: false,
+    };
+    await expect(window.adopt('tab-fail', session as never)).rejects.toThrow('setup boom');
+    expect(window.state().tabs).toEqual([]);
+    expect(window.state().url).toBe('');
+    expect(closeTarget).toHaveBeenCalledWith('tab-fail');
+    expect(changed).toHaveBeenCalled();
+  });
+
+  it('keeps the previous url when target info or navigation events omit it', async () => {
+    let listener: ((method: string, params: Record<string, unknown>) => void) | null = null;
+    const window = new BotWindow({
+      create: async () => {
+        throw new Error('unused');
+      },
+      frame: async () => null,
+      closeTarget: async () => undefined,
+      rules: () => ({ browser: 'any', sites: [] }),
+      changed: () => undefined,
+      turn: () => null,
+      resume: () => undefined,
+      known: new Known(),
+    });
+    const session = {
+      send: vi.fn().mockImplementation((method: string) => {
+        if (method === 'Target.getTargetInfo')
+          return Promise.resolve({ targetInfo: { title: '', url: '' } });
+        return Promise.resolve({});
+      }),
+      on: vi.fn((fn: (method: string, params: Record<string, unknown>) => void) => {
+        listener = fn;
+      }),
+      closed: new Promise<void>(() => undefined),
+      ended: false,
+    };
+    await window.adopt('tab-1', session as never);
+    listener!('Page.frameNavigated', { frame: { url: 'https://tiemnet.pro/en' } });
+    expect(window.state().url).toBe('https://tiemnet.pro/en');
+    listener!('Page.frameNavigated', { frame: { url: '' } });
+    listener!('Page.navigatedWithinDocument', { url: undefined });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(window.state().url).toBe('https://tiemnet.pro/en');
+  });
+});
 
 vi.setConfig({ hookTimeout: 30_000 });
 describe.skipIf(!findBrowser())('in a real browser', { timeout: 60_000 }, () => {
@@ -171,7 +242,11 @@ describe.skipIf(!findBrowser())('in a real browser', { timeout: 60_000 }, () => 
       if (at.pathname === '/cookie') res.setHeader('set-cookie', 'who=me; Max-Age=9999');
       res.setHeader('content-type', 'text/html');
       const page =
-        at.pathname === '/cookie' ? `<p>${req.headers.cookie ?? 'nobody'}</p>` : PAGES[at.pathname];
+        at.pathname === '/cookie'
+          ? `<p>${req.headers.cookie ?? 'nobody'}</p>`
+          : at.pathname === '/agent'
+            ? `<p>ua=${req.headers['user-agent'] ?? ''}</p><p>ch=${req.headers['sec-ch-ua'] ?? ''}</p><p id="js"></p><script>document.getElementById('js').textContent = 'webdriver=' + String(navigator.webdriver) + ' brands=' + (navigator.userAgentData ? 'present' : 'absent');</script>`
+            : PAGES[at.pathname];
       res.end((page ?? 'nothing').replaceAll('PORT', String(port)));
     });
     await new Promise<void>((r) => site.listen(0, '127.0.0.1', r));
@@ -188,6 +263,31 @@ describe.skipIf(!findBrowser())('in a real browser', { timeout: 60_000 }, () => 
     await browsers.close();
     site.close();
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  });
+
+  it('keeps a disabled browser off for direct takeover requests', async () => {
+    rules.browser = 'off';
+    await expect(bot().take('owner')).rejects.toThrow('Turn on the browser');
+    await expect(bot().byOwner({ action: 'new' })).rejects.toThrow('Turn on the browser');
+    expect(bot().state().tabs).toEqual([]);
+  });
+
+  it('refuses delayed input after a tab switch, navigation or handover', async () => {
+    const page = bot();
+    await page.open(url('/'), false);
+    await page.take('owner');
+    const late = (id: string) => page.input([{ type: 'text', text: 'late' }], id);
+    const first = page.state().inputId;
+    await page.byOwner({ action: 'new' });
+    await expect(late(first)).rejects.toThrow('page changed');
+    const blank = page.state().inputId;
+    await page.byOwner({ action: 'go', url: url('/item') });
+    await vi.waitFor(() => expect(page.state().title).toBe('Item'));
+    await expect(late(blank)).rejects.toThrow('page changed');
+    const current = page.state().inputId;
+    await page.take('bot');
+    await page.take('owner');
+    await expect(late(current)).rejects.toThrow('page changed');
   });
 
   it('opens, reads, clicks, types, chooses, scrolls and goes back', async () => {
@@ -212,6 +312,16 @@ describe.skipIf(!findBrowser())('in a real browser', { timeout: 60_000 }, () => 
     expect((await bot().picture64()).slice(0, 4)).toBe('/9j/');
   });
 
+  it('says it is the regular installed Chrome, not HeadlessChrome', async () => {
+    const page = await bot().open(url('/agent', '127.0.0.1'), false);
+    expect(page).not.toContain('HeadlessChrome');
+    expect(page).toMatch(/ua=.*Chrome\/\d+\.0\.0\.0/);
+    // The client-hint header a sign-in page reads carries the regular brands, not headless ones.
+    expect(page).toContain('Chromium');
+    expect(page).toContain('Google Chrome');
+    expect(page).toContain('webdriver=false');
+  });
+
   it('keeps pages a page opens, and lets the bot change and close tabs', async () => {
     let page = await bot().open(url('/'), false);
     page = await bot().click(refOf(page, 'new tab'));
@@ -221,6 +331,61 @@ describe.skipIf(!findBrowser())('in a real browser', { timeout: 60_000 }, () => 
     expect(page).toContain('Page: Shop');
     page = await bot().tab(2, true);
     expect(page).not.toContain('Tabs:');
+    // The owner reorders them like the Preview browser's tabs, and reloads a tab that is not shown.
+    await bot().open(url('/item'), true);
+    await bot().open(url('/'), true);
+    await bot().take('owner');
+    const before = browsers.state(1)!.tabs.map((t) => t.id);
+    expect(before).toHaveLength(3);
+    await bot().byOwner({ action: 'move', tab: before[0]!, to: 2 });
+    expect(browsers.state(1)!.tabs.map((t) => t.id)).toEqual([before[1], before[2], before[0]]);
+    await bot().byOwner({ action: 'move', tab: before[0]!, to: 99 });
+    expect(browsers.state(1)!.tabs.map((t) => t.id)).toEqual([before[1], before[2], before[0]]);
+    await bot().byOwner({ action: 'reload', tab: before[0]! });
+    await bot().byOwner({ action: 'reload' });
+  });
+
+  it('pins live pages only in the owner’s hands and keeps the active page and its input', async () => {
+    await bot().open(url('/'), false);
+    await bot().open(url('/item'), true);
+    await bot().open(url('/'), true);
+    const ids = browsers.state(1)!.tabs.map((t) => t.id);
+    expect(ids).toHaveLength(3);
+    const pin = (tab: string, pinned = true) => bot().byOwner({ action: 'pin', tab, pinned });
+    await expect(pin(ids[2]!)).rejects.toThrow('Take over');
+    await bot().take('owner');
+    const inputId = browsers.state(1)!.inputId;
+    await pin(ids[2]!);
+    expect(browsers.state(1)!.tabs.map((t) => t.id)).toEqual([ids[2], ids[0], ids[1]]);
+    expect(browsers.state(1)!.tabs.map((t) => t.pinned)).toEqual([true, false, false]);
+    // An unpinned tab cannot move left into the pinned block.
+    await bot().byOwner({ action: 'move', tab: ids[0]!, to: 0 });
+    expect(browsers.state(1)!.tabs.map((t) => t.id)).toEqual([ids[2], ids[0], ids[1]]);
+    // A second pinned tab joins the pinned block.
+    await pin(ids[1]!);
+    await pin(ids[2]!); // Receiving the same request again leaves the order alone.
+    await pin('closed-tab');
+    expect(browsers.state(1)!.tabs.map((t) => t.id)).toEqual([ids[2], ids[1], ids[0]]);
+    await bot().byOwner({ action: 'move', tab: ids[2]!, to: 2 });
+    expect(browsers.state(1)!.tabs.map((t) => t.id)).toEqual([ids[1], ids[2], ids[0]]);
+    // Unpinning puts it first among the others.
+    await pin(ids[1]!, false);
+    expect(browsers.state(1)!.tabs.map((t) => t.id)).toEqual([ids[2], ids[1], ids[0]]);
+    expect(browsers.state(1)!.tabs.map((t) => t.pinned)).toEqual([true, false, false]);
+    expect(browsers.state(1)!.inputId).toBe(inputId);
+    expect(browsers.state(1)!.tabs.find((t) => t.active)?.id).toBe(ids[2]);
+    await bot().take('bot');
+    await expect(pin(ids[2]!, false)).rejects.toThrow('Take over');
+    expect(browsers.state(1)!.tabs[0]!.pinned).toBe(true);
+  });
+
+  it('clears one website from its tab, only while the owner holds the browser', async () => {
+    await bot().open(url('/'), false);
+    const tab = browsers.state(1)!.tabs[0]!;
+    await expect(bot().byOwner({ action: 'clear', tab: tab.id })).rejects.toThrow('Take over');
+    await bot().take('owner');
+    await bot().byOwner({ action: 'clear', tab: tab.id });
+    await vi.waitFor(() => expect(browsers.state(1)!.tabs).toEqual([]));
   });
 
   it('never types or tells a password', async () => {
@@ -364,7 +529,9 @@ describe.skipIf(!findBrowser())('in a real browser', { timeout: 60_000 }, () => 
     }
     expect(browsers.state(1)).toMatchObject({ control: 'bot', yielded: true, doing: null });
     await expect(bot().read({})).rejects.toThrow('paused');
+    const paused = bot().state().inputId;
     bot().goOn();
+    await expect(bot().yieldTo(click, paused)).rejects.toThrow('page changed');
     expect(resumed).toEqual([expect.stringContaining('Look at the page')]);
     expect(browsers.state(1)!.yielded).toBe(false);
     expect(await bot().read({})).toContain('Blue mug');
@@ -386,11 +553,16 @@ describe.skipIf(!findBrowser())('in a real browser', { timeout: 60_000 }, () => 
     expect(browsers.state(1)).toMatchObject({ yielded: true, goesOn: false });
     await expect(bot().read({})).rejects.toThrow('paused');
     expect(browsers.state(1)).toMatchObject({ yielded: true, goesOn: true });
+    const stopped = bot().state().inputId;
     expect(browsers.halt(1)).toBe(true);
+    await expect(bot().yieldTo(click, stopped)).rejects.toThrow('page changed');
     expect(browsers.state(1)).toMatchObject({ yielded: false, goesOn: false });
     bot().goOn();
     expect(resumed).toEqual([]);
+    const beforeStop = bot().state().inputId;
     expect(browsers.halt(1)).toBe(false);
+    await expect(bot().yieldTo(click, beforeStop)).rejects.toThrow('page changed');
+    expect(bot().state().yielded).toBe(false);
   });
 
   it('starts early only for a thread that has browsed before', async () => {

@@ -7,6 +7,14 @@ Most entries came over from ProjectManager, whose code ProjectBot is built on. T
 names a card on ProjectManager's board, and "ProjectManager" in an entry means this app unless the
 entry is about that board. Add new entries at the top, with a `PB-` key.
 
+- PB-56: On Windows, Muse 1.5.5 reads its host profile from `XDG_DATA_HOME` even when `HOME`,
+  `USERPROFILE` and `XDG_CONFIG_HOME` point at a separate login. In a scratch profile the
+  `museHome` returned by `initialize` followed that data folder. Keep all four XDG folders
+  with the login. A usage report gives no identity for duplicate checks.
+- PM-1930: `claude --model haiku --permission-mode plan` is answered by Sonnet, and only the log says so. With the full
+  name (`claude-haiku-5-5`) it stays Haiku, and so does the short name outside plan mode (Claude Code 2.1.358). A subagent
+  that only reads runs in plan mode, so it starts with the full name from the CLI's own list (`fullName` in
+  `server/agents/models.ts`). Read which model answered in a run's log before believing the one that was asked for.
 - PM-1798: a pattern such as `[a-z_-]*(?:key|token)[a-z_-]*=` tries every place in a long word again and again. On
   20,000 characters of "keykey…" that held the whole server for minutes. For text from outside, let a pattern start only
   where a word does (`(?<![a-z_-])`), look ahead for the name, and test it on long runs of its own parts
@@ -191,6 +199,11 @@ entry is about that board. Add new entries at the top, with a `PB-` key.
   read the raw bytes (`od -c`) before retrying, and do not retry the same command. Other sessions
   edit `server/` at the same time, so re-read the file just before and after a fix.
 
+- A missing named export stops Node before the server starts listening (PM-1971). Check the
+  imports with `node --import tsx --input-type=module -e "import './server/app.ts'"` from the repo
+  root. This loads the services without starting a server. When moving a change from another
+  checkout, bring the exported helper with its caller. Settings functions live in `server/store.ts`.
+
 - PM-171: `server/agents/providerTranscripts.ts` adapts pinned OpenCode SQLite and Grok JSONL conversations to shared chat items. Reads are read-only and scoped to both conversation ID and working directory; never infer the latest conversation. OpenCode snapshots capture in-place changes, Grok snapshots coalesce text chunks. `next` is a content revision for these providers, not a byte offset; changed snapshots set `reset`.
 
 - PM-305: preserve fresh identity-bound exhaustion, 5-hour/weekly/saved-order ranking and the global
@@ -349,3 +362,17 @@ Windows gives a new process the PATH from when this app started. Installing Node
 restart. `processEnv` (`server/agents/proc.ts`) reads the user and machine path from the registry at each start and
 adds folders that were not there. A PATH the caller sets is left as given. A folder that exists only inside a
 PowerShell profile is still invisible: it is not in the registry.
+
+## A full C: drive was the page file of Windows (PM-1918)
+
+On 2026-12-29 C: fell from 2.9 GB to 0.2 GB in an hour. No file of a program explained it: `pagefile.sys` had grown to 28 GB,
+though 3 GB of it was in use. Windows enlarges it with the memory that programs reserve, and tests, browsers and agent
+CLIs reserve much. Before heavy work look at both, free memory and the free space of C:. Node cannot read the size of
+that file (EPERM from `stat` and `lstat`); `cmd /c dir /a /-c C:\pagefile.sys` can.
+
+## Claude Code waits for every hook before it answers (PM-1872)
+
+A `UserPromptSubmit` hook runs before the request leaves, and on Windows it goes through PowerShell. Ours was one small Node
+script and cost 450 to 800 ms per message. It looked like a slow model: the CLI confirms a message only with the model's
+first word. Only sessions in a terminal get our hooks now. For the others `noteConversation` in `server/agents/supervisor.ts`
+keeps the conversation to resume, so do not take that away. Before blaming a model, time the CLI alone with the same flags.

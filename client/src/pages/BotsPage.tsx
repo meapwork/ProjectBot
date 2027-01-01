@@ -5,7 +5,7 @@ import { TeamPanel } from '../team/TeamPanel';
 export function BotsPage() {
   usePageTitle('Bots');
   return (
-    <main className="page is-chat">
+    <main className="page is-chat bots-page">
       <h1 className="sr-only">Bots</h1>
       <TeamPanel projectId={null} visible />
     </main>

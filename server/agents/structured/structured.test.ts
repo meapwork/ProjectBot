@@ -237,6 +237,112 @@ describe('Claude Code', () => {
     expect(channel.turn('7')).toMatchObject({ state: 'done', interrupted: true, error: null });
   });
 
+  it('shows a Claude checklist only for the parent conversation', () => {
+    const { channel, uuid } = claude();
+    channel.send('7', 'Check');
+    channel.receive({ type: 'user', uuid: uuid(), parent_tool_use_id: null });
+    const todos = (content: string, parent_tool_use_id: string | null) =>
+      channel.receive({
+        type: 'assistant',
+        parent_tool_use_id,
+        message: {
+          content: [
+            {
+              type: 'tool_use',
+              id: 'todo1',
+              name: 'TodoWrite',
+              input: { todos: [{ content, status: 'in_progress' }] },
+            },
+          ],
+        },
+      });
+    todos('Review changes', null);
+    todos('Other work', 'nested');
+    expect(channel.progress?.tasks).toEqual([{ text: 'Review changes', state: 'active' }]);
+    expect(channel.progress?.count).toBe(1);
+  });
+
+  it('streams and saves Claude thinking blocks without duplicating them', () => {
+    const { channel, uuid } = claude();
+    channel.send('7', 'Plan it');
+    channel.receive({ type: 'user', uuid: uuid(), parent_tool_use_id: null });
+    channel.receive({
+      type: 'stream_event',
+      parent_tool_use_id: null,
+      event: { type: 'content_block_start', content_block: { type: 'thinking', thinking: '' } },
+    });
+    channel.receive({
+      type: 'stream_event',
+      parent_tool_use_id: null,
+      event: {
+        type: 'content_block_delta',
+        delta: { type: 'thinking_delta', thinking: 'Checking layout.' },
+      },
+    });
+    expect(channel.progress?.recent).toEqual([
+      {
+        id: 'claude-thought-1',
+        kind: 'thinking',
+        action: 'Thinking',
+        detail: 'Checking layout.',
+        status: 'started',
+      },
+    ]);
+    channel.receive({
+      type: 'stream_event',
+      parent_tool_use_id: null,
+      event: { type: 'content_block_stop' },
+    });
+    channel.receive({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: {
+        content: [
+          { type: 'thinking', thinking: 'Checking layout.' },
+          { type: 'text', text: 'Done.' },
+        ],
+      },
+    });
+    expect(channel.open()?.steps).toEqual([
+      {
+        id: 'claude-thought-1',
+        kind: 'thinking',
+        label: 'Checking layout.',
+        failed: false,
+        error: null,
+      },
+    ]);
+    channel.receive({ type: 'result', user_message_uuids: [uuid()], is_error: false });
+    expect(channel.turn('7')).toMatchObject({ state: 'done', answer: 'Done.' });
+  });
+
+  it('bypasses tool approvals in full access mode while still asking user questions', () => {
+    const out: Message[] = [];
+    const channel = new Channel();
+    channel.attach(new ClaudeProtocol(channel, (m) => out.push(m as Message), true));
+    channel.send('7', 'Run');
+    channel.receive({
+      type: 'control_request',
+      request_id: 'b1',
+      request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'npm test' } },
+    });
+    expect(channel.asks).toEqual([]);
+    expect(out.at(-1)).toMatchObject({
+      response: { request_id: 'b1', response: { behavior: 'allow' } },
+    });
+    channel.receive({
+      type: 'control_request',
+      request_id: 'q1',
+      request: {
+        subtype: 'can_use_tool',
+        tool_name: 'AskUserQuestion',
+        input: { questions: [{ question: 'Proceed?', options: [], multiSelect: false }] },
+      },
+    });
+    expect(channel.asks).toHaveLength(1);
+    expect(channel.asks[0]!.kind).toBe('question');
+  });
+
   it('counts a compaction', () => {
     const { channel } = claude();
     channel.compact();
@@ -248,7 +354,7 @@ describe('Claude Code', () => {
   });
 });
 
-function codex(resume: string | null = null) {
+function codex(resume: string | null = null, sandbox = 'read-only') {
   const out: Message[] = [];
   const seen: string[] = [];
   const channel = new Channel(undefined, undefined, (id) => seen.push(id));
@@ -258,7 +364,7 @@ function codex(resume: string | null = null) {
       resume,
       model: 'gpt-x',
       effort: 'low',
-      sandbox: 'read-only',
+      sandbox,
       approval: null,
     }),
   );
@@ -268,6 +374,34 @@ function codex(resume: string | null = null) {
   };
   return { out, seen, channel, reply };
 }
+
+it('keeps Codex plan and credit changes on the live connection without keeping the raw account', () => {
+  const { channel } = codex();
+  channel.receive({ method: 'account/updated', params: { planType: 'free' } });
+  const update = (credits: unknown) =>
+    channel.receive({
+      method: 'account/rateLimits/updated',
+      params: {
+        rateLimits: {
+          primary: { usedPercent: 99, windowDurationMins: null, resetsAt: 1900000000 },
+          credits,
+        },
+      },
+    });
+  update({ hasCredits: true, balance: 'sensitive' });
+  expect(channel.limits).toMatchObject({
+    accountPlan: 'Free',
+    creditsAvailable: true,
+    windows: [{ usedPercent: 99, windowMinutes: 0 }],
+  });
+  expect(JSON.stringify(channel.limits)).not.toContain('sensitive');
+  channel.receive({ method: 'account/updated', params: { planType: 'plus' } });
+  expect(channel.limits?.accountPlan).toBe('Plus');
+  update({ hasCredits: false });
+  expect(channel.limits).toMatchObject({ accountPlan: 'Plus', creditsAvailable: false });
+  update({ hasCredits: 'false' });
+  expect(channel.limits?.creditsAvailable).toBeUndefined();
+});
 
 describe('the steps of a turn', () => {
   it('says what Claude Code used and how it went wrong, never what it wrote or sent', () => {
@@ -398,6 +532,22 @@ describe('Codex', () => {
     expect(fresh.channel.lost).toBe(false);
   });
 
+  it('keeps a Codex interruption distinct from an empty reply', () => {
+    const { channel, reply } = codex();
+    channel.send('7', 'Hello');
+    reply('initialize', {});
+    reply('thread/start', { thread: { id: 't1' } });
+    channel.receive({
+      method: 'turn/completed',
+      params: { threadId: 't1', turn: { status: 'interrupted' } },
+    });
+    expect(channel.turn('7')).toMatchObject({
+      state: 'done',
+      interrupted: true,
+      stopRequested: false,
+    });
+  });
+
   it('reports a spent quota as a limit', () => {
     const { channel, reply } = codex();
     channel.send('7', 'Hello');
@@ -462,6 +612,141 @@ describe('Codex', () => {
     expect(channel.asks[1]!.detail).toContain('did not say which files');
   });
 
+  it('accepts plan replacements only for this Codex thread and turn and hides unavailable details', () => {
+    const { channel, reply } = codex();
+    channel.send('7', 'Check');
+    reply('initialize', {});
+    reply('thread/start', { thread: { id: 't1' } });
+    const say = (method: string, params: object) =>
+      channel.receive({ method, params: { threadId: 't1', turnId: 'u1', ...params } });
+    say('turn/started', { turn: { id: 'u1' } });
+    const plan = [
+      { step: 'Run checks using fixture-secret', status: 'inProgress' },
+      { step: 'Post results', status: 'pending' },
+    ];
+    channel.setSecrets(null);
+    say('turn/plan/updated', { plan });
+    expect(channel.progress).toBeUndefined();
+    channel.setSecrets(['fixture-secret']);
+    expect(channel.progress?.tasks).toEqual([
+      { text: 'Run checks using [masked]', state: 'active' },
+      { text: 'Post results', state: 'pending' },
+    ]);
+    expect(channel.open()?.acted).toBe(false);
+    expect(channel.progress?.count).toBe(0);
+    say('turn/plan/updated', { threadId: 'other', plan: [] });
+    say('turn/plan/updated', { turnId: 'other', plan: [] });
+    say('turn/plan/updated', { plan: [null, { step: 'bad status', status: 'other' }] });
+    expect(channel.progress?.tasks).toHaveLength(2);
+    say('turn/plan/updated', { plan: [{ step: 'Finish', status: 'completed' }] });
+    expect(channel.progress?.tasks).toEqual([{ text: 'Finish', state: 'done' }]);
+    say('turn/plan/updated', { plan: [] });
+    expect(channel.progress).toBeUndefined();
+    say('turn/plan/updated', { plan });
+    say('turn/completed', { turn: { id: 'u1', status: 'completed' } });
+    expect(channel.progress).toBeUndefined();
+    channel.send('8', 'Next');
+    say('turn/started', { turn: { id: 'u2' } });
+    say('turn/plan/updated', { plan });
+    expect(channel.progress).toBeUndefined();
+  });
+
+  it('ignores raw Codex items and deltas when there is no public summary', () => {
+    const { channel, reply } = codex();
+    channel.send('7', 'Check');
+    reply('initialize', {});
+    reply('thread/start', { thread: { id: 't1' } });
+    channel.receive({ method: 'turn/started', params: { threadId: 't1', turn: { id: 'u1' } } });
+    const item = { type: 'reasoning', id: 'r1', summary: [], content: ['ignored'] };
+    channel.receive({ method: 'item/started', params: { threadId: 't1', item } });
+    channel.receive({
+      method: 'item/reasoning/textDelta',
+      params: { threadId: 't1', itemId: 'r1', delta: 'ignored' },
+    });
+    expect(channel.progress?.recent[0]?.detail).toBeUndefined();
+    channel.receive({ method: 'item/completed', params: { threadId: 't1', item } });
+    expect(channel.open()?.steps).toEqual([]);
+  });
+
+  it('streams and saves Codex reasoning summaries without mixing raw reasoning', () => {
+    const { channel, reply } = codex();
+    channel.send('7', 'Check');
+    reply('initialize', {});
+    reply('thread/start', { thread: { id: 't1' } });
+    channel.receive({ method: 'turn/started', params: { threadId: 't1', turn: { id: 'u1' } } });
+    channel.receive({
+      method: 'item/started',
+      params: { threadId: 't1', item: { id: 'r1', type: 'reasoning', summary: [], content: [] } },
+    });
+    channel.receive({
+      method: 'item/reasoning/summaryTextDelta',
+      params: { threadId: 't1', turnId: 'u1', itemId: 'r1', summaryIndex: 0, delta: 'Step one.' },
+    });
+    channel.receive({
+      method: 'item/reasoning/summaryPartAdded',
+      params: { threadId: 't1', turnId: 'u1', itemId: 'r1', summaryIndex: 1 },
+    });
+    channel.receive({
+      method: 'item/reasoning/summaryTextDelta',
+      params: { threadId: 't1', turnId: 'u1', itemId: 'r1', summaryIndex: 1, delta: 'Step two.' },
+    });
+    expect(channel.progress?.recent[0]).toMatchObject({
+      id: 'r1',
+      kind: 'thinking',
+      detail: 'Step one.\n\nStep two.',
+      status: 'started',
+    });
+    channel.receive({
+      method: 'item/completed',
+      params: {
+        threadId: 't1',
+        item: { id: 'r1', type: 'reasoning', summary: ['Step one.', 'Step two.'] },
+      },
+    });
+    expect(channel.progress?.recent[0]!.status).toBe('completed');
+    expect(channel.open()?.steps).toEqual([
+      { id: 'r1', kind: 'thinking', label: 'Step one.\n\nStep two.', failed: false, error: null },
+    ]);
+  });
+
+  it('auto-accepts Codex approvals under full access while still asking user input questions', () => {
+    const out: Message[] = [];
+    const channel = new Channel();
+    channel.attach(
+      new CodexProtocol(channel, (m) => out.push(m as Message), {
+        cwd: '/x',
+        resume: null,
+        model: 'gpt-x',
+        effort: 'low',
+        sandbox: 'danger-full-access',
+        approval: 'never',
+      }),
+    );
+    const reply = (method: string, result: object) => {
+      const id = out.findLast((m) => m.method === method)!.id;
+      channel.receive({ id, result });
+    };
+    reply('initialize', {});
+    reply('thread/start', { thread: { id: 't1' } });
+    channel.receive({
+      id: 91,
+      method: 'item/commandExecution/requestApproval',
+      params: { threadId: 't1', command: 'npm test' },
+    });
+    expect(channel.asks).toEqual([]);
+    expect(out.at(-1)).toEqual({ id: 91, result: { decision: 'accept' } });
+    channel.receive({
+      id: 92,
+      method: 'item/tool/requestUserInput',
+      params: {
+        threadId: 't1',
+        questions: [{ id: 'q1', question: 'Which option?', options: [] }],
+      },
+    });
+    expect(channel.asks).toHaveLength(1);
+    expect(channel.asks[0]!.kind).toBe('question');
+  });
+
   it('refuses a request it does not know instead of leaving Codex waiting', () => {
     const { channel, out } = codex();
     channel.receive({ id: 5, method: 'item/tool/call', params: {} });
@@ -474,6 +759,14 @@ it('keeps the settings of a terminal launch', () => {
     '--model',
     'haiku',
   ]);
+  // Claude Code waits for every hook, and the connection says the same.
+  const settings = (value: object) =>
+    structuredCommand('claude', ['claude', '--settings', JSON.stringify(value), '--model', 'haiku'])
+      .argv;
+  expect(settings({ hooks: { Stop: [] }, statusLine: {} })).toEqual(
+    structuredCommand('claude', ['claude', '--model', 'haiku']).argv,
+  );
+  expect(settings({ hooks: {}, permissions: {} })).toContain('{"permissions":{}}');
   const { argv, codex: thread } = structuredCommand('codex', [
     'codex',
     '-c',
@@ -549,4 +842,186 @@ describe('a real process', () => {
     });
     expect(() => proc.channel.send('2', 'x')).toThrow('closed');
   });
+});
+
+it('keeps Claude tool, subagent and sandbox requests outside a turn command approval', () => {
+  const { channel, out } = claude();
+  const ask = (id: string, tool_name = 'Bash', extra: Message = {}, parent: string | null = null) =>
+    channel.receive({
+      type: 'control_request',
+      request_id: id,
+      parent_tool_use_id: parent,
+      request: { subtype: 'can_use_tool', tool_name, input: { command: 'npm test', ...extra } },
+    });
+  channel.send('7', 'Test', [], [], () => true);
+  ask('a');
+  expect(channel.approveCommands(channel.asks[0]!.commandChoice!, true)).toBe(true);
+  ask('b', 'PowerShell');
+  expect(out.at(-1)).toMatchObject({
+    response: { request_id: 'b', response: { behavior: 'allow' } },
+  });
+  ask('c', 'Bash', {}, 'parent');
+  ask('d', 'mcp__other__Bash');
+  ask('e', 'Bash', { dangerouslyDisableSandbox: true });
+  ask('f', 'AskUserQuestion');
+  expect(channel.asks.map((a) => a.id)).toEqual(['c', 'd', 'e', 'f']);
+  expect(channel.asks.every((a) => !a.commandChoice)).toBe(true);
+  channel.answer('e', { allow: false });
+  expect(channel.commandApproval).toBeUndefined();
+});
+
+it('keeps read-only Codex commands separate', () => {
+  const { channel, reply } = codex();
+  reply('initialize', {});
+  reply('thread/start', { thread: { id: 't1' } });
+  channel.send(
+    '7',
+    'Test',
+    [],
+    [],
+    () => true,
+    () => true,
+  );
+  channel.receive({ method: 'turn/started', params: { threadId: 't1', turn: { id: 'turn1' } } });
+  channel.receive({
+    id: 1,
+    method: 'item/commandExecution/requestApproval',
+    params: { threadId: 't1', turnId: 'turn1', command: 'npm test' },
+  });
+  expect(channel.asks).toHaveLength(1);
+  expect(channel.asks[0]?.commandChoice).toBeUndefined();
+});
+
+it('limits a Codex command approval to the active thread and turn', () => {
+  const { channel, out, reply } = codex(null, 'workspace-write');
+  reply('initialize', {});
+  reply('thread/start', { thread: { id: 't1' } });
+  channel.send('7', 'Test', [], [], () => true);
+  channel.receive({ method: 'turn/started', params: { threadId: 't1', turn: { id: 'turn1' } } });
+  const ask = (id: number, extra: Message = {}, method = 'item/commandExecution/requestApproval') =>
+    channel.receive({
+      id,
+      method,
+      params: { threadId: 't1', turnId: 'turn1', command: 'npm test', ...extra },
+    });
+  ask(5);
+  const token = channel.asks[0]!.commandChoice!;
+  expect(channel.approveCommands(token, true)).toBe(true);
+  ask(6);
+  expect(out.at(-1)).toEqual({ id: 6, result: { decision: 'accept' } });
+  ask(7, { threadId: 'sub' });
+  ask(8, { turnId: 'turn2' });
+  ask(9, { networkApprovalContext: { host: 'example.org' } });
+  ask(10, { additionalPermissions: { network: { enabled: true } } });
+  ask(11, {}, 'item/permissions/requestApproval');
+  expect(channel.asks.map((a) => a.id)).toEqual([
+    'codex-7',
+    'codex-8',
+    'codex-9',
+    'codex-10',
+    'codex-11',
+  ]);
+  channel.close();
+  expect(channel.commandApproval).toBeUndefined();
+});
+
+it('releases waiting Claude file-edit approvals when switched to full access while keeping questions', () => {
+  const { channel, out } = claude();
+  channel.send('1', 'Edit');
+  channel.receive({
+    type: 'control_request',
+    request_id: 'edit-1',
+    request: {
+      subtype: 'can_use_tool',
+      tool_name: 'Edit',
+      input: { file_path: 'a.ts', old_string: 'a', new_string: 'b' },
+    },
+  });
+  channel.receive({
+    type: 'control_request',
+    request_id: 'q-1',
+    request: {
+      subtype: 'can_use_tool',
+      tool_name: 'AskUserQuestion',
+      input: { questions: [{ question: 'Which?', options: [{ label: 'A' }] }] },
+    },
+  });
+  expect(channel.asks.map((a) => a.id)).toEqual(['edit-1', 'q-1']);
+  channel.refreshPermissions('full');
+  expect(out.at(-1)).toMatchObject({
+    response: { request_id: 'edit-1', response: { behavior: 'allow' } },
+  });
+  expect(channel.asks.map((a) => a.id)).toEqual(['q-1']);
+});
+
+it('releases waiting Codex file-edit approvals when switched to full access while keeping questions', () => {
+  const { channel, out, reply } = codex(null, 'workspace-write');
+  reply('initialize', {});
+  reply('thread/start', { thread: { id: 't1' } });
+  channel.send('1', 'Edit');
+  channel.receive({
+    id: 21,
+    method: 'item/fileChange/requestApproval',
+    params: { threadId: 't1', turnId: 'turn1', itemId: 'fc-1' },
+  });
+  channel.receive({
+    id: 22,
+    method: 'item/tool/requestUserInput',
+    params: {
+      threadId: 't1',
+      turnId: 'turn1',
+      questions: [{ id: 'q', question: 'Pick?', options: [{ label: 'A' }] }],
+    },
+  });
+  expect(channel.asks.map((a) => a.id)).toEqual(['codex-21', 'codex-22']);
+  channel.refreshPermissions('full');
+  expect(out.at(-1)).toEqual({ id: 21, result: { decision: 'accept' } });
+  expect(channel.asks.map((a) => a.id)).toEqual(['codex-22']);
+});
+
+it('steers an active Claude turn mid-flight and finishes when result names the steered wire', async () => {
+  const { channel, out } = claude();
+  channel.send('1', 'Start work');
+  const firstWire = out.at(-1)!.uuid as string;
+  channel.receive({ type: 'user', uuid: firstWire, isReplay: true });
+  expect(channel.canSteer).toBe(true);
+  const accepted = await channel.steer('Also make it blue');
+  expect(accepted).toBe(true);
+  const steeredWire = out.at(-1)!.uuid as string;
+  expect(out.at(-1)).toMatchObject({
+    type: 'user',
+    message: { role: 'user', content: [{ type: 'text', text: 'Also make it blue' }] },
+  });
+  channel.receive({
+    type: 'assistant',
+    message: { content: [{ type: 'text', text: 'Done in blue.' }] },
+  });
+  channel.receive({ type: 'result', user_message_uuids: [steeredWire] });
+  expect(channel.turn('1')).toMatchObject({ state: 'done', answer: 'Done in blue.' });
+});
+
+it('steers an active Codex turn with turn/steer and returns false if the turn already ended', async () => {
+  const { channel, out, reply } = codex();
+  reply('initialize', {});
+  reply('thread/start', { thread: { id: 't1' } });
+  channel.send('1', 'Start work');
+  reply('turn/start', {});
+  channel.receive({ method: 'turn/started', params: { threadId: 't1', turn: { id: 'turn-1' } } });
+  const steerReq = channel.steer('Also check mobile');
+  const call = out.at(-1)!;
+  expect(call).toMatchObject({
+    method: 'turn/steer',
+    params: {
+      threadId: 't1',
+      expectedTurnId: 'turn-1',
+      input: [{ type: 'text', text: 'Also check mobile' }],
+    },
+  });
+  channel.receive({ id: call.id, result: { turnId: 'turn-1' } });
+  expect(await steerReq).toBe(true);
+
+  const rejectedReq = channel.steer('Too late');
+  const call2 = out.at(-1)!;
+  channel.receive({ id: call2.id, error: { message: 'turn ended' } });
+  expect(await rejectedReq).toBe(false);
 });

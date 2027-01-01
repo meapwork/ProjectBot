@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import type { LeftOpen } from '../../../shared/team';
 import { formatRelative } from '../format';
-import { AgentAvatar } from './AgentAvatar';
+import { TeamAvatar } from './AgentAvatar';
 import { teamApi } from './teamApi';
 
 const FIRST = 3;
@@ -32,7 +32,7 @@ export function LeftOpenList({
         {(all ? items : items.slice(0, FIRST)).map((n) => (
           <li key={n.id} className="inbox-item inbox-bot">
             <div className="inbox-top">
-              <AgentAvatar id={n.agentId} size={24} />
+              <TeamAvatar id={n.agentId} size={24} />
               <Link to={`/bots?chat=${n.threadId}`} className="inbox-title" onClick={onOpen}>
                 {n.name}
               </Link>

@@ -69,6 +69,33 @@ export async function buildProgram(
 /** Something the helper would not do, by one word. */
 export class Refused extends Error {}
 
+interface HelperTimes {
+  queued?: number;
+  ms?: number;
+  ownerMs?: number;
+}
+
+/** Only fixed operation names and elapsed times belong in the development log. */
+export function slowCall(
+  what: string,
+  elapsed: number,
+  { queued, ms, ownerMs }: HelperTimes,
+): string | null {
+  if (elapsed < 500 || process.env.NODE_ENV === 'production') return null;
+  if (typeof queued !== 'number' || typeof ms !== 'number' || typeof ownerMs !== 'number')
+    return null;
+  const action =
+    /^(windows|startable|start|watch|screen|read|press|type|keys|typeHere|scrollAt|front|scroll|picture|at|clickAt)$/.test(
+      what,
+    )
+      ? what
+      : 'other';
+  const total = Math.round(elapsed);
+  const work = Math.max(0, ms - ownerMs);
+  const outside = Math.max(0, total - queued - ms);
+  return `[screen use] ${action} took ${total} ms (helper queue ${queued}, waiting for owner ${ownerMs}, Windows work ${work}, outside helper ${outside})`;
+}
+
 /** What a desktop needs of the helper. A test has one of its own. */
 export interface Hands {
   prepare?(): Promise<void>;
@@ -88,6 +115,8 @@ export class Helper implements Hands {
     number,
     {
       child: ChildProcess;
+      what: string;
+      started: number;
       done: (v: unknown) => void;
       failed: (e: Error) => void;
       timer: NodeJS.Timeout;
@@ -143,7 +172,7 @@ export class Helper implements Hands {
   }
 
   private heard(line: string): void {
-    const m = JSON.parse(line) as {
+    const m = JSON.parse(line) as HelperTimes & {
       id?: number;
       event?: string;
       ok?: unknown;
@@ -155,12 +184,15 @@ export class Helper implements Hands {
     if (!waiting) return;
     this.open.delete(m.id!);
     clearTimeout(waiting.timer);
+    const slow = slowCall(waiting.what, performance.now() - waiting.started, m);
+    if (slow) console.log(slow);
     if (m.refused) waiting.failed(new Refused(m.refused));
     else if (m.error) waiting.failed(new Error(m.error));
     else waiting.done(m.ok);
   }
 
   async ask<T>(what: string, args: Record<string, unknown> = {}): Promise<T> {
+    const started = performance.now();
     if (what === 'watch') this.watching = args.on === true;
     const child = await this.start();
     const id = ++this.next;
@@ -171,7 +203,14 @@ export class Helper implements Hands {
         failed(new Refused('slow'));
         child.kill();
       }, ANSWER_MS);
-      this.open.set(id, { child, done: done as (v: unknown) => void, failed, timer });
+      this.open.set(id, {
+        child,
+        what,
+        started,
+        done: done as (v: unknown) => void,
+        failed,
+        timer,
+      });
       child.stdin!.write(`${JSON.stringify({ ...args, id, do: what })}\n`);
     });
   }

@@ -27,6 +27,26 @@ const SOURCES: Record<string, { from: string; docUrl: string }> = {
     from: 'the GitHub releases of google-antigravity/antigravity-cli',
     docUrl: 'https://github.com/google-antigravity/antigravity-cli#readme',
   },
+  muse: {
+    from: 'the Meta Muse Code stable release channel',
+    docUrl: 'https://dev.meta.ai/docs/muse-code',
+  },
+  copilot: {
+    from: 'the GitHub releases of github/copilot-cli',
+    docUrl: 'https://github.com/github/copilot-cli#readme',
+  },
+  cline: {
+    from: 'the npm package cline',
+    docUrl: 'https://github.com/cline/cline#readme',
+  },
+  devin: {
+    from: 'the Cognition Devin CLI release manifest',
+    docUrl: 'https://devin.ai',
+  },
+  mistral: {
+    from: 'the GitHub releases of mistralai/mistral-vibe',
+    docUrl: 'https://github.com/mistralai/mistral-vibe#readme',
+  },
 };
 
 /** The recipe for a provider on a platform (pure but for the app's folder). */

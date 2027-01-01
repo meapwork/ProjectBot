@@ -28,14 +28,22 @@ self.addEventListener('activate', (event) =>
     ]),
   ),
 );
-// The page writes here while an answer is still coming (a terminal, say), so that a browser does not take
-// this worker for idle and end it. Nothing is done with what it writes.
-self.addEventListener('message', () => {});
+// A reload can leave the opening page without a controller even with this worker active.
+// The other messages just keep the worker awake while an answer is still coming.
+self.addEventListener('message', (event) => {
+  if (
+    event.data?.t === 'claim' &&
+    event.source?.url &&
+    new URL(event.source.url).pathname === SHELL
+  )
+    event.waitUntil(self.clients.claim());
+});
 
 async function shell() {
   const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
   return (
     pages.find((page) => new URL(page.url).pathname === SHELL && page.frameType === 'top-level') ??
+    pages.find((page) => new URL(page.url).pathname === SHELL) ??
     null
   );
 }
@@ -144,12 +152,17 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   // Other sites, and this place's own page with its files and addresses, are asked as usual.
   if (url.origin !== self.location.origin || url.pathname.startsWith('/__pb/')) return;
-  // The app lives inside the page that holds the connection. On its own in a tab it would have none: that
-  // page is told where to go by the part after the #.
+  // The app lives inside projectbot.me/app, which frames this computer's shell. A top-level navigation here
+  // (for instance opening a link in a new tab) goes straight back to projectbot.me/app so the address bar
+  // never shows the computer's random subdomain.
   if (request.mode === 'navigate' && request.destination === 'document') {
     const page = url.pathname + url.search;
-    const to = page === '/' || url.pathname.startsWith('/api/') ? SHELL : `${SHELL}#${page}`;
-    return event.respondWith(Response.redirect(to, 302));
+    const keep = page === '/' || url.pathname.startsWith('/api/') ? '' : `#${page}`;
+    const parts = self.location.host.split('.');
+    const host = parts[0];
+    const account = `${self.location.protocol}//${parts.slice(1).join('.')}/app`;
+    const query = /^[a-z2-9]{16}$/.test(host) ? `?open=${host}` : '';
+    return event.respondWith(Response.redirect(`${account}${query}${keep}`, 302));
   }
   // Only the app's files are kept, and only when the page did not ask for them anew. What is under /api/ is
   // the owner's data: it is asked for every time and kept nowhere.

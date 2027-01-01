@@ -49,7 +49,7 @@ export function AppsPanel({ projectId, agents }: { projectId: number; agents: Te
     <section className="panel" aria-label="Other apps">
       <div className="panel-header">
         <LinkIcon size={16} className="team-head-icon" />
-        <h1>Other apps</h1>
+        <h2>Other apps</h2>
         <button type="button" className="btn btn-sm btn-primary" onClick={() => setEditing('new')}>
           <PlusIcon size={14} /> Add an app
         </button>

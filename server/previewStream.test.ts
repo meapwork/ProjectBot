@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Cdp, PreviewCapture } from './previewCapture.js';
+import { BrowserInputError, keyEvent, parseInput } from './browser/input.js';
+import type { PipeSession } from './browser/pipe.js';
+import type { PreviewCapture } from './previewCapture.js';
 import { PreviewError } from './preview.js';
 import {
   FEED_WINDOW,
@@ -9,8 +11,6 @@ import {
   Stream,
   feedEvent,
   imageMime,
-  keyEvent,
-  parseInput,
   parseOpen,
   parseSeq,
   parseSize,
@@ -23,7 +23,7 @@ const blocked = new Set([5480, 5181]);
 function fakeStream(
   send: (method: string, params?: unknown) => Promise<unknown> = async () => ({}),
 ): Stream {
-  const cdp = { on() {}, send, close() {} } as unknown as Cdp;
+  const cdp = { on() {}, send, close() {} } as unknown as PipeSession;
   const open = { port: 3000, path: '/', width: 800, height: 600, scale: 1, dark: false };
   const state = {
     url: 'http://127.0.0.1:3000/',
@@ -34,7 +34,16 @@ function fakeStream(
     width: 800,
     height: 600,
   };
-  return new Stream('s1', 3000, cdp, 't1', 'http://127.0.0.1:9', () => blocked, open, state);
+  return new Stream(
+    's1',
+    3000,
+    cdp,
+    't1',
+    async () => undefined,
+    () => blocked,
+    open,
+    state,
+  );
 }
 
 /** A new picture, the way the screencast handler stores one. */
@@ -125,11 +134,20 @@ describe('picture quality (PM-730)', () => {
         return {};
       },
       close() {},
-    } as unknown as Cdp;
+    } as unknown as PipeSession;
     const open = { port: 3000, path: '/', width: 800, height: 600, scale: 1, dark: false };
-    const stream = new Stream('s1', 3000, cdp, 't1', 'http://127.0.0.1:9', () => blocked, open, {
-      ...fakeStream().state,
-    });
+    const stream = new Stream(
+      's1',
+      3000,
+      cdp,
+      't1',
+      async () => undefined,
+      () => blocked,
+      open,
+      {
+        ...fakeStream().state,
+      },
+    );
     stream.onFrame('UklGRmotion');
     await vi.advanceTimersByTimeAsync(STILL_SLOW_LINK_MS + 10);
     // Settled: the screencast restarts in its exact mode, and its first frame is the still.
@@ -382,16 +400,16 @@ describe('parseOpen', () => {
 
 describe('parseInput', () => {
   it('refuses an empty or oversized batch and unknown events', () => {
-    expect(() => parseInput({ events: [] })).toThrow(PreviewError);
-    expect(() => parseInput(null)).toThrow(PreviewError);
+    expect(() => parseInput({ events: [] })).toThrow(BrowserInputError);
+    expect(() => parseInput(null)).toThrow(BrowserInputError);
     const many = Array.from({ length: 65 }, () => ({ type: 'text', text: 'a' }));
-    expect(() => parseInput({ events: many })).toThrow(PreviewError);
-    expect(() => parseInput({ events: [{ type: 'eval', code: '1' }] })).toThrow(PreviewError);
+    expect(() => parseInput({ events: many })).toThrow(BrowserInputError);
+    expect(() => parseInput({ events: [{ type: 'eval', code: '1' }] })).toThrow(BrowserInputError);
     expect(() => parseInput({ events: [{ type: 'key', kind: 'down', key: '' }] })).toThrow(
-      PreviewError,
+      BrowserInputError,
     );
     expect(() => parseInput({ events: [{ type: 'text', text: 'x'.repeat(10_001) }] })).toThrow(
-      PreviewError,
+      BrowserInputError,
     );
   });
 
@@ -450,7 +468,11 @@ describe('PreviewStreams', () => {
       available: true,
       acquire: async () => {
         holds++;
-        return 'http://127.0.0.1:1';
+        return {
+          createPage: async () => {
+            throw new Error('No page');
+          },
+        };
       },
       release: () => {
         holds--;
@@ -468,7 +490,11 @@ describe('PreviewStreams', () => {
       available: true,
       acquire: async () => {
         asked = true;
-        return 'http://127.0.0.1:1';
+        return {
+          createPage: async () => {
+            throw new Error('No page');
+          },
+        };
       },
       release: () => undefined,
     } as unknown as PreviewCapture;

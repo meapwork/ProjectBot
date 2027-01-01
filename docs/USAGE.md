@@ -1,12 +1,56 @@
 # Usage
 
-Settings, Usage shows two things: how much of its plan every login has used, and what the bots and subagents used.
+Open **Settings, AI providers & usage** to see each provider's current limits beside the report for
+your bots. On a phone, the report follows the tool list. Changing the report period leaves
+the current limits alone.
+
+Choose **Today**, **Last 7 days** or **Last 30 days**. The totals count turns and separate
+new input, cached input and written tokens. The daily chart stacks new input and written
+tokens by tool. **View breakdown** groups the totals by bot, project or model. The period
+and grouping stay in the link. **View usage report** in the drawer takes you back to the
+report even if you scrolled away. Both `/settings#usage` and the old `/settings?tab=usage`
+open the report with its breakdown.
 
 ## Limits
 
-Each login has its own card, read the way `docs/TEAM.md` describes (`server/accounts/usage.ts`).
-"Next" marks the login that new work without a chosen login starts on. It is asked of the same code that picks it
-(`AccountService.pick`), but does not know of a login that is resting after a failure.
+**Next login** shows up to two of the login's limits on each tool row. The percentages are
+how much of the plan has been used. **All logins** replaces those meters with every signed-in
+login's readings, reset times and any error from the last check. The switch stays at the top
+as you scroll. This browser tab remembers your choice when you return from a tool.
+Choose **Next login** to return to the compact list. When the whole pool is at its limit,
+the row names one member and shows its own readings, preferring the nearest upcoming reset.
+Only a login the server selected for new work has a **Next** badge under **All logins**.
+**Reset** means the old window has ended and a fresh reading is due. **Refresh limits**
+asks the providers again. Billed API keys have no plan meter. Settings and the drawer
+show the percentage used, including on narrow screens. The rings in
+the phone's Bots list show the percentage left.
+
+In the model picker, **Account** lists the percentage left in each current window for
+each login. A [green dot](screenshots/account-plan.png) means every reported window has
+allowance left. A gray dot means at least one is empty or the allowance could not be confirmed.
+A weekly balance alone cannot override a spent five-hour limit. **Awaiting update** means
+a reset has passed. The available count includes only green logins in the pool. A login
+outside the pool can still be chosen by hand. Extra credits appear separately.
+**Usage unknown** means there is no reading yet. The warning beside the tool appears
+only when the selected login or every eligible member of its pool is low.
+
+Open a provider to check a sign-in. **Signed in · Checking usage…** means the login is saved
+and the first reading is on its way. **Signed in · Usage unavailable** means the provider
+could not return a reading. Leave the page open to see the result of a retry. A missing
+reading on its own is no reason to sign in again.
+
+**Google verification required** keeps an Antigravity login out of the pool. Verify the
+account with Google, then choose **Check it now**. Allow a minute between checks. A
+successful reading restores the same login, including the bots pinned to it.
+
+Choosing a model saves its name even when the tool would pick it automatically. If an
+older choice has no name, the picker shows the tool's current model when known. A pool
+whose logins disagree shows the tool name until you choose a model.
+
+**Next** marks the login that new work without a chosen login starts on. It comes from
+`AccountService.pick`. An empty pool has no Next marker. A login waiting for removal stays
+visible and takes no new work. A chat may have its own pin or
+a temporary hold after a provider refusal. See [Pool accounts](TEAM.md#pool-accounts).
 
 The provider's own answer is the only source, for every screen and for the choice of the next model. It is asked through
 the tool, without a message, in the login's own folder (`server/accounts/probe.ts`):
@@ -63,5 +107,8 @@ without a turn, or with the same total as before, is not added.
   its total. An Antigravity without `--output-format` still works, with its tokens unknown.
 - OpenCode's events leave out the helpers it starts itself, so each is asked for with `opencode export` after the run.
   They count under the model of the subagent. For a bot on OpenCode helpers are off.
+- A turn is listed under the model that was chosen. When Claude Code says that only others ran, it is listed under the
+  busiest of those (`listedModel`, PM-1931). Codex says when it gives a turn to another model (`model/rerouted`), and that
+  one is listed. Antigravity, Grok and OpenCode do not say which model answered.
 - There is no price. Most logins are subscriptions, and what a tool calls cost is its list price.
 - Work in terminals is not in it, and nothing from before this was added.

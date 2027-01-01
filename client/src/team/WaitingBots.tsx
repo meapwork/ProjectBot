@@ -1,7 +1,7 @@
 import { Link } from 'react-router';
 import type { Waiting } from '../../../shared/team';
 import { formatRelative, formatReset } from '../format';
-import { AgentAvatar } from './AgentAvatar';
+import { TeamAvatar } from './AgentAvatar';
 import { AskCard } from './AskCard';
 
 const WORDS = { asks: 'Needs you', stuck: 'Can’t go on', news: 'New answer' };
@@ -37,7 +37,7 @@ export function WaitingBots({
         {items.map((w) => (
           <li key={w.key} className="inbox-item inbox-bot">
             <div className="inbox-top">
-              <AgentAvatar id={w.agentId} size={24} />
+              <TeamAvatar id={w.agentId} size={24} />
               <Link to={waitingPath(w)} className="inbox-title" onClick={onOpen}>
                 {w.name}
               </Link>

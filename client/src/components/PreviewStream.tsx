@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { frameUrl, useBrowserInput } from './useBrowserInput';
 import type { PreviewStreamState } from '../../../shared/types';
 import { api } from '../api';
 import type { PreviewTarget } from './previewTabs';
@@ -23,31 +24,6 @@ export interface StreamControl {
   run(action: StreamAction): void;
 }
 
-/** Modifier bits as the DevTools protocol numbers them: Alt 1, Ctrl 2, Meta 4, Shift 8. */
-export function modifiersOf(e: {
-  altKey: boolean;
-  ctrlKey: boolean;
-  metaKey: boolean;
-  shiftKey: boolean;
-}): number {
-  return (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
-}
-
-/** A point on the shown image, in the stream's CSS pixels. */
-export function toStreamPoint(
-  clientX: number,
-  clientY: number,
-  box: { left: number; top: number; width: number; height: number },
-  size: { width: number; height: number },
-): { x: number; y: number } {
-  const x = ((clientX - box.left) / Math.max(1, box.width)) * size.width;
-  const y = ((clientY - box.top) / Math.max(1, box.height)) * size.height;
-  return {
-    x: Math.round(Math.min(size.width, Math.max(0, x))),
-    y: Math.round(Math.min(size.height, Math.max(0, y))),
-  };
-}
-
 /** The path of a page address on this computer ("/docs?a=1"); null if it is not one. */
 export function streamPath(url: string): string | null {
   try {
@@ -70,12 +46,6 @@ export interface FeedFrame {
 /** The page's cursor as the panel shows it: a plain CSS keyword, else the arrow. */
 export function streamCursor(cursor: string | undefined): string {
   return cursor && /^[a-z-]{1,24}$/.test(cursor) ? cursor : 'default';
-}
-
-/** A frame's data URL; an unexpected type is read as JPEG, never passed through. */
-export function frameUrl(frame: { image: string; mime?: string }): string {
-  const mime = /^image\/(webp|png|jpeg)$/.test(frame.mime ?? '') ? frame.mime : 'image/jpeg';
-  return `data:${mime};base64,${frame.image}`;
 }
 
 /** Splits server-sent events off the front of `buffer`: the frames found and what is left. */
@@ -108,113 +78,6 @@ const ACK_EVERY_MS = 40;
 /** Retry a lost acknowledgement without waiting for the server's two-second escape frame. */
 const ACK_RETRY_MS = 200;
 const ACK_RETRY_MAX_MS = 1_000;
-/** Input posts are gathered this long, so a burst of keys goes in one post. */
-const INPUT_FLUSH_MS = 8;
-/**
- * Input posts on their way at once; more wait (and merge) until one answers. With the feed and
- * one acknowledgement, this leaves a connection spare of the 6 a browser keeps over HTTP/1.1.
- */
-const INPUT_IN_FLIGHT = 3;
-/** Over HTTP/2 or 3 (Cloudflare serves those) requests share one connection: more may travel. */
-const INPUT_IN_FLIGHT_MULTIPLEXED = 8;
-
-/** How many input posts may travel at once, by the protocol this page came over. */
-export function inputInFlight(
-  protocol: string = (
-    performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined
-  )?.nextHopProtocol ?? '',
-): number {
-  return /^h[23]/.test(protocol) ? INPUT_IN_FLIGHT_MULTIPLEXED : INPUT_IN_FLIGHT;
-}
-
-const BUTTONS = ['left', 'middle', 'right'] as const;
-/** A touch that moves this far is a scroll, not a tap. */
-const TAP_SLOP = 8;
-const MOVE_EVERY_MS = 50;
-
-type Pending = Record<string, unknown> & { type: string; kind?: string };
-
-/**
- * Sends input without waiting for the previous post (PM-727): each post carries a sequence number
- * and the server runs them in that order. Up to INPUT_IN_FLIGHT posts travel at once; beyond that
- * input waits, and moves waiting to go are merged into the newest, so a slow connection never
- * builds a backlog of pointer positions.
- */
-export class InputQueue {
-  private pending: Pending[] = [];
-  private inFlight = 0;
-  private timer: ReturnType<typeof setTimeout> | null = null;
-  private seq = 0;
-  private seqFor: string | null = null;
-  private editableSeq = 0;
-  private limit: number | null = null;
-  constructor(
-    private id: () => string | null,
-    private onEditable: (editable: boolean) => void,
-    private send: (
-      id: string,
-      events: Pending[],
-      seq: number,
-    ) => Promise<{ editable: boolean | null }> = api.previewStreamInput,
-    /** Posts on their way at once; by default as many as the connection allows. */
-    atOnce: number | null = null,
-  ) {
-    this.limit = atOnce;
-  }
-
-  push(event: Pending): void {
-    const last = this.pending[this.pending.length - 1];
-    if (
-      event.type === 'mouse' &&
-      event.kind === 'move' &&
-      last?.type === 'mouse' &&
-      last.kind === 'move'
-    )
-      this.pending[this.pending.length - 1] = event;
-    else if (event.type === 'wheel' && last?.type === 'wheel')
-      this.pending[this.pending.length - 1] = {
-        ...event,
-        deltaX: Number(last.deltaX) + Number(event.deltaX),
-        deltaY: Number(last.deltaY) + Number(event.deltaY),
-      };
-    else this.pending.push(event);
-    this.timer ??= setTimeout(() => {
-      this.timer = null;
-      this.flush();
-    }, INPUT_FLUSH_MS);
-  }
-
-  private flush(): void {
-    const id = this.id();
-    this.limit ??= inputInFlight();
-    if (!id || this.pending.length === 0 || this.inFlight >= this.limit) return;
-    // A reopened stream is a new browser tab here, numbered from 1 again.
-    if (id !== this.seqFor) {
-      this.seqFor = id;
-      this.seq = 0;
-    }
-    const seq = ++this.seq;
-    const batch = this.pending.splice(0, 64);
-    this.inFlight++;
-    this.send(id, batch, seq)
-      .then(({ editable }) => {
-        // Only the newest answer says where the focus is now.
-        if (editable !== null && seq > this.editableSeq) {
-          this.editableSeq = seq;
-          this.onEditable(editable);
-        }
-      })
-      .catch(() => {
-        // A closed stream reopens through the frame loop; input sent meanwhile is dropped.
-      })
-      .finally(() => {
-        this.inFlight--;
-        this.flush();
-      });
-    if (this.pending.length) this.flush();
-  }
-}
-
 const isDark = () => document.documentElement.dataset.theme === 'dark';
 
 export function PreviewStream({
@@ -236,7 +99,6 @@ export function PreviewStream({
   onLoaded: (tabId: string) => void;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
-  const keysRef = useRef<HTMLTextAreaElement>(null);
   const idRef = useRef<string | null>(null);
   const stateRef = useRef<PreviewStreamState | null>(null);
   /** The page to reopen on: where the stream last was, else the tab's own address. */
@@ -247,42 +109,14 @@ export function PreviewStream({
   const [attempt, setAttempt] = useState(0);
   /** A buffered connection uses long-poll until the tab reconnects or becomes visible again. */
   const feedBuffered = useRef(false);
-  const touch = useRef<{
-    x: number;
-    y: number;
-    lastY: number;
-    lastX: number;
-    moved: boolean;
-  } | null>(null);
-  const lastMove = useRef(0);
-  /** The last press, to count double and triple clicks (a PointerEvent's `detail` is always 0). */
-  const lastPress = useRef({ at: 0, x: 0, y: 0, count: 0 });
-  /**
-   * A touch screen opens its keyboard only from a focus() inside the tap itself, and whether the
-   * tap hit a text field is known only after the browser answers. So a "Keyboard" button appears
-   * then, and tapping it opens the keyboard.
-   */
-  const [offerKeys, setOfferKeys] = useState(false);
   const [visible, setVisible] = useState(() => !document.hidden);
-  const queue = useRef<InputQueue | null>(null);
-  queue.current ??= new InputQueue(
-    () => idRef.current,
-    (editable) => {
-      if (!matchMedia('(pointer: coarse)').matches) return;
-      setOfferKeys(editable);
-      if (!editable) keysRef.current?.blur();
-    },
-  );
-
-  /** Counts a press as the 1st, 2nd or 3rd of a quick series at about the same place. */
-  const clickCount = (x: number, y: number) => {
-    const now = performance.now();
-    const last = lastPress.current;
-    const series = now - last.at < 400 && Math.hypot(x - last.x, y - last.y) < 4;
-    const count = series ? Math.min(3, last.count + 1) : 1;
-    lastPress.current = { at: now, x, y, count };
-    return count;
-  };
+  const input = useBrowserInput({
+    box: boxRef,
+    id: useCallback(() => idRef.current, []),
+    size: useCallback(() => stateRef.current, []),
+    send: api.previewStreamInput,
+    mode: shown && visible ? 'owner' : 'idle',
+  });
 
   const report = (full: PreviewStreamState) => {
     // The page's cursor goes straight onto the panel (PM-730); the workspace never sees it, so
@@ -597,148 +431,6 @@ export function PreviewStream({
     };
   }, [shown]);
 
-  // Wheel needs a non-passive listener to keep the page around it from scrolling.
-  useEffect(() => {
-    const box = boxRef.current;
-    if (!box) return;
-    const onWheel = (e: WheelEvent) => {
-      const state = stateRef.current;
-      if (!state) return;
-      e.preventDefault();
-      const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? state.height : 1;
-      const p = toStreamPoint(e.clientX, e.clientY, box.getBoundingClientRect(), state);
-      queue.current!.push({
-        type: 'wheel',
-        ...p,
-        deltaX: e.deltaX * unit,
-        deltaY: e.deltaY * unit,
-        modifiers: modifiersOf(e),
-      });
-    };
-    box.addEventListener('wheel', onWheel, { passive: false });
-    return () => box.removeEventListener('wheel', onWheel);
-  }, []);
-
-  type Pointer = Pick<
-    PointerEvent,
-    'clientX' | 'clientY' | 'button' | 'buttons' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'
-  >;
-  const mouse = (kind: 'down' | 'up' | 'move', e: Pointer, clickCount = 1) => {
-    const state = stateRef.current;
-    const box = boxRef.current;
-    if (!state || !box) return;
-    const p = toStreamPoint(e.clientX, e.clientY, box.getBoundingClientRect(), state);
-    queue.current!.push({
-      type: 'mouse',
-      kind,
-      ...p,
-      button: kind === 'move' ? 'none' : (BUTTONS[e.button] ?? 'left'),
-      buttons: e.buttons,
-      clickCount: kind === 'move' ? 0 : clickCount,
-      modifiers: modifiersOf(e),
-    });
-  };
-
-  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    if (e.pointerType === 'mouse') {
-      keysRef.current?.focus({ preventScroll: true });
-      e.currentTarget.setPointerCapture(e.pointerId);
-      mouse('down', e, clickCount(e.clientX, e.clientY));
-      return;
-    }
-    setOfferKeys(false);
-    touch.current = {
-      x: e.clientX,
-      y: e.clientY,
-      lastX: e.clientX,
-      lastY: e.clientY,
-      moved: false,
-    };
-  };
-  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === 'mouse') {
-      const now = performance.now();
-      if (now - lastMove.current < MOVE_EVERY_MS && e.buttons === 0) return;
-      lastMove.current = now;
-      mouse('move', e);
-      return;
-    }
-    const t = touch.current;
-    const state = stateRef.current;
-    const box = boxRef.current;
-    if (!t || !state || !box) return;
-    if (!t.moved && Math.hypot(e.clientX - t.x, e.clientY - t.y) < TAP_SLOP) return;
-    t.moved = true;
-    // A finger drag scrolls the page under it, the way it would on the phone itself.
-    const scale = state.height / Math.max(1, box.clientHeight);
-    const p = toStreamPoint(t.x, t.y, box.getBoundingClientRect(), state);
-    queue.current!.push({
-      type: 'wheel',
-      ...p,
-      deltaX: (t.lastX - e.clientX) * scale,
-      deltaY: (t.lastY - e.clientY) * scale,
-      modifiers: 0,
-    });
-    t.lastX = e.clientX;
-    t.lastY = e.clientY;
-  };
-  const onPointerUp = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === 'mouse') {
-      mouse('up', e, lastPress.current.count || 1);
-      return;
-    }
-    const t = touch.current;
-    touch.current = null;
-    if (!t || t.moved) return;
-    // A tap is a left click where the finger was.
-    const tap = {
-      clientX: t.x,
-      clientY: t.y,
-      button: 0,
-      buttons: 1,
-      altKey: false,
-      ctrlKey: false,
-      metaKey: false,
-      shiftKey: false,
-    };
-    const count = clickCount(t.x, t.y);
-    mouse('move', tap);
-    mouse('down', tap, count);
-    mouse('up', { ...tap, buttons: 0 }, count);
-  };
-
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    const modifiers = modifiersOf(e);
-    const command = e.ctrlKey || e.metaKey;
-    // Typed characters arrive through `input` (which also covers phone keyboards and IMEs).
-    if (e.key.length === 1 && !command) return;
-    if (e.key === 'Unidentified' || e.key === 'Process' || e.nativeEvent.isComposing) return;
-    // Paste reads the clipboard here and sends the text.
-    if (command && e.key.toLowerCase() === 'v') return;
-    e.preventDefault();
-    queue.current!.push({
-      type: 'key',
-      kind: 'down',
-      key: e.key,
-      code: e.code,
-      keyCode: e.keyCode,
-      modifiers,
-    });
-  };
-  const onKeyUp = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key.length === 1 && !(e.ctrlKey || e.metaKey)) return;
-    if (e.key === 'Unidentified' || e.key === 'Process') return;
-    queue.current!.push({
-      type: 'key',
-      kind: 'up',
-      key: e.key,
-      code: e.code,
-      keyCode: e.keyCode,
-      modifiers: modifiersOf(e),
-    });
-  };
-
   return (
     <div
       ref={boxRef}
@@ -747,46 +439,18 @@ export function PreviewStream({
       aria-labelledby={`preview-tab-${tabId}`}
       aria-label={title}
       className={`preview-frame preview-stream${shown ? '' : ' is-hidden'}`}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onPointerCancel={() => {
-        touch.current = null;
-      }}
-      onContextMenu={(e) => e.preventDefault()}
+      {...input.pointer}
     >
       <div ref={screenRef} className="preview-stream-screen" />
 
-      <textarea
-        ref={keysRef}
-        className="preview-stream-keys"
-        aria-label={`Type into ${title}`}
-        autoCapitalize="none"
-        autoCorrect="off"
-        spellCheck={false}
-        onKeyDown={onKeyDown}
-        onKeyUp={onKeyUp}
-        onInput={(e) => {
-          const text = e.currentTarget.value;
-          e.currentTarget.value = '';
-          if (text) queue.current!.push({ type: 'text', text: text.replace(/\n/g, '') });
-        }}
-        onPaste={(e) => {
-          e.preventDefault();
-          const text = e.clipboardData.getData('text/plain');
-          if (text) queue.current!.push({ type: 'text', text: text.slice(0, 10_000) });
-        }}
-      />
-      {offerKeys && (
+      <textarea className="preview-stream-keys" aria-label={`Type into ${title}`} {...input.keys} />
+      {input.offerKeys && (
         <button
           type="button"
           className="btn btn-sm preview-stream-type"
           onPointerDown={(e) => e.stopPropagation()}
           onPointerUp={(e) => e.stopPropagation()}
-          onClick={() => {
-            keysRef.current?.focus({ preventScroll: true });
-            setOfferKeys(false);
-          }}
+          onClick={input.showKeyboard}
         >
           Keyboard
         </button>

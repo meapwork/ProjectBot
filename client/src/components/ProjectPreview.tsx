@@ -614,8 +614,7 @@ export function PreviewWorkspace() {
   );
 
   const runCommand = (command: TabCommand, id: string) => {
-    const index = state.tabs.findIndex((t) => t.id === id);
-    const tab = state.tabs[index];
+    const tab = state.tabs.find((t) => t.id === id);
     if (!tab) return;
     if (command === 'new-right') newTab(id);
     else if (command === 'reload') dispatch({ type: 'reload', id });
@@ -625,8 +624,6 @@ export function PreviewWorkspace() {
     else if (command === 'close') dispatch({ type: 'close', id });
     else if (command === 'close-others') dispatch({ type: 'closeOthers', id });
     else if (command === 'close-right') dispatch({ type: 'closeRight', id });
-    else if (command === 'move-left') dispatch({ type: 'move', id, to: index - 1 });
-    else if (command === 'move-right') dispatch({ type: 'move', id, to: index + 1 });
     else if (command === 'copy') {
       const t = targetOf(tab);
       // Clipboard access can be refused (it needs a secure page and a gesture): then nothing happens.
@@ -1034,8 +1031,8 @@ export function PreviewWorkspace() {
               strokeLinejoin="round"
               aria-hidden="true"
             >
-              <path d="M12.034 12.681a.498.498 0 0 1 .647-.647l9 3.5a.5.5 0 0 1-.033.943l-3.444 1.068a1 1 0 0 0-.66.66l-1.067 3.443a.5.5 0 0 1-.943.033z" />
-              <path d="M5 3a2 2 0 0 0-2 2M19 3a2 2 0 0 1 2 2M5 21a2 2 0 0 1-2-2M9 3h1M9 21h2M14 3h1M3 9v1M21 9v2M3 14v1" />
+              <path d="M6.2 3.4 20 11l-6.2 1.4-2.4 6z" />
+              <path d="M5.5 3.5h2M16.5 3.5h2M5.5 20.5h2M16.5 20.5h2M3.5 5.5v2M20.5 5.5v2M3.5 16.5v2M20.5 16.5v2" />
             </svg>
           </button>
           <button

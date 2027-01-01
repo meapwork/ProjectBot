@@ -171,13 +171,14 @@ function setup() {
     };
   }
 
+  const tokenOf = (url: string | null) => new URL(url!).hash.slice('#connect='.length);
+
   /** This computer linked to the account of that address, with opening turned on. */
   async function ready(email = 'owner@example.com') {
     const who = await person(email);
     const status = await link.begin('Desk');
-    await who.post('/api/link/approve', { code: status.code });
-    await vi.waitFor(() => expect(link.status().state).toBe('approved'));
-    await link.confirm();
+    await who.post('/api/link/approve', { token: tokenOf(status.connectUrl) });
+    await vi.waitFor(() => expect(link.status().state).toBe('linked'));
     await open.turnOn();
     await link.ping();
     await vi.waitFor(async () => expect((await open.status()).connected).toBe(true));
@@ -258,9 +259,10 @@ describe('opening a computer from the site', () => {
     const who = await s.person('owner@example.com');
     await expect(s.open.turnOn()).rejects.toThrow(/Link this computer/);
     const status = await s.link.begin('Desk');
-    await who.post('/api/link/approve', { code: status.code });
-    await vi.waitFor(() => expect(s.link.status().state).toBe('approved'));
-    await s.link.confirm();
+    await who.post('/api/link/approve', {
+      token: new URL(status.connectUrl!).hash.slice('#connect='.length),
+    });
+    await vi.waitFor(() => expect(s.link.status().state).toBe('linked'));
     await s.link.ping();
     expect((await s.open.status()).state).toBe('off');
     expect(s.dials).toHaveLength(0);
@@ -482,6 +484,23 @@ describe('opening a computer from the site', () => {
     await new Promise((r) => setTimeout(r, 100));
     expect(s.dials.slice(before).filter((d) => !d.closed)).toHaveLength(0);
     expect(await s.open.status()).toMatchObject({ state: 'off', connected: false });
+  });
+
+  it('connects again by itself after its socket dies, with no toggle from the owner', async () => {
+    const s = setup();
+    const { who, id } = await s.ready();
+    const before = s.dials.length;
+    // The way to the site drops, as a network change or a closed laptop lid does it.
+    s.dials.at(-1)!.close();
+    await vi.waitFor(() => expect(s.dials.length).toBeGreaterThan(before));
+    await vi.waitFor(async () => expect((await s.open.status()).connected).toBe(true));
+    // And a browser still gets the app over the new connection.
+    const again = await s.arrive(who, id);
+    const one = await again.dial();
+    await one.opened;
+    await one.tunnel.hello();
+    expect((await one.tunnel.enter({ label: 'Edge on Windows' })).t).toBe('ok');
+    expect((await s.get(one.tunnel, { path: '/' })).status).toBe(200);
   });
 
   it('knows a sign-in again, tells of another one, and shuts out the one it is told to', async () => {
@@ -721,12 +740,54 @@ describe('who the site lets through to a computer', () => {
     );
     expect(await to('/')).toBe('/__pb/open');
     expect(await to('/project/3', { 'Sec-Fetch-Dest': 'script' })).toBe(404);
+    // Only a missed page GET in the app frame can be tried again. No private path in the reply.
+    const frame = { 'Sec-Fetch-Dest': 'iframe' };
+    for (const path of ['/', '/bots?chat=7']) {
+      const missed = await s.site(new Request(origin + path, { headers: frame }));
+      expect(missed.status).toBe(404);
+      expect(missed.headers.get('Content-Type')).toContain('text/html');
+      expect(missed.headers.get('Cache-Control')).toBe('no-store');
+      expect(missed.headers.get('Content-Security-Policy')).toContain("default-src 'none'");
+      expect(missed.headers.get('Content-Security-Policy')).toContain(
+        `frame-ancestors 'self' ${SITE}`,
+      );
+      const page = await missed.text();
+      expect(page).toContain('data-pb-missed');
+      expect(page).not.toMatch(/<script|chat=7|There is nothing at this address/);
+    }
+    for (const path of ['/api', '/api/me', '/__pb', '/__pb/nothing', '//other.test/x', '/bots']) {
+      const other = await s.site(
+        new Request(origin + path, { headers: frame, method: path === '/bots' ? 'POST' : 'GET' }),
+      );
+      expect(other.status).toBe(404);
+      expect(other.headers.get('Content-Type')).toContain('application/json');
+    }
     expect(await to('/api/health')).toBe(404);
     expect(await to('/__pb/nothing')).toBe(404);
     expect(await to('//elsewhere.example/x')).toBe(404);
     expect((await s.site(new Request(`${SITE}/open`))).status).toBe(404);
+    const host = new URL(origin).hostname.split('.')[0]!;
+    expect((await who.me()).computers[0]).toMatchObject({ id, opens: true, host });
+    // Top-level visits to the computer's shell go back to projectbot.me/app so the address bar stays clean.
+    const topLevel = await s.site(
+      new Request(`${origin}/__pb/open`, { headers: { 'Sec-Fetch-Dest': 'document' } }),
+    );
+    expect(topLevel.status).toBe(302);
+    expect(topLevel.headers.get('Location')).toBe(`${SITE}/app?open=${host}`);
+    expect(topLevel.headers.get('Referrer-Policy')).toBe('no-referrer');
+    const framedShell = await s.site(
+      new Request(`${origin}/__pb/open`, { headers: { 'Sec-Fetch-Dest': 'iframe' } }),
+    );
+    expect(framedShell.status).toBe(200);
+    expect(framedShell.headers.get('Content-Security-Policy')).toContain(`frame-ancestors ${SITE}`);
     const shell = await s.site(new Request(`${origin}/__pb/open`));
-    expect(shell.headers.get('Content-Security-Policy')).toContain("frame-ancestors 'none'");
+    expect(shell.headers.get('Content-Security-Policy')).toContain(`frame-ancestors ${SITE}`);
+    const appSub = await s.site(new Request(`${SITE}/app/board`));
+    expect(appSub.status).toBe(200);
+    expect(appSub.headers.get('Content-Security-Policy')).toContain(
+      'frame-src https://*.projectbot.me',
+    );
+    expect(appSub.headers.get('Content-Security-Policy')).toContain("frame-ancestors 'none'");
     expect(
       (await s.site(new Request(`${origin}/__pb/sw.js`))).headers.get('Service-Worker-Allowed'),
     ).toBe('/');
@@ -821,9 +882,10 @@ describe('a webhook from the internet', () => {
     };
     const who = await s.person('owner@example.com');
     const status = await s.link.begin('Desk');
-    await who.post('/api/link/approve', { code: status.code });
-    await vi.waitFor(() => expect(s.link.status().state).toBe('approved'));
-    await s.link.confirm();
+    await who.post('/api/link/approve', {
+      token: new URL(status.connectUrl!).hash.slice('#connect='.length),
+    });
+    await vi.waitFor(() => expect(s.link.status().state).toBe('linked'));
     await vi.waitFor(() => expect(s.open.hookBase()).not.toBeNull());
     await vi.waitFor(() => expect(s.dials.at(-1)?.onmessage).toBeTruthy());
     await new Promise((resolve) => setTimeout(resolve, 20));

@@ -1,11 +1,13 @@
 import { isNoAnswer } from '../lib/ask';
-import { compareNames } from '../../../shared/names';
+import { compareNames, nameKey } from '../../../shared/names';
 import { ProjectOfChat } from '../components/namedFiles';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import type { Room } from '../../../shared/rooms';
 import { botsBeside, type ProjectTeam, type TeamAgent } from '../../../shared/team';
 import { api } from '../api';
+import { isRemoteClient } from '../remote';
+import { useShortcut } from '../shortcuts';
 import { ConfirmDelete } from '../components/ConfirmDelete';
 import { ContextMenu, type ContextMenuItem } from '../components/ContextMenu';
 import { Dropdown } from '../components/Dropdown';
@@ -17,11 +19,13 @@ import {
   ChannelIcon,
   ChevronRightIcon,
   ClockIcon,
+  CloseIcon,
   ExternalLinkIcon,
   EyeIcon,
   EyeOffIcon,
   FolderIcon,
   KeyIcon,
+  MonitorIcon,
   MoreVerticalIcon,
   PencilIcon,
   PinIcon,
@@ -44,6 +48,10 @@ import { AgentDialog, blank, STARTERS } from './AgentDialog';
 import { BotFolder } from './BotFolder';
 import { BotFolderDialog } from './BotFolderDialog';
 import { AgentRow } from './AgentRow';
+import { TeamPictures } from './AgentAvatar';
+import { PhoneNewThread } from './PhoneBots';
+import { PhoneLimits } from './PhoneLimits';
+import { usePhone } from './usePhone';
 import { RulesDialog } from './BotRules';
 import { Activity, Conversation } from './Conversation';
 import { RoomDialog } from './RoomDialog';
@@ -55,6 +63,7 @@ import { ToolsPanel } from './ToolsPanel';
 import { SaveSignIn, VaultPanel } from './VaultPanel';
 import { useProjectNames } from './useProjectNames';
 import './team.css';
+import './phone.css';
 
 // Needed once in a while, so not loaded with the page.
 const AddProjectDialog = lazy(() =>
@@ -112,6 +121,38 @@ function readListHidden(): boolean {
   }
 }
 
+/** A poll started before a save can arrive after the refreshed bot list. */
+function useTeamList(projectId: number | null, visible: boolean) {
+  const [teams, setTeams] = useState<ProjectTeam[] | null>(cache.get(projectId) ?? null);
+  const [error, setError] = useState('');
+  const issued = useRef(0);
+  const applied = useRef(0);
+  const load = useCallback(async () => {
+    const revision = ++issued.current;
+    try {
+      const read =
+        projectId === null
+          ? await teamApi.teams()
+          : await Promise.all([teamApi.team(projectId), teamApi.rooms(projectId)]).then(
+              ([agents, rooms]) => [{ projectId, projectName: '', agents, rooms }],
+            );
+      if (revision < applied.current) return;
+      applied.current = revision;
+      const now = keepSame(cache.get(projectId), read);
+      cache.set(projectId, now);
+      setTeams(now);
+      setError('');
+    } catch (e) {
+      if (revision === issued.current && !isNoAnswer(e)) setError((e as Error).message);
+    }
+  }, [projectId]);
+  useEffect(() => {
+    if (!visible) return;
+    return serialPoll(load, POLL_MS, { pauseWhenHidden: true });
+  }, [visible, load]);
+  return { teams, error, setError, load };
+}
+
 /**
  * The bots as a chat app: who there is on the left, one conversation on the right. It shows one
  * project, or with `projectId` null every project that has bots.
@@ -123,8 +164,7 @@ export function TeamPanel({ projectId, visible }: { projectId: number | null; vi
     threadId: number;
     url: string;
   } | null>(null);
-  const [teams, setTeams] = useState<ProjectTeam[] | null>(cache.get(projectId) ?? null);
-  const [error, setError] = useState('');
+  const { teams, error, setError, load } = useTeamList(projectId, visible);
   const [editing, setEditing] = useState<{ agent: TeamAgent | null; projectId: number } | null>(
     null,
   );
@@ -141,6 +181,11 @@ export function TeamPanel({ projectId, visible }: { projectId: number | null; vi
   const [folderFor, setFolderFor] = useState<{ agent: TeamAgent; team: ProjectTeam } | null>(null);
   const [deletingRoom, setDeletingRoom] = useState<Room | null>(null);
   const filterInput = useRef<HTMLInputElement>(null);
+  const groups = useRef<HTMLDivElement>(null);
+  const phone = usePhone();
+  useEffect(() => {
+    if (groups.current) groups.current.scrollTop = 0;
+  }, [listFilter, filterQuery]);
   const filterToggle = useRef<HTMLButtonElement>(null);
   const closeRowMenu = useCallback(() => setRowMenu(null), []);
   const setListHidden = (next: boolean) => {
@@ -158,42 +203,22 @@ export function TeamPanel({ projectId, visible }: { projectId: number | null; vi
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
 
-  const load = useCallback(async () => {
-    try {
-      const read =
-        projectId === null
-          ? await teamApi.teams()
-          : await Promise.all([teamApi.team(projectId), teamApi.rooms(projectId)]).then(
-              ([agents, rooms]) => [{ projectId, projectName: '', agents, rooms }],
-            );
-      const now = keepSame(cache.get(projectId), read);
-      cache.set(projectId, now);
-      setTeams(now);
-      setError('');
-    } catch (e) {
-      // The bar at the top says that already.
-      if (!isNoAnswer(e)) setError((e as Error).message);
-    }
-  }, [projectId]);
-  useEffect(() => {
-    if (!visible) return;
-    return serialPoll(load, POLL_MS, { pauseWhenHidden: true });
-  }, [visible, load]);
-
   /** Three bots that already know how to share work, on a CLI this computer has. */
   const startTeam = async (project: number) => {
     setStarting(true);
     try {
       const installed = (await api.listProviders()).filter((p) => p.available).map((p) => p.id);
-      const model = await teamApi.newBotModel();
-      if (!model) throw new Error('No AI tool is installed yet. Open Settings to add one.');
+      const { botPlan, effectiveBot } = await teamApi.projectDefaults(project);
+      if (!effectiveBot) throw new Error('No AI tool is installed yet. Open Settings to add one.');
       for (const { name, title, instructions } of STARTERS)
         await teamApi.createAgent(project, {
           ...blank,
           name,
           title,
           instructions,
-          targets: [model],
+          targets: botPlan?.targets ?? [effectiveBot],
+          switchAtPercent: botPlan?.switchAtPercent ?? null,
+          inheritModels: true,
         });
       // The bots are ready to talk to; the subagents may take a moment longer.
       await load();
@@ -253,7 +278,11 @@ export function TeamPanel({ projectId, visible }: { projectId: number | null; vi
       return next;
     });
   };
-  const openThread = (thread: number) => open({ thread });
+  const [leftUnread, setLeftUnread] = useState<number | null>(null);
+  const openThread = (thread: number) => {
+    setLeftUnread(null);
+    open({ thread });
+  };
   const saveSignIn = (projectId: number) => (agentId: number, threadId: number, url: string) =>
     setSignIn({ projectId, agentId, threadId, url });
 
@@ -272,12 +301,72 @@ export function TeamPanel({ projectId, visible }: { projectId: number | null; vi
       undefined,
     );
   // A phone shows the list alone. A conversation behind it would count as read.
-  const beside = !window.matchMedia?.('(max-width: 768px)').matches;
   const first = all.find((x) => x.thread.id === kept && !x.thread.archived) ?? latest;
   const shown =
-    view || room ? undefined : (chosen ?? (wanted === null && beside ? first : undefined));
+    view || room ? undefined : (chosen ?? (wanted === null && !phone ? first : undefined));
+  if (leftUnread !== null && (!visible || leftUnread !== shown?.thread.id)) setLeftUnread(null);
+  const reading = leftUnread === shown?.thread.id ? undefined : shown?.thread.id;
   const keep = wanted === null ? (first?.thread.id ?? null) : null;
   if (keep !== kept) setKept(keep);
+
+  // Own the list action while Bots is on screen, before the project drawer's fallback.
+  const stepBot = (by: 1 | -1) => {
+    if (
+      listHidden ||
+      root.current?.closest('[inert]') ||
+      document.activeElement?.closest('.xterm') ||
+      [...document.querySelectorAll('[role="dialog"], [role="menu"], [role="listbox"]')].some(
+        (popup) => !popup.closest('[hidden]') && (popup.checkVisibility?.() ?? true),
+      )
+    )
+      return false;
+    const rows = [
+      ...(groups.current?.querySelectorAll<HTMLButtonElement>('button[data-bot-id]') ?? []),
+    ].filter((row) => !row.closest('details:not([open])') && (row.checkVisibility?.() ?? true));
+    if (!rows.length) return false;
+    const at = rows.findIndex((row) => row.hasAttribute('aria-current'));
+    const next = at < 0 ? (by === 1 ? 0 : rows.length - 1) : (at + by + rows.length) % rows.length;
+    const row = rows[next]!;
+    if (next !== at) row.click();
+    row.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    return true;
+  };
+  useShortcut('list.next', () => stepBot(1), visible && !phone);
+  useShortcut('list.previous', () => stepBot(-1), visible && !phone);
+
+  const sendingContinue = useRef(false);
+  useEffect(() => {
+    if (!visible || phone) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.repeat || e.isComposing) return;
+      if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
+      if (document.querySelector('dialog[open], [role="dialog"]')) return;
+      const target = e.target as HTMLElement | null;
+      if (e.key === 'Enter' && shown) {
+        if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
+          if (target.value.trim().length > 0) return;
+        } else if (target instanceof HTMLSelectElement || target?.isContentEditable) {
+          return;
+        }
+        if (target?.closest('.xterm') || sendingContinue.current) return;
+        e.preventDefault();
+        e.stopPropagation();
+        sendingContinue.current = true;
+        void teamApi
+          .send(shown.thread.id, 'continue')
+          .then(() => {
+            setLeftUnread((id) => (id === shown.thread.id ? null : id));
+            return load();
+          })
+          .catch((err: Error) => setError(err.message))
+          .finally(() => {
+            sendingContinue.current = false;
+          });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [visible, phone, shown, load, setError]);
 
   if (!teams)
     return error ? (
@@ -295,19 +384,21 @@ export function TeamPanel({ projectId, visible }: { projectId: number | null; vi
     else if (command === 'open') void navigate(`/projects/${project}?tab=overview`);
     else open({ view: command, projectId: project });
   };
-  const row = (team: ProjectTeam) => (agent: TeamAgent) => (
-    <li key={agent.id}>
-      <AgentRow
-        agent={agent}
-        current={shown?.agent.id === agent.id}
-        reading={shown?.thread.id}
-        onOpen={openThread}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          setRowMenu({ kind: 'agent', agent, team, x: e.clientX, y: e.clientY });
-        }}
-      />
-    </li>
+  const botButton = (team: ProjectTeam, agent: TeamAgent, shortcut = false) => (
+    <AgentRow
+      key={agent.id}
+      pinnedIn={shortcut ? team.projectName : undefined}
+      agent={agent}
+      phone={phone}
+      search={phone && activeFilter === 'all' ? needle : undefined}
+      current={shown?.agent.id === agent.id}
+      reading={reading}
+      onOpen={openThread}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setRowMenu({ kind: 'agent', agent, team, x: e.clientX, y: e.clientY });
+      }}
+    />
   );
   const roomItem = (r: Room) => (
     <li key={roomKey(r.id)}>
@@ -324,34 +415,49 @@ export function TeamPanel({ projectId, visible }: { projectId: number | null; vi
   );
 
   const unreadCount =
-    agents.filter((a) => agentUnread(a, shown?.thread.id) > 0).length +
+    agents.filter((a) => agentUnread(a, reading) > 0).length +
     rooms.filter((r) => r !== room && r.unread > 0).length;
   const needsYouCount =
     agents.filter(agentNeedsYou).length + rooms.filter((r) => r.needsYou).length;
   const activeFilter: ListFilter =
     listFilter === 'needs-you' && needsYouCount === 0 ? 'all' : listFilter;
-  const needle = filterQuery.trim().toLowerCase();
+  const needle = nameKey(filterQuery.trim());
+  const creating = phone && needle.startsWith('@');
   const isFiltering = activeFilter !== 'all' || needle !== '';
+  const pins = isFiltering
+    ? []
+    : teams.flatMap((team) =>
+        team.agents
+          .filter((agent) => agent.place === 'pinned')
+          .map((agent) => botButton(team, agent, true)),
+      );
 
   const agentMatches = (agent: TeamAgent, projectName: string) => {
-    if (activeFilter === 'unread' && agentUnread(agent, shown?.thread.id) === 0) return false;
+    if (activeFilter === 'unread' && agentUnread(agent, reading) === 0) return false;
     if (activeFilter === 'needs-you' && !agentNeedsYou(agent)) return false;
     if (!needle) return true;
-    return `${agent.name} ${agent.title} ${agent.folder ?? ''} ${projectName}`
-      .toLowerCase()
-      .includes(needle);
+    return (
+      nameKey(`${agent.name} ${agent.title} ${agent.folder ?? ''} ${projectName}`).includes(
+        needle,
+      ) ||
+      (phone &&
+        agent.threads.some((t) => !t.archived && t.last && nameKey(t.last.text).includes(needle)))
+    );
   };
   const roomMatches = (r: Room, projectName: string) => {
     if (activeFilter === 'unread' && (r === room || r.unread === 0)) return false;
     if (activeFilter === 'needs-you' && !r.needsYou) return false;
     if (!needle) return true;
-    return `${r.name} ${r.purpose} ${r.members.map((m) => m.name).join(' ')} ${projectName}`
-      .toLowerCase()
-      .includes(needle);
+    return (
+      nameKey(
+        `${r.name} ${r.purpose} ${r.members.map((m) => m.name).join(' ')} ${projectName}`,
+      ).includes(needle) ||
+      (phone && !!r.last && nameKey(r.last.text).includes(needle))
+    );
   };
 
   const list = (team: ProjectTeam) => {
-    const renderRow = row(team);
+    const renderRow = (agent: TeamAgent) => <li key={agent.id}>{botButton(team, agent)}</li>;
     if (isFiltering) {
       const matchedRooms = team.rooms.filter((r) => roomMatches(r, team.projectName));
       const matchedAgents = team.agents.filter((a) => agentMatches(a, team.projectName));
@@ -363,23 +469,19 @@ export function TeamPanel({ projectId, visible }: { projectId: number | null; vi
         </ul>
       );
     }
-    const hidden = team.agents.filter((a) => isPutAway(a, shown?.thread.id));
-    const pinned = team.agents.filter((a) => a.place === 'pinned');
+    const hidden = team.agents.filter((a) => isPutAway(a, reading));
     const others = team.agents.filter((a) => a.place !== 'pinned' && !hidden.includes(a));
     const folders = new Map<string, TeamAgent[]>();
     const loose = others.filter((a) => {
-      if (!a.folder || needsAttention(a, shown?.thread.id)) return true;
+      if (!a.folder || needsAttention(a, reading)) return true;
       const group = folders.get(a.folder) ?? [];
       group.push(a);
       folders.set(a.folder, group);
       return false;
     });
-    const separatePinned = pinned.length > 0 && team.rooms.length + loose.length + folders.size > 0;
     return (
       <>
-        {separatePinned && <ul className="team-pinned-list">{pinned.map(renderRow)}</ul>}
         <ul>
-          {!separatePinned && pinned.map(renderRow)}
           {team.rooms.map(roomItem)}
           {loose.map(renderRow)}
         </ul>
@@ -463,6 +565,33 @@ export function TeamPanel({ projectId, visible }: { projectId: number | null; vi
     </>
   );
   const hasAny = agents.length + rooms.length > 0;
+  const searchButton = hasAny && (
+    <button
+      ref={filterToggle}
+      type="button"
+      className={`icon-round${showFilter || filterQuery ? ' is-active' : ''}`}
+      aria-label="Filter bots"
+      title={phone ? 'Search or type @ to start a thread' : 'Filter bots and channels'}
+      aria-pressed={showFilter}
+      onClick={() => {
+        if (showFilter || filterQuery) {
+          setShowFilter(false);
+          setFilterQuery('');
+        } else setShowFilter(true);
+      }}
+    >
+      <SearchIcon size={18} />
+    </button>
+  );
+  const startThread = async (agent: TeamAgent) => {
+    const { id } = await teamApi.createThread(agent.id);
+    await load();
+    if (creating) {
+      setFilterQuery('');
+      setShowFilter(false);
+    }
+    openThread(id);
+  };
   const rowAct = async (action: () => Promise<unknown>) => {
     try {
       await action();
@@ -472,7 +601,7 @@ export function TeamPanel({ projectId, visible }: { projectId: number | null; vi
     }
   };
   return (
-    <>
+    <TeamPictures teams={teams}>
       <div
         ref={root}
         onFocus={(e) => {
@@ -483,38 +612,24 @@ export function TeamPanel({ projectId, visible }: { projectId: number | null; vi
         <aside className="team-list" aria-label="Bots">
           <div className="team-list-head">
             <h2>Bots</h2>
-            {hasAny && (
-              <>
-                <button
-                  ref={filterToggle}
-                  type="button"
-                  className={`icon-round${showFilter || filterQuery ? ' is-active' : ''}`}
-                  aria-label="Filter bots"
-                  title="Filter bots and channels"
-                  aria-pressed={showFilter}
-                  onClick={() => {
-                    if (showFilter) {
-                      setShowFilter(false);
-                      setFilterQuery('');
-                    } else setShowFilter(true);
-                  }}
-                >
-                  <SearchIcon size={18} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-round team-list-toggle"
-                  aria-label="Hide bot list"
-                  title="Hide bot list"
-                  onClick={() => setListHidden(true)}
-                >
-                  <SidebarIcon size={18} />
-                </button>
-              </>
+            {phone && visible && wanted === null && <PhoneLimits />}
+            {!phone && searchButton}
+            {hasAny && !phone && (
+              <button
+                type="button"
+                className="icon-round team-list-toggle"
+                aria-label="Hide bot list"
+                title="Hide bot list"
+                onClick={() => setListHidden(true)}
+              >
+                <SidebarIcon size={18} />
+              </button>
             )}
             <button
               type="button"
               className="btn btn-sm btn-primary"
+              aria-label="New bot"
+              title="New bot"
               onClick={() =>
                 setEditing({
                   agent: null,
@@ -522,7 +637,7 @@ export function TeamPanel({ projectId, visible }: { projectId: number | null; vi
                 })
               }
             >
-              <PlusIcon size={14} /> New bot
+              <PlusIcon size={14} /> <span>New bot</span>
             </button>
             {projectId !== null && (
               <ProjectMenu
@@ -532,14 +647,19 @@ export function TeamPanel({ projectId, visible }: { projectId: number | null; vi
               />
             )}
           </div>
-          {hasAny && showFilter && (
+          {hasAny && (showFilter || filterQuery) && (
             <div className="team-list-search">
+              {phone && <SearchIcon size={18} />}
               <input
                 ref={filterInput}
                 type="search"
                 className="input"
-                aria-label="Filter bots and channels"
-                placeholder="Filter bots and channels"
+                aria-label={
+                  phone ? 'Search or type @ to start a thread' : 'Filter bots and channels'
+                }
+                placeholder={
+                  phone ? 'Search or type @ to start a thread' : 'Filter bots and channels'
+                }
                 value={filterQuery}
                 onChange={(e) => setFilterQuery(e.target.value)}
                 onKeyDown={(e) => {
@@ -552,39 +672,60 @@ export function TeamPanel({ projectId, visible }: { projectId: number | null; vi
                   }
                 }}
               />
+              {phone && (
+                <button
+                  type="button"
+                  className="icon-round"
+                  aria-label={filterQuery ? 'Clear search' : 'Close search'}
+                  onClick={() => {
+                    if (filterQuery) {
+                      setFilterQuery('');
+                      filterInput.current?.focus();
+                    } else {
+                      setShowFilter(false);
+                      filterToggle.current?.focus();
+                    }
+                  }}
+                >
+                  <CloseIcon size={18} />
+                </button>
+              )}
             </div>
           )}
-          {hasAny && (
-            <div className="team-list-filters" role="group" aria-label="Filter bots">
-              <button
-                type="button"
-                className="team-filter-chip"
-                aria-pressed={activeFilter === 'all'}
-                onClick={() => setListFilter('all')}
-              >
-                All
-              </button>
-              <button
-                type="button"
-                className="team-filter-chip"
-                aria-pressed={activeFilter === 'unread'}
-                onClick={() => setListFilter('unread')}
-              >
-                <span>Unread</span>
-                {unreadCount > 0 && <span className="team-filter-count">{unreadCount}</span>}
-              </button>
-              {needsYouCount > 0 && (
+          {hasAny && !creating && (
+            <div className="team-filter-bar" role="group" aria-label="Filter bots">
+              <div className="team-list-filters">
                 <button
                   type="button"
                   className="team-filter-chip"
-                  aria-pressed={activeFilter === 'needs-you'}
-                  onClick={() => setListFilter('needs-you')}
+                  aria-pressed={activeFilter === 'all'}
+                  onClick={() => setListFilter('all')}
                 >
-                  <span className="team-needs-dot" aria-hidden="true" />
-                  <span>Needs you</span>
-                  <span className="team-filter-count">{needsYouCount}</span>
+                  All
                 </button>
-              )}
+                <button
+                  type="button"
+                  className="team-filter-chip"
+                  aria-pressed={activeFilter === 'unread'}
+                  onClick={() => setListFilter('unread')}
+                >
+                  <span>Unread</span>
+                  {unreadCount > 0 && <span className="team-filter-count">{unreadCount}</span>}
+                </button>
+                {needsYouCount > 0 && (
+                  <button
+                    type="button"
+                    className="team-filter-chip"
+                    aria-pressed={activeFilter === 'needs-you'}
+                    onClick={() => setListFilter('needs-you')}
+                  >
+                    <span className="team-needs-dot" aria-hidden="true" />
+                    <span>Needs you</span>
+                    <span className="team-filter-count">{needsYouCount}</span>
+                  </button>
+                )}
+              </div>
+              {phone && searchButton}
             </div>
           )}
           {error && (
@@ -592,32 +733,43 @@ export function TeamPanel({ projectId, visible }: { projectId: number | null; vi
               {error}
             </div>
           )}
-          <div className="team-groups">
-            {hasGroups
-              ? projectId !== null
-                ? singleGroup
-                : renderedGroups
-              : isFiltering && (
-                  <div className="team-filter-empty">
-                    <p>
-                      {needle
-                        ? `Nothing matches “${filterQuery.trim()}”.`
-                        : activeFilter === 'unread'
-                          ? 'No unread messages.'
-                          : 'Nothing needs you right now.'}
-                    </p>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => {
-                        setListFilter('all');
-                        setFilterQuery('');
-                      }}
-                    >
-                      Show all
-                    </button>
-                  </div>
-                )}
+          <div className="team-groups" ref={groups}>
+            {pins.length > 0 && (
+              <div className="team-pinned-bots" role="group" aria-label="Pinned bots">
+                {pins}
+              </div>
+            )}
+            {creating ? (
+              <PhoneNewThread teams={teams} query={needle.slice(1).trim()} onStart={startThread} />
+            ) : hasGroups ? (
+              projectId !== null ? (
+                singleGroup
+              ) : (
+                renderedGroups
+              )
+            ) : (
+              isFiltering && (
+                <div className="team-filter-empty">
+                  <p>
+                    {needle
+                      ? `Nothing matches “${filterQuery.trim()}”.`
+                      : activeFilter === 'unread'
+                        ? 'No unread messages.'
+                        : 'Nothing needs you right now.'}
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      setListFilter('all');
+                      setFilterQuery('');
+                    }}
+                  >
+                    Show all
+                  </button>
+                </div>
+              )
+            )}
           </div>
         </aside>
 
@@ -642,20 +794,35 @@ export function TeamPanel({ projectId, visible }: { projectId: number | null; vi
               role="region"
               aria-label={VIEW_NAMES[view]}
             >
-              {(view === 'vault' || view === 'tools') && (
+              {(view === 'vault' || view === 'tools') && isRemoteClient() && (
                 <div className="view-head">
                   {viewBack}
                   {view === 'vault' ? <KeyIcon size={16} /> : <PlugIcon size={16} />}
                   <strong>{VIEW_NAMES[view]}</strong>
                 </div>
               )}
-              {view === 'vault' ? (
+              {(view === 'vault' || view === 'tools') && isRemoteClient() ? (
+                <div className="empty">
+                  <MonitorIcon size={28} />
+                  <h2>Manage on your computer</h2>
+                  <p>
+                    {view === 'vault' ? 'Manage sign-ins and keys' : 'Connect tools and apps'} on
+                    the computer running ProjectBot. Open the project menu and choose{' '}
+                    {VIEW_NAMES[view]}.
+                  </p>
+                  <button type="button" className="btn" onClick={() => open(null)}>
+                    Show bots
+                  </button>
+                </div>
+              ) : view === 'vault' ? (
                 <VaultPanel
+                  back={viewBack}
                   projectId={viewOf}
                   agents={agents.filter((a) => a.projectId === viewOf)}
                 />
               ) : view === 'tools' ? (
                 <ToolsPanel
+                  back={viewBack}
                   projectId={viewOf}
                   agents={agents.filter((a) => a.projectId === viewOf)}
                   onVault={() => open({ view: 'vault', projectId: viewOf })}
@@ -702,6 +869,8 @@ export function TeamPanel({ projectId, visible }: { projectId: number | null; vi
                 agents={agents.filter((a) => a.projectId === shown.agent.projectId)}
                 thread={shown.thread}
                 visible={visible}
+                leftUnread={leftUnread === shown.thread.id}
+                onLeaveUnread={setLeftUnread}
                 find={find}
                 showList={showListButton}
                 onSelectThread={openThread}
@@ -774,11 +943,7 @@ export function TeamPanel({ projectId, visible }: { projectId: number | null; vi
               onPick={(command) => {
                 setRowMenu(null);
                 if (command === 'new')
-                  void rowAct(async () => {
-                    const { id } = await teamApi.createThread(target.id);
-                    await load();
-                    openThread(id);
-                  });
+                  void startThread(target).catch((e: Error) => setError(e.message));
                 else if (command === 'pin' || command === 'hide') {
                   const place = command === 'pin' ? 'pinned' : 'hidden';
                   void rowAct(() =>
@@ -881,7 +1046,7 @@ export function TeamPanel({ projectId, visible }: { projectId: number | null; vi
         />
       )}
       {rules !== null && <RulesDialog projectId={rules} onClose={() => setRules(null)} />}
-    </>
+    </TeamPictures>
   );
 }
 
@@ -920,11 +1085,16 @@ function ProjectMenu({
       icon: <ClockIcon />,
       divider: channels,
     },
-    { command: 'vault', label: 'Vault', sub: 'Website sign-ins and keys', icon: <KeyIcon /> },
+    {
+      command: 'vault',
+      label: 'Vault',
+      sub: isRemoteClient() ? 'Manage on your computer' : 'Website sign-ins and keys',
+      icon: <KeyIcon />,
+    },
     {
       command: 'tools',
       label: 'Tools and other apps',
-      sub: 'Connect programs and services',
+      sub: isRemoteClient() ? 'Manage on your computer' : 'Connect programs and services',
       icon: <PlugIcon />,
     },
     {

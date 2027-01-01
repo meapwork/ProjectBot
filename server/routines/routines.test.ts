@@ -116,6 +116,47 @@ function world(runCheck?: CheckRunner, projectRoot = 'C:/shop') {
   };
 }
 
+it('goes on with a run that the app cut off when a missed one would be made up for', () => {
+  const daily: Schedule = { kind: 'days', time: '09:00', days: [0, 1, 2, 3, 4, 5, 6] };
+  const w = world();
+  const cut = (schedule: Schedule, catchUp = true) => {
+    const { id } = w.routines.create({
+      agentId: w.atlas.id,
+      roomId: null,
+      title: 'Check',
+      task: 'Look for new orders',
+      schedule,
+      active: true,
+      catchUp,
+    });
+    if (schedule.kind === 'web') w.routines.runNow(id);
+    else w.pass(Date.parse(w.get(id).nextAt!) - w.now());
+    return { id, on: w.team.runGoesOn(w.message(id).id) };
+  };
+  const { id, on } = cut(daily);
+  expect(on).toBe(true);
+  // Sent again by the owner, it is the same run.
+  w.end(id, 'interrupted', null);
+  const again = w.team.retry(w.message(id).id);
+  w.pass(MIN);
+  expect(w.get(id).runs[0]).toMatchObject({ status: 'running' });
+  w.team.store.patchMessage(again.id, { status: 'completed', answer: 'Three orders.' });
+  w.pass(MIN);
+  expect(w.get(id).runs).toMatchObject([{ status: 'done' }]);
+
+  const nine = new Date(w.now() + 30 * MIN).toISOString();
+  expect(cut({ kind: 'once', at: nine }).on).toBe(true);
+  expect(cut({ kind: 'every', minutes: 60 }).on).toBe(false);
+  // What it was called with does not come a second time.
+  expect(cut({ kind: 'web' }).on).toBe(true);
+  expect(cut(daily, false).on).toBe(false);
+  // The next one is near.
+  const late = cut(daily);
+  w.pass(23.5 * 60 * MIN);
+  expect(w.team.runGoesOn(w.message(late.id).id)).toBe(false);
+  expect(w.team.runGoesOn(9999)).toBe(false);
+});
+
 describe('nextTime', () => {
   const at = (d: number, h: number, m = 0) => new Date(2027, 0, d, h, m).getTime();
   it('finds the next chosen day at that time', () => {
@@ -608,6 +649,22 @@ describe('the clock', () => {
     expect(w.get(r.id).schedule.kind).toBe('every');
     w.routines.update(r.id, { steps: [], schedule: { kind: 'web' } });
     expect(() => w.routines.update(r.id, { steps: ['Review'] })).toThrow('one bot');
+  });
+
+  it('starts nothing by itself while a drive is nearly full, and goes on once there is room', () => {
+    const w = world();
+    const r = w.make({ kind: 'every', minutes: 60 });
+    let hold: string | null = 'A drive of this computer was nearly full';
+    w.routines.onHold = () => hold;
+    w.pass(60 * MIN);
+    expect(w.get(r.id).runs).toMatchObject([{ status: 'skipped', note: hold }]);
+    // The owner's own start is not held.
+    w.routines.runNow(r.id);
+    expect(w.get(r.id).runs[0]?.status).toBe('running');
+    w.end(r.id);
+    hold = null;
+    w.pass(60 * MIN);
+    expect(w.get(r.id).runs.filter((x) => x.status === 'running')).toHaveLength(1);
   });
 
   it('never runs a routine twice at once', () => {
@@ -1678,5 +1735,361 @@ describe('check scripts', () => {
         schedule: { kind: 'every', minutes: 60 },
       }),
     ).toThrow(/unrecognized_key|Only the owner/);
+  });
+
+  it('routes multi-way conditional branches and converging steps via stepLinks', () => {
+    const w = world();
+    const forge = w.bot('Forge');
+    const r = w.routines.create({
+      agentId: w.atlas.id,
+      roomId: null,
+      title: 'Triage flow',
+      task: 'Classify the issue',
+      steps: ['Fix bug', 'Update docs', 'Post summary'],
+      stepAgents: [forge.id, null, forge.id],
+      stepLinks: [
+        { from: 0, when: 'BUG', to: 1 },
+        { from: 0, when: 'DOCS', to: 2 },
+        { from: 0, to: null },
+        { from: 1, to: 3 },
+      ],
+      schedule: { kind: 'every', minutes: 60 },
+      active: true,
+    });
+
+    // BUG branch: 0 -> 1 (Forge) -> 3 (Forge)
+    w.routines.runNow(r.id);
+    w.end(r.id, 'completed', 'Found a crash.\nBUG');
+    w.routines.tick();
+    const bugStep2 = w.team.store.history(
+      (
+        w.db
+          .prepare('SELECT id FROM team_threads WHERE agent_id = ? AND title = ?')
+          .get(forge.id, 'Triage flow') as { id: number }
+      ).id,
+    )[0]!;
+    expect(bugStep2.body).toContain('Previous step from Atlas:');
+    expect(bugStep2.body).toContain('Fix bug');
+    expect(w.get(r.id).runs[0]?.path).toEqual([0, 1]);
+    (
+      w.team as unknown as {
+        finish: (m: unknown, s: string, a: string | null, r: string | null) => void;
+      }
+    ).finish(bugStep2, 'completed', 'Patched.', null);
+    w.routines.tick();
+    expect(w.get(r.id).runs[0]?.path).toEqual([0, 1, 3]);
+    const forgeThread = (
+      w.db
+        .prepare('SELECT id FROM team_threads WHERE agent_id = ? AND title = ?')
+        .get(forge.id, 'Triage flow') as { id: number }
+    ).id;
+    const summaryMsg = w.team.store.history(forgeThread).at(-1)!;
+    expect(summaryMsg.body).toBe('Post summary');
+    (
+      w.team as unknown as {
+        finish: (m: unknown, s: string, a: string | null, r: string | null) => void;
+      }
+    ).finish(summaryMsg, 'completed', 'Summary posted.', null);
+    w.routines.tick();
+    expect(w.get(r.id).runs[0]).toMatchObject({ status: 'done', note: null, path: [0, 1, 3] });
+
+    // DOCS branch: 0 -> 2 (Atlas) -> 3 (Forge)
+    w.routines.runNow(r.id);
+    w.end(r.id, 'completed', 'Readme typo.\nDOCS');
+    w.routines.tick();
+    expect(w.get(r.id).runs[0]?.path).toEqual([0, 2]);
+    expect(w.message(r.id).body).toBe('Update docs');
+    w.end(r.id, 'completed', 'Updated README.');
+    w.routines.tick();
+    expect(w.get(r.id).runs[0]?.path).toEqual([0, 2, 3]);
+    const summaryMsg2 = w.team.store.history(forgeThread).at(-1)!;
+    expect(summaryMsg2.body).toContain('Previous step from Atlas:');
+    expect(summaryMsg2.body).toContain('Post summary');
+    (
+      w.team as unknown as {
+        finish: (m: unknown, s: string, a: string | null, r: string | null) => void;
+      }
+    ).finish(summaryMsg2, 'completed', 'Done.', null);
+    w.routines.tick();
+    expect(w.get(r.id).runs[0]).toMatchObject({ status: 'done', note: null, path: [0, 2, 3] });
+
+    // Default end branch (no error note)
+    w.routines.runNow(r.id);
+    w.end(r.id, 'completed', 'Nothing to triage.');
+    w.routines.tick();
+    expect(w.get(r.id).runs[0]).toMatchObject({ status: 'done', note: null, path: [0] });
+  });
+
+  it('supports conditional branching on later steps and review skip over stepLinks', () => {
+    const w = world();
+    const r = w.routines.create({
+      agentId: w.atlas.id,
+      roomId: null,
+      title: 'Later branch',
+      task: 'Step one',
+      steps: ['Step two', 'Step three', 'Step four'],
+      stepLinks: [
+        { from: 1, when: 'SKIP', to: 3 },
+        { from: 2, to: null },
+      ],
+      reviewSteps: true,
+      schedule: { kind: 'every', minutes: 60 },
+      active: true,
+    });
+    w.routines.runNow(r.id);
+    w.end(r.id, 'completed', 'ok');
+    w.routines.tick();
+    const p1 = w.get(r.id).pendingStep!;
+    expect(p1).toMatchObject({ step: 1, task: 'Step two' });
+    w.routines.decideStep(r.id, { run: p1.run, after: p1.after, proceed: true });
+    w.end(r.id, 'completed', 'done\nSKIP');
+    w.routines.tick();
+    const p2 = w.get(r.id).pendingStep!;
+    expect(p2).toMatchObject({ step: 3, task: 'Step four' });
+    w.routines.decideStep(r.id, { run: p2.run, after: p2.after, proceed: true });
+    w.end(r.id, 'completed', 'finished');
+    w.routines.tick();
+    expect(w.get(r.id).runs[0]).toMatchObject({ status: 'done', path: [0, 1, 3] });
+
+    // Non-matching Step 2 falls through to Step 3, which ends via { from: 2, to: null }
+    w.routines.runNow(r.id);
+    w.end(r.id, 'completed', 'ok');
+    w.routines.tick();
+    const p3 = w.get(r.id).pendingStep!;
+    w.routines.decideStep(r.id, { run: p3.run, after: p3.after, proceed: true });
+    w.end(r.id, 'completed', 'normal');
+    w.routines.tick();
+    const p4 = w.get(r.id).pendingStep!;
+    expect(p4).toMatchObject({ step: 2, task: 'Step three' });
+    w.routines.decideStep(r.id, { run: p4.run, after: p4.after, proceed: true });
+    w.end(r.id, 'completed', 'step three done');
+    w.routines.tick();
+    expect(w.get(r.id).runs[0]).toMatchObject({ status: 'done', note: null, path: [0, 1, 2] });
+  });
+
+  it('rejects invalid stepLinks and keeps running plan frozen when edited mid-run', () => {
+    const w = world();
+    const base = {
+      agentId: w.atlas.id,
+      roomId: null,
+      title: 'Links validation',
+      task: 'One',
+      steps: ['Two', 'Three'],
+      schedule: { kind: 'every' as const, minutes: 60 },
+      active: true,
+    };
+    // Backward / self loop
+    expect(() => w.routines.create({ ...base, stepLinks: [{ from: 1, to: 1 }] })).toThrow(
+      /later step/,
+    );
+    expect(() => w.routines.create({ ...base, stepLinks: [{ from: 2, to: 0 }] })).toThrow(
+      /later step/,
+    );
+    // Exact duplicate (from, when, to) and conflicting end+branch for same (from, when)
+    expect(() =>
+      w.routines.create({
+        ...base,
+        stepLinks: [
+          { from: 0, when: 'GO', to: 1 },
+          { from: 0, when: 'GO', to: 1 },
+        ],
+      }),
+    ).toThrow(/already in the list/);
+    expect(() =>
+      w.routines.create({
+        ...base,
+        stepLinks: [
+          { from: 0, when: 'STOP', to: null },
+          { from: 0, when: 'STOP', to: 1 },
+        ],
+      }),
+    ).toThrow(/both end the run and branch/);
+    // Conflict with continueOn on Step 1
+    expect(() =>
+      w.routines.create({
+        ...base,
+        continueOn: 'READY',
+        stepLinks: [{ from: 0, to: 2 }],
+      }),
+    ).toThrow(/Step 1 condition/);
+    // Channel & webhook rejected
+    const forge = w.bot('Forge');
+    const room = w.team.rooms.create(w.projectId, {
+      name: 'Ops',
+      purpose: '',
+      members: [w.atlas.id, forge.id],
+      leadId: w.atlas.id,
+    });
+    expect(() =>
+      w.routines.create({
+        ...base,
+        agentId: null,
+        roomId: room.id,
+        stepLinks: [{ from: 0, to: 2 }],
+      }),
+    ).toThrow(/one bot/);
+    expect(() =>
+      w.routines.create({
+        ...base,
+        schedule: { kind: 'web' },
+        stepLinks: [{ from: 0, to: 2 }],
+      }),
+    ).toThrow(/one bot/);
+    // Bots cannot set stepLinks
+    const sessionId = w.session(w.atlas.main);
+    expect(() =>
+      w.routines.createAsBot(sessionId, {
+        title: 'Bot links',
+        task: 'One',
+        steps: ['Two'],
+        stepLinks: [{ from: 0, to: null }],
+        schedule: { kind: 'every', minutes: 60 },
+      } as never),
+    ).toThrow(/Only the owner/);
+
+    // Mid-run edit keeps frozen graph execution and omits mismatched path
+    const r = w.routines.create({ ...base, stepLinks: [{ from: 0, when: 'JUMP', to: 2 }] });
+    w.routines.runNow(r.id);
+    w.routines.update(r.id, { stepLinks: [{ from: 0, to: null }] });
+    w.end(r.id, 'completed', 'JUMP');
+    w.routines.tick();
+    expect(w.message(r.id).body).toBe('Three');
+    w.end(r.id, 'completed', 'done');
+    w.routines.tick();
+    expect(w.get(r.id).runs[0]?.status).toBe('done');
+    expect(w.get(r.id).runs[0]?.path).toBeUndefined();
+  });
+
+  it('fans out parallel branches and joins their answers at a downstream step', () => {
+    const w = world();
+    const forge = w.bot('Forge');
+    const r = w.routines.create({
+      agentId: w.atlas.id,
+      roomId: null,
+      title: 'Diamond flow',
+      task: 'Plan the release',
+      steps: ['Check API', 'Check UI', 'Publish notes'],
+      stepAgents: [w.atlas.id, forge.id, w.atlas.id],
+      stepLinks: [
+        { from: 0, to: 1 },
+        { from: 0, to: 2 },
+        { from: 1, to: 3 },
+        { from: 2, to: 3 },
+      ],
+      schedule: { kind: 'every', minutes: 60 },
+      active: true,
+    });
+    w.routines.runNow(r.id);
+    expect(w.message(r.id).body).toBe('Plan the release');
+
+    // Step 1 finishes -> Step 2 (Atlas) and Step 3 (Forge) start in parallel.
+    w.end(r.id, 'completed', 'Plan ready');
+    w.routines.tick();
+    const activeAfterFanOut = w.db
+      .prepare('SELECT message_id, parallel_json FROM routine_runs WHERE routine_id = ?')
+      .get(r.id) as { message_id: number; parallel_json: string };
+    const state = JSON.parse(activeAfterFanOut.parallel_json) as {
+      active: { step: number; messageId: number }[];
+    };
+    expect(state.active.map((b) => b.step)).toEqual([1, 2]);
+    expect(w.get(r.id).runs[0]?.activeSteps).toEqual([1, 2]);
+
+    // Finish Step 2 only -> Step 4 must wait for Step 3.
+    const apiMsg = state.active.find((b) => b.step === 1)!.messageId;
+    const uiMsg = state.active.find((b) => b.step === 2)!.messageId;
+    w.team.store.patchMessage(apiMsg, {
+      status: 'completed',
+      answer: 'API green',
+      ended_at: new Date(w.now()).toISOString(),
+    });
+    w.routines.tick();
+    expect(w.get(r.id).runs[0]?.status).toBe('running');
+    expect(w.get(r.id).runs[0]?.activeSteps).toEqual([2]);
+
+    // Finish Step 3 -> Step 4 starts with BOTH branch answers.
+    w.team.store.patchMessage(uiMsg, {
+      status: 'completed',
+      answer: 'UI green',
+      ended_at: new Date(w.now()).toISOString(),
+    });
+    w.routines.tick();
+    const joinState = JSON.parse(
+      (
+        w.db.prepare('SELECT parallel_json FROM routine_runs WHERE routine_id = ?').get(r.id) as {
+          parallel_json: string;
+        }
+      ).parallel_json,
+    ) as { active: { step: number; messageId: number }[] };
+    expect(joinState.active.map((b) => b.step)).toEqual([3]);
+    const joinMsg = w.team.store.message(joinState.active[0]!.messageId)!;
+    expect(joinMsg.body).toContain('API green');
+    expect(joinMsg.body).toContain('UI green');
+    expect(joinMsg.body).toContain('Publish notes');
+
+    // Finish Step 4 -> run completes with full path.
+    w.team.store.patchMessage(joinMsg.id, {
+      status: 'completed',
+      answer: 'Notes published',
+      ended_at: new Date(w.now()).toISOString(),
+    });
+    w.routines.tick();
+    expect(w.get(r.id).runs[0]).toMatchObject({
+      status: 'done',
+      path: [0, 1, 2, 3],
+    });
+    expect(w.get(r.id).runs[0]?.activeSteps).toBeUndefined();
+  });
+
+  it('skips the downstream join when a parallel branch fails and waits for active branches to drain', () => {
+    const w = world();
+    const forge = w.bot('Forge');
+    const r = w.routines.create({
+      agentId: w.atlas.id,
+      roomId: null,
+      title: 'Failing diamond',
+      task: 'Start',
+      steps: ['Branch A', 'Branch B', 'Join'],
+      stepAgents: [w.atlas.id, forge.id, w.atlas.id],
+      stepLinks: [
+        { from: 0, to: 1 },
+        { from: 0, to: 2 },
+        { from: 1, to: 3 },
+        { from: 2, to: 3 },
+      ],
+      schedule: { kind: 'every', minutes: 60 },
+      active: true,
+    });
+    w.routines.runNow(r.id);
+    w.end(r.id, 'completed', 'Go');
+    w.routines.tick();
+    const state = JSON.parse(
+      (
+        w.db.prepare('SELECT parallel_json FROM routine_runs WHERE routine_id = ?').get(r.id) as {
+          parallel_json: string;
+        }
+      ).parallel_json,
+    ) as { active: { step: number; messageId: number }[] };
+    const msgA = state.active.find((b) => b.step === 1)!.messageId;
+    const msgB = state.active.find((b) => b.step === 2)!.messageId;
+
+    w.team.store.patchMessage(msgA, {
+      status: 'failed',
+      reason: 'Branch A blew up',
+      ended_at: new Date(w.now()).toISOString(),
+    });
+    w.routines.tick();
+    expect(w.get(r.id).runs[0]?.status).toBe('running');
+    expect(w.get(r.id).runs[0]?.activeSteps).toEqual([2]);
+
+    w.team.store.patchMessage(msgB, {
+      status: 'completed',
+      answer: 'Branch B ok',
+      ended_at: new Date(w.now()).toISOString(),
+    });
+    w.routines.tick();
+    expect(w.get(r.id).runs[0]).toMatchObject({
+      status: 'failed',
+      note: 'Branch A blew up',
+    });
   });
 });

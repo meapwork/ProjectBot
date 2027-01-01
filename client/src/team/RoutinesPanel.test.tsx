@@ -62,8 +62,23 @@ beforeEach(() => {
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET';
     calls.push({ method, url, body: init?.body ? JSON.parse(init.body as string) : null });
+    if (url.endsWith('/agents/providers'))
+      return new Response(
+        JSON.stringify([
+          { id: 'claude', available: true, version: '1.0' },
+          { id: 'codex', available: true, version: '1.0' },
+        ]),
+      );
     if (url.includes('models'))
-      return new Response(JSON.stringify({ models: [], fetchedAt: null, error: null }));
+      return new Response(
+        JSON.stringify({
+          models: url.endsWith('/codex')
+            ? [{ id: 'gpt-5', label: 'GPT-5', description: null, efforts: [], isDefault: true }]
+            : [],
+          fetchedAt: null,
+          error: null,
+        }),
+      );
     if (url.includes('accounts')) return new Response('[]');
     if (url.endsWith('/routine-scripts'))
       return new Response(JSON.stringify(['scripts/check.mjs']));
@@ -130,11 +145,13 @@ it('puts a routine on a model of its own', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Weekly check' }));
   fireEvent.click(screen.getByRole('button', { name: /^On which model/ }));
   fireEvent.click(screen.getByRole('option', { name: 'Another one for this routine' }));
-  fireEvent.click(screen.getByRole('button', { name: /^AI tool/ }));
-  fireEvent.click(screen.getByRole('option', { name: /Codex/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Model' }));
+  const rail = within(await screen.findByRole('group', { name: 'AI providers' }));
+  fireEvent.click(await rail.findByRole('button', { name: 'Codex' }));
+  fireEvent.click(await screen.findByRole('button', { name: /GPT-5/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Create routine' }));
   await waitFor(() => expect(writes()).toHaveLength(1));
-  expect(writes()[0]!.body).toMatchObject({ model: { providerId: 'codex', model: null } });
+  expect(writes()[0]!.body).toMatchObject({ model: { providerId: 'codex', model: 'gpt-5' } });
 });
 
 it('shows how the last run went, and runs, pauses and opens it', async () => {
@@ -154,7 +171,9 @@ it('shows how the last run went, and runs, pauses and opens it', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'See results of Weekly check' }));
   expect(open).toHaveBeenCalledWith(12);
   fireEvent.click(screen.getByRole('button', { name: 'Run Weekly check now' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Pause Weekly check' }));
+  const pauseSwitch = screen.getByRole('switch', { name: 'Pause Weekly check' });
+  expect(pauseSwitch.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(pauseSwitch);
   await waitFor(() =>
     expect(writes().map((c) => [c.method, c.url, c.body])).toEqual([
       ['POST', '/api/routines/5/run', {}],
@@ -186,7 +205,9 @@ it('says why it ended, and asks for a new end before it goes on', async () => {
   );
   expect(await screen.findByText(/^Finished: its bot says/)).toBeTruthy();
   expect(screen.getByText(/^Ended on .*5/)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Resume Old' }));
+  const resumeSwitch = screen.getByRole('switch', { name: 'Resume Old' });
+  expect(resumeSwitch.getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(resumeSwitch);
   fireEvent.click(screen.getByRole('button', { name: /Until/ }));
   fireEvent.click(
     within(await screen.findByRole('option', { name: 'A week from now' })).getByRole('button'),
@@ -657,4 +678,82 @@ it('assigns another bot to the alternate task', async () => {
       fallbackTask: 'Report blockers',
     }),
   );
+});
+
+it('adds, edits, and submits forward branch connections and prunes them when a step is removed', async () => {
+  routines = [];
+  render(
+    <RoutinesPanel
+      projectId={1}
+      agents={agents}
+      rooms={rooms}
+      onOpen={() => undefined}
+      onOpenRoom={openRoom}
+    />,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'New routine' }));
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Triage' } });
+  fireEvent.change(screen.getByLabelText('What should it do?'), {
+    target: { value: 'Classify' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Add step' }));
+  fireEvent.change(screen.getByLabelText('Step 2'), { target: { value: 'Fix bug' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add step' }));
+  fireEvent.change(screen.getByLabelText('Step 3'), { target: { value: 'Summarize' } });
+
+  // Add connection: Step 1 -> if "JUMP" -> Step 3
+  fireEvent.click(screen.getByRole('button', { name: 'Add connection' }));
+  fireEvent.change(screen.getByLabelText('Condition for connection 1'), {
+    target: { value: 'JUMP' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Destination for connection 1' }));
+  fireEvent.click(await screen.findByRole('option', { name: 'Step 3' }));
+
+  // Add second connection: Step 2 -> End the run (will be pruned when Step 2 is removed)
+  fireEvent.click(screen.getByRole('button', { name: 'Add connection' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Source step for connection 2' }));
+  fireEvent.click(await screen.findByRole('option', { name: 'Step 2' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Destination for connection 2' }));
+  fireEvent.click(await screen.findByRole('option', { name: 'End the run' }));
+
+  // Remove Step 2 -> connection 1 remaps target 2->1 (now Step 2), connection 2 is pruned
+  fireEvent.click(screen.getByRole('button', { name: 'Remove step 2' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Create routine' }));
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  expect(writes()[0]?.body).toMatchObject({
+    steps: ['Summarize'],
+    stepLinks: [{ from: 0, when: 'JUMP', to: 1 }],
+  });
+});
+
+it('picks distinct default targets when adding parallel connections from the same step', async () => {
+  routines = [];
+  render(
+    <RoutinesPanel
+      projectId={1}
+      agents={agents}
+      rooms={rooms}
+      onOpen={() => undefined}
+      onOpenRoom={openRoom}
+    />,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'New routine' }));
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Fan out' } });
+  fireEvent.change(screen.getByLabelText('What should it do?'), { target: { value: 'Plan' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add step' }));
+  fireEvent.change(screen.getByLabelText('Step 2'), { target: { value: 'Check API' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add step' }));
+  fireEvent.change(screen.getByLabelText('Step 3'), { target: { value: 'Check UI' } });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Add connection' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Add connection' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Create routine' }));
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  expect(writes()[0]?.body).toMatchObject({
+    steps: ['Check API', 'Check UI'],
+    stepLinks: [
+      { from: 0, to: 1 },
+      { from: 0, to: 2 },
+    ],
+  });
 });

@@ -53,6 +53,7 @@ export class Rooms {
         waitingFor: v.waitingFor,
         asks: v.asks,
         live: v.live,
+        ...(v.progress && { progress: v.progress }),
         browser: v.browser,
         sessionId: v.sessionId,
         terminal: v.terminal,

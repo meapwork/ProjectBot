@@ -1,4 +1,5 @@
 import { useKeepEnd } from './useKeepEnd';
+import { usePhone } from './usePhone';
 import { isNoAnswer } from '../lib/ask';
 import { welcome } from '../../../shared/marketplace';
 import type { FileUpload } from '../../../shared/messageFiles';
@@ -11,6 +12,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -18,15 +20,23 @@ import {
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
+  type Ref,
 } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import type { SpecialistRun } from '../../../shared/specialists';
 import {
   botsBeside,
+  OWN_LOGIN,
+  quoteText,
+  restartNotice,
+  sameTarget,
+  type ChatReference,
+  type ModelTarget,
   type TeamAgent,
   type TeamDelivery,
   type TeamThread,
 } from '../../../shared/team';
+import { useComposerPrefs } from '../composerPrefs';
 import { ConfirmDelete } from '../components/ConfirmDelete';
 import { ContextMenu, type ContextMenuItem } from '../components/ContextMenu';
 import {
@@ -36,9 +46,9 @@ import {
   ArrowLeftIcon,
   ArrowUpIcon,
   BookmarkIcon,
-  BranchIcon,
   ChevronRightIcon,
   ClockIcon,
+  CloseIcon,
   CopyIcon,
   DownloadIcon,
   EyeIcon,
@@ -55,6 +65,7 @@ import {
   PlugIcon,
   ProviderIcon,
   RefreshIcon,
+  ReplyIcon,
   SkillIcon,
   SparklesIcon,
   StopIcon,
@@ -62,7 +73,6 @@ import {
   TerminalIcon,
   TrashIcon,
 } from '../components/icons';
-import { CopyButton } from '../components/CopyButton';
 import { ScreenUseButton } from '../components/ScreenUseButton';
 import { Answer, renderText } from '../components/SessionChat';
 import { specialistsApi } from '../components/specialistsApi';
@@ -71,13 +81,16 @@ import { formatRelative } from '../format';
 import { serialPoll } from '../lib/serialPoll';
 import { useSteady } from '../lib/keepSame';
 import { LibraryDialog } from './LibraryDialog';
+import { PinnedMessages } from './PinnedMessages';
+import { MessageActions, messageText } from './MessageActions';
 import { MemoryDialog, Remembered } from './MemoryDialog';
 import { CopyDialog } from './CopyDialog';
 import { BotFolderDialog } from './BotFolderDialog';
 import { FollowUps, useFollowUps } from './FollowUps';
 import { Changes } from './Changes';
 import { Did } from './Did';
-import { AgentAvatar } from './AgentAvatar';
+import { LiveSteps, TaskList } from './LiveSteps';
+import { AgentAvatar, botAccent, TeamAvatar } from './AgentAvatar';
 import { AskCard } from './AskCard';
 import { mergeSpoken, VoiceButton } from './VoiceInput';
 import {
@@ -88,16 +101,15 @@ import {
   maySaveSignIn,
   plainLine,
   stateWords,
-  whenWords,
 } from './words';
 import { PageAnswer } from './PageAnswer';
 import { isRemoteClient } from '../remote';
 import { teamApi } from './teamApi';
-import { useAccounts } from '../components/useAccounts';
 import { BrowserPanel } from './BrowserPanel';
 import { ModelMenu } from './ModelMenu';
 import { BotDraftCard } from './AgentDialog';
 import { SkillDraftCard } from './SkillsPanel';
+import { KeyAskCard } from './VaultPanel';
 import { CraftSuggestCard } from './ToolsPanel';
 import { useSkillPicker } from './SkillPicker';
 import { RenameThread, ThreadTabs } from './ThreadTabs';
@@ -130,6 +142,7 @@ type Command =
   | 'hide'
   | 'copy'
   | 'memory'
+  | 'pins'
   | 'library'
   | 'routines'
   | 'rename'
@@ -141,6 +154,8 @@ export function Conversation({
   agent,
   thread,
   visible,
+  leftUnread,
+  onLeaveUnread,
   onSelectThread,
   onEdit,
   onRoutines,
@@ -158,6 +173,8 @@ export function Conversation({
   agents: TeamAgent[];
   thread: TeamThread;
   visible: boolean;
+  leftUnread: boolean;
+  onLeaveUnread: (thread: number | null) => void;
   /** A message to show, from the search. */
   find?: number | null;
   onSelectThread: (id: number) => void;
@@ -179,10 +196,19 @@ export function Conversation({
   const [subMenu, setSubMenu] = useState<'main' | 'chat' | 'place' | 'tools'>('main');
   const waits = useFollowUps(agent.projectId, visible, thread);
   const [asking, setAsking] = useState<
-    'fresh' | 'delete' | 'rename' | 'copy' | 'memory' | 'library' | 'folder' | null
+    'fresh' | 'delete' | 'rename' | 'copy' | 'memory' | 'pins' | 'library' | 'folder' | null
   >(null);
   const [browsing, setBrowsing] = useState(false);
-  const accounts = useAccounts();
+  // A running session keeps its old settings until the next turn. Show a change
+  // made here only while the same session and the saved edit still agree.
+  const [backupEdit, setBackupEdit] = useState<{
+    threadId: number;
+    sessionId: number | null;
+    running: ModelTarget;
+    previous: ModelTarget;
+    saved: ModelTarget;
+    display: ModelTarget;
+  }>();
   const navigate = useNavigate();
   const scroller = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -220,13 +246,16 @@ export function Conversation({
   useEffect(() => {
     const more = ended !== null && read.current !== null && ended > read.current;
     if (visible) read.current = ended;
-    if (visible && (more || thread.unread > 0))
+    if (visible && !leftUnread && (more || thread.unread > 0))
       void teamApi.markRead(thread.id).catch(() => undefined);
-  }, [visible, thread.id, thread.unread, ended]);
+  }, [visible, thread.id, thread.unread, ended, leftUnread]);
 
   // Another thread starts at its end, however far up the owner was in the last one.
   const scrolled = useRef(thread.id);
-  const sig = `${thread.id}:${messages?.length ?? 0}:${messages?.at(-1)?.answer?.length ?? 0}:${thread.live.length}`;
+  const progress = thread.state === 'working' && !thread.compacting ? thread.progress : undefined;
+  const latest = progress?.recent.at(-1);
+  const lastReply = messages?.at(-1)?.replies?.at(-1);
+  const sig = `${thread.id}:${messages?.length ?? 0}:${messages?.at(-1)?.answer?.length ?? 0}:${lastReply?.id ?? ''}:${thread.live.length}:${thread.commandApproval ?? ''}:${progress?.count ?? 0}:${latest?.status ?? ''}:${latest?.detail?.length ?? 0}`;
   useLayoutEffect(() => {
     const el = scroller.current;
     if (scrolled.current !== thread.id) {
@@ -245,7 +274,17 @@ export function Conversation({
       setAway(false);
       setHasNew(false);
     }
-  }, [messages, thread.id, thread.state, thread.live, thread.asks.length, place, oldest, sig]);
+  }, [
+    messages,
+    thread.id,
+    thread.state,
+    thread.live,
+    thread.asks.length,
+    progress?.tasks,
+    place,
+    oldest,
+    sig,
+  ]);
 
   const act = async (action: () => Promise<unknown>) => {
     try {
@@ -262,6 +301,7 @@ export function Conversation({
   const at = beside.findIndex((a) => a.id === agent.id);
   const mainItems: ContextMenuItem<Command>[] = [
     { command: 'edit', label: `Edit ${agent.name}`, icon: <PencilIcon /> },
+    { command: 'pins', label: 'Pinned messages', icon: <PinIcon /> },
     { command: 'memory', label: 'What it remembers', icon: <BookmarkIcon /> },
     { command: 'library', label: 'Files and links', icon: <FoldersIcon /> },
     { command: 'browser', label: 'Its browser', icon: <GlobeIcon /> },
@@ -416,13 +456,13 @@ export function Conversation({
     {
       command: 'vault',
       label: 'Vault: sign-ins and keys',
-      sub: 'Website sign-ins and keys',
+      sub: isRemoteClient() ? 'Manage on your computer' : 'Website sign-ins and keys',
       icon: <KeyIcon />,
     },
     {
       command: 'tools',
       label: 'Tools and other apps',
-      sub: 'Connect programs and services',
+      sub: isRemoteClient() ? 'Manage on your computer' : 'Connect programs and services',
       icon: <PlugIcon />,
     },
   ];
@@ -474,14 +514,109 @@ export function Conversation({
   const closeMenu = useCallback(() => setMenu(null), []);
 
   const words = stateWords(thread);
+  const waiting =
+    messages?.filter((m) => m.status === 'queued' && m.behind && !m.reason).length ?? 0;
+  const activeTask = progress?.tasks?.find((task) => task.state === 'active');
+  const phone = usePhone();
+  const activity = progress && latest && (
+    <LiveSteps
+      key={`${thread.id}-${progress.startedAt ?? ''}`}
+      agentId={agent.id}
+      progress={progress}
+      overrideAction={thread.desktop?.app && words ? words : undefined}
+      onToggle={() => {
+        const el = scroller.current;
+        if (el && following.current) el.scrollTop = el.scrollHeight;
+      }}
+    />
+  );
   const callsByTurn = useMemo(
     () => groupCalls(messages ?? [], calls, thread.id),
     [messages, calls, thread.id],
   );
   const actNow = useSteady(act);
   const openThread = useSteady(onSelectThread);
+  const markUnread = useSteady((messageId: number) => {
+    onLeaveUnread(thread.id);
+    void act(async () => {
+      try {
+        await teamApi.markUnread(thread.id, messageId);
+      } catch (e) {
+        onLeaveUnread(null);
+        throw e;
+      }
+    });
+  });
+  const reply = useRef<(ref: ChatReference) => void>(null);
+  const replyTo = useSteady((ref: ChatReference) => reply.current?.(ref));
   const page = thread.browser;
   const hello = welcome(agent);
+  // In a session null means this computer. In a saved choice it means automatic.
+  const active = thread.onBackup && thread.target;
+  const running = active && { ...active, accountId: active.accountId ?? OWN_LOGIN };
+  const backups = agent.targets.slice(1);
+  const edited =
+    running &&
+    !thread.ownModel &&
+    backupEdit &&
+    backupEdit.threadId === thread.id &&
+    backupEdit.sessionId === thread.sessionId &&
+    sameTarget(backupEdit.running, running) &&
+    backups.find((t) => t === backupEdit.previous || sameTarget(t, backupEdit.saved));
+  // A thread with its own choice can fall back to the bot's first model too.
+  const savedBackup =
+    edited ||
+    (running
+      ? (thread.ownModel ? agent.targets : backups).find((t) =>
+          sameTarget(t, t.accountId === null ? { ...running, accountId: null } : running),
+        )
+      : undefined);
+  const saveModels = (targets: ModelTarget[]) =>
+    teamApi.updateAgent(agent.id, {
+      name: agent.name,
+      title: agent.title,
+      instructions: agent.instructions,
+      targets,
+      inheritModels: false,
+      switchAtPercent: agent.switchAtPercent,
+      rules: agent.rules,
+    });
+  const chooseModel = (next: ModelTarget, setting?: 'effort' | 'login') => {
+    if (setting) {
+      if (!running || !savedBackup || thread.ownModel) return;
+      const saved =
+        setting === 'login'
+          ? { ...savedBackup, accountId: next.accountId }
+          : { ...next, accountId: savedBackup.accountId };
+      if (sameTarget(saved, savedBackup)) return;
+      return act(async () => {
+        await saveModels(agent.targets.map((t) => (t === savedBackup ? saved : t)));
+        setBackupEdit({
+          threadId: thread.id,
+          sessionId: thread.sessionId,
+          running,
+          previous: savedBackup,
+          saved,
+          display: next,
+        });
+      });
+    }
+    // Keep this choice's pin across model changes. A login assigned by the pool
+    // belongs to the running session, and a bot backup's pin isn't a thread pin.
+    const choice = thread.ownModel ?? agent.targets[0]!;
+    const previous =
+      choice.providerId === next.providerId ? choice : !thread.ownModel && savedBackup;
+    const target =
+      running && next.providerId === running.providerId
+        ? { ...next, accountId: previous ? previous.accountId : null }
+        : next;
+    if (thread.ownModel) return act(() => teamApi.threadModel(thread.id, target));
+    if (agent.inheritModels && sameTarget(target, agent.targets[0]!)) return;
+    // Promoting a backup keeps the old first choice available once.
+    const promoting = backups.some((t) => sameTarget(t, target));
+    const rest = promoting ? agent.targets.filter((t) => !sameTarget(t, target)) : backups;
+    return act(() => saveModels([target, ...rest]));
+  };
   /** An archived one is opened again for it. */
   const showThread = (id: number) => {
     const closed = agent.threads.find((t) => t.id === id)?.archived;
@@ -494,7 +629,11 @@ export function Conversation({
   };
   return (
     <>
-      <section className="team-chat" aria-label={`Conversation with ${agent.name}`}>
+      <section
+        className={`team-chat${agent.color ? ' has-bot-accent' : ''}`}
+        style={botAccent(agent.color)}
+        aria-label={`Conversation with ${agent.name}`}
+      >
         <header className="team-chat-head">
           <button
             type="button"
@@ -528,9 +667,19 @@ export function Conversation({
             onRenamed={onChanged}
           />
           <ModelMenu
+            key={thread.id}
             name={agent.name}
-            // Its first choice, also while a backup stands in: this is what a change replaces.
             target={thread.ownModel ?? agent.targets[0]!}
+            backup={
+              thread.onBackup && running
+                ? {
+                    ...thread.onBackup,
+                    target: running,
+                    saved: savedBackup,
+                    pending: edited ? backupEdit.display : undefined,
+                  }
+                : undefined
+            }
             only={
               thread.main
                 ? undefined
@@ -540,20 +689,7 @@ export function Conversation({
                       act(() => teamApi.threadModel(thread.id, on ? agent.targets[0]! : null)),
                   }
             }
-            onChoose={(target) =>
-              act(() =>
-                thread.ownModel
-                  ? teamApi.threadModel(thread.id, target)
-                  : teamApi.updateAgent(agent.id, {
-                      name: agent.name,
-                      title: agent.title,
-                      instructions: agent.instructions,
-                      targets: [target, ...agent.targets.slice(1)],
-                      switchAtPercent: agent.switchAtPercent,
-                      rules: agent.rules,
-                    }),
-              )
-            }
+            onChoose={chooseModel}
             onMore={onEdit}
           />
           <ScreenUseButton bot={agent} onError={setError} />
@@ -606,12 +742,6 @@ export function Conversation({
           )}
         </header>
 
-        {thread.onBackup && (
-          <p className="team-notice">
-            Using {targetText(thread.target!, accounts)} for now: {thread.onBackup.reason}
-            {thread.onBackup.until ? `. Back to normal ${whenWords(thread.onBackup.until)}` : ''}
-          </p>
-        )}
         {thread.madeRoom && (
           <p className="team-notice" role="status">
             {agent.name} had as many threads as fit, so the finished one “{thread.madeRoom.title}”
@@ -622,18 +752,6 @@ export function Conversation({
               onClick={() => showThread(thread.madeRoom!.id)}
             >
               Open it again
-            </button>
-          </p>
-        )}
-        {context && context.percent >= 80 && !busy && (
-          <p className="team-notice" title={context.detail}>
-            This chat fills {context.percent}% of what {agent.name} can hold at once.{' '}
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => void act(() => teamApi.compact(thread.id))}
-            >
-              Make room
             </button>
           </p>
         )}
@@ -665,7 +783,13 @@ export function Conversation({
             <div className="team-column">
               {messages?.length === 0 && (
                 <div className="team-hello">
-                  <AgentAvatar id={agent.id} size={96} />
+                  <AgentAvatar
+                    id={agent.id}
+                    size={96}
+                    avatar={agent.avatar}
+                    image={agent.avatarImage}
+                    color={agent.color}
+                  />
                   <h3>
                     {thread.main ? `This is ${agent.name}` : `A new thread with ${agent.name}`}
                   </h3>
@@ -684,46 +808,133 @@ export function Conversation({
                   </div>
                 </div>
               )}
-              {hasEarlier(oldest, thread.first, messages?.length ?? 0) && (
-                <button
-                  type="button"
-                  className="btn btn-sm team-earlier"
-                  onClick={() => {
-                    following.current = false;
-                    past.earlier(oldest, scroller.current?.scrollHeight ?? 0);
-                  }}
-                >
-                  Earlier messages
-                </button>
-              )}
-              {messages?.map((m, i) => (
-                <Fragment key={m.id}>
-                  {dayOf(m.createdAt) !== dayOf(messages[i - 1]?.createdAt) && (
-                    <p className="team-day">{dayWords(m.createdAt)}</p>
-                  )}
-                  <div className="team-said" data-message={m.id}>
-                    <Message
+              {!messages?.[0]?.separate &&
+                hasEarlier(oldest, thread.first, messages?.length ?? 0) && (
+                  <button
+                    type="button"
+                    className="btn btn-sm team-earlier"
+                    onClick={() => {
+                      following.current = false;
+                      past.earlier(oldest, scroller.current?.scrollHeight ?? 0);
+                    }}
+                  >
+                    Earlier messages
+                  </button>
+                )}
+              {buildTimeline(messages ?? []).map((item, idx, list) => {
+                if (item.kind === 'message') {
+                  const m = item.message;
+                  const prevMsg = list
+                    .slice(0, idx)
+                    .findLast((entry) => entry.kind === 'message')?.message;
+                  return (
+                    <Fragment key={`m-${m.id}`}>
+                      {dayOf(m.createdAt) !== dayOf(prevMsg?.createdAt) && (
+                        <p className="team-day">{dayWords(m.createdAt)}</p>
+                      )}
+                      <div className="team-said" data-message={m.id}>
+                        <Message
+                          message={m}
+                          calls={callsByTurn.get(m.id) ?? NO_CALLS}
+                          agentId={agent.id}
+                          agentAvatar={agent.avatar}
+                          agentImage={agent.avatarImage}
+                          agentColor={agent.color}
+                          name={agent.name}
+                          threadId={thread.id}
+                          act={actNow}
+                          onBranch={openThread}
+                          onReply={replyTo}
+                          onUnread={markUnread}
+                          deferReplies={item.deferReplies}
+                          deferWriting={item.deferWriting}
+                          deferAnswer={item.deferAnswer}
+                        />
+                      </div>
+                      {m.separate && (
+                        <p className="team-day">Recent messages follow this older message.</p>
+                      )}
+                    </Fragment>
+                  );
+                }
+                const m = item.message;
+                if (item.kind === 'reply')
+                  return (
+                    <div
+                      key={`r-${m.id}-${item.reply.id}`}
+                      className="team-said"
+                      data-message={m.id}
+                    >
+                      <BotUpdate
+                        agentId={agent.id}
+                        avatar={agent.avatar}
+                        image={agent.avatarImage}
+                        color={agent.color}
+                        name={agent.name}
+                        text={item.reply.text}
+                        at={item.reply.at}
+                        replyId={item.reply.id}
+                        actions={
+                          <MessageActions
+                            message={m}
+                            part={item.reply.id}
+                            act={actNow}
+                            onReply={replyTo}
+                          />
+                        }
+                      />
+                    </div>
+                  );
+                if (item.kind === 'writing')
+                  return (
+                    <div key={`w-${m.id}`} className="team-said" data-message={m.id}>
+                      <BotUpdate
+                        agentId={agent.id}
+                        avatar={agent.avatar}
+                        image={agent.avatarImage}
+                        color={agent.color}
+                        name={agent.name}
+                        text={m.writing!}
+                      />
+                    </div>
+                  );
+                return (
+                  <div key={`a-${m.id}`} className="team-said" data-message={m.id}>
+                    <BotAnswer
                       message={m}
-                      calls={callsByTurn.get(m.id) ?? NO_CALLS}
                       agentId={agent.id}
+                      avatar={agent.avatar}
+                      image={agent.avatarImage}
+                      color={agent.color}
                       name={agent.name}
-                      threadId={thread.id}
                       act={actNow}
                       onBranch={openThread}
+                      onReply={replyTo}
+                      onUnread={markUnread}
                     />
                   </div>
-                </Fragment>
-              ))}
-              {thread.live && (
-                <article className="team-answer is-live" aria-hidden="true">
-                  <AgentAvatar id={agent.id} size={32} />
-                  <div>
-                    <div className="team-answer-head">
-                      <strong>{agent.name}</strong>
-                    </div>
-                    <div className="team-text">{renderText(thread.live)}</div>
-                  </div>
-                </article>
+                );
+              })}
+              {progress?.tasks && <TaskList key={progress.startedAt} tasks={progress.tasks} />}
+              {phone &&
+                !thread.liveFor &&
+                progress?.updates?.map(
+                  ({ text }, i) =>
+                    (i !== progress.updates!.length - 1 || text !== thread.live) && (
+                      <div key={i} className="phone-progress-message" dir="auto">
+                        {renderText(text)}
+                      </div>
+                    ),
+                )}
+              {thread.live && !thread.liveFor && (
+                <BotUpdate
+                  agentId={agent.id}
+                  avatar={agent.avatar}
+                  image={agent.avatarImage}
+                  color={agent.color}
+                  name={agent.name}
+                  text={thread.live}
+                />
               )}
               {page && (
                 <PageCard
@@ -744,11 +955,36 @@ export function Conversation({
                   act={act}
                 />
               )}
+              {thread.commandApproval && (
+                <div className="team-now" role="status">
+                  <span>Commands allowed this turn</span>
+                  {!isRemoteClient() && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() =>
+                        void act(() =>
+                          teamApi.commandApproval(thread.id, thread.commandApproval!, false),
+                        )
+                      }
+                    >
+                      Ask again
+                    </button>
+                  )}
+                </div>
+              )}
               {thread.asks.map((ask) => (
                 <AskCard key={ask.id} threadId={thread.id} ask={ask} name={agent.name} act={act} />
               ))}
+              {waiting > 0 && (
+                <div className="team-now" role="status">
+                  <ClockIcon size={14} />
+                  {waiting === 1 ? '1 follow-up waiting' : `${waiting} follow-ups waiting`}
+                </div>
+              )}
               {/* A card above says it already. */}
               {words &&
+                !(phone && activity) &&
                 (thread.state === 'working' ||
                   ((browsing || !(page?.signIn || page?.press)) && !thread.desktop?.asked)) && (
                   <div className={`team-now is-${thread.state}`} role="status">
@@ -759,15 +995,14 @@ export function Conversation({
                         <i />
                       </span>
                     )}
-                    <span>{words}</span>
-                    {thread.state === 'working' && !thread.compacting && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => void act(() => teamApi.stop(thread.id))}
-                      >
-                        Stop
-                      </button>
+                    {activity || (
+                      <span>
+                        {words === 'Working'
+                          ? thread.live
+                            ? 'Writing a reply'
+                            : (activeTask?.text ?? words)
+                          : words}
+                      </span>
                     )}
                     {thread.state === 'needs-you' &&
                       !thread.asks.length &&
@@ -796,11 +1031,17 @@ export function Conversation({
         </div>
 
         {/* Not in the message box: that is a form, and this opens one. */}
-        <CraftSuggestCard agent={agent} agents={agents} visible={visible} onVault={onVault} />
+        {!isRemoteClient() && (
+          <CraftSuggestCard agent={agent} agents={agents} visible={visible} onVault={onVault} />
+        )}
         <SkillDraftCard thread={thread} agent={agent} agents={agents} act={act} />
+        <KeyAskCard thread={thread} agent={agent} agents={agents} act={act} />
         <BotDraftCard thread={thread} agent={agent} agents={agents} act={act} />
+        {phone && activity && <div className="phone-current">{activity}</div>}
         <Composer
           key={thread.id}
+          replyRef={reply}
+          messages={messages}
           threadId={thread.id}
           name={agent.name}
           projectId={agent.projectId}
@@ -813,11 +1054,12 @@ export function Conversation({
               : undefined
           }
           above={['new', 'idle', 'stopped'].includes(thread.state) && <FollowUps {...waits} />}
-          onSend={async (text, files) => {
+          onSend={async (text, files, requestId, quote) => {
             following.current = true;
-            await teamApi.send(thread.id, text, files);
+            await teamApi.send(thread.id, text, files, false, requestId, quote);
+            if (leftUnread) onLeaveUnread(null);
             waits.sent(text);
-            await Promise.all([load(), onChanged()]);
+            void Promise.all([load(), onChanged()]).catch((e: Error) => setError(e.message));
           }}
         />
 
@@ -839,6 +1081,9 @@ export function Conversation({
           />
         )}
         {asking === 'library' && <LibraryDialog agent={agent} onClose={() => setAsking(null)} />}
+        {asking === 'pins' && (
+          <PinnedMessages agent={agent} onClose={() => setAsking(null)} onChanged={load} />
+        )}
         {asking === 'copy' && (
           <CopyDialog
             name={agent.name}
@@ -891,11 +1136,12 @@ export function Conversation({
           key={thread.id}
           threadId={thread.id}
           name={agent.name}
+          color={agent.color}
           working={thread.state === 'working'}
-          onSay={async (text, now) => {
+          onSay={async (text, now, requestId) => {
             following.current = true;
-            await teamApi.send(thread.id, text, undefined, now);
-            await Promise.all([load(), onChanged()]);
+            await teamApi.send(thread.id, text, undefined, now, requestId);
+            void Promise.all([load(), onChanged()]).catch((e: Error) => setError(e.message));
           }}
           onVault={onVault}
           onSaveSignIn={(url) => onSaveSignIn(agent.id, thread.id, url)}
@@ -1018,7 +1264,7 @@ export function PageCard({
     <button type="button" className="team-page" onClick={onOpen}>
       <GlobeIcon />
       <span>
-        <strong className="truncate">{page.asked ?? (page.title || page.url)}</strong>
+        <strong className="truncate">{page.asked ?? (page.title || page.url || 'Browser')}</strong>
         <small className="truncate">
           {page.control === 'owner'
             ? `You have the browser. ${name} waits until you give it back`
@@ -1026,7 +1272,7 @@ export function PageCard({
               ? `${name} needs you in its browser`
               : page.mark
                 ? `Marked: ${page.mark}`
-                : page.url}
+                : page.url || 'Opening a page…'}
         </small>
       </span>
       <span className="btn btn-sm">
@@ -1036,24 +1282,252 @@ export function PageCard({
   );
 }
 
+type TimelineItem =
+  | {
+      kind: 'message';
+      message: TeamDelivery;
+      deferReplies: ReadonlySet<string>;
+      deferWriting: boolean;
+      deferAnswer: boolean;
+    }
+  | { kind: 'reply'; message: TeamDelivery; reply: NonNullable<TeamDelivery['replies']>[number] }
+  | { kind: 'writing'; message: TeamDelivery }
+  | { kind: 'answer'; message: TeamDelivery };
+
+const EMPTY_SET: ReadonlySet<string> = new Set();
+
+/** Keep bot replies, streaming text and final answers in chronological order around pending messages. */
+function buildTimeline(messages: TeamDelivery[]): TimelineItem[] {
+  if (messages.length <= 1)
+    return messages.map((message) => ({
+      kind: 'message',
+      message,
+      deferReplies: EMPTY_SET,
+      deferWriting: false,
+      deferAnswer: false,
+    }));
+  const after = new Map<number, { at: string; order: number; item: TimelineItem }[]>();
+  const pushAfter = (index: number, at: string, order: number, item: TimelineItem) => {
+    const list = after.get(index) ?? [];
+    list.push({ at, order, item });
+    after.set(index, list);
+  };
+  const lastBefore = (fromIndex: number, timestamp: string) => {
+    let target = -1;
+    for (let j = fromIndex + 1; j < messages.length; j++) {
+      if (messages[j]!.createdAt < timestamp) target = j;
+    }
+    return target;
+  };
+
+  const heads: TimelineItem[] = messages.map((m, i) => {
+    let deferReplies: Set<string> | null = null;
+    let deferWriting = false;
+    let deferAnswer = false;
+    if (i < messages.length - 1) {
+      for (const reply of m.replies ?? []) {
+        const target = lastBefore(i, reply.at);
+        if (target > i) {
+          (deferReplies ??= new Set()).add(reply.id);
+          pushAfter(target, reply.at, 0, { kind: 'reply', message: m, reply });
+        }
+      }
+      if (m.answer && m.endedAt) {
+        const target = lastBefore(i, m.endedAt);
+        if (target > i) {
+          deferAnswer = true;
+          pushAfter(target, m.endedAt, 1, { kind: 'answer', message: m });
+        }
+      }
+      if (m.writing) {
+        deferWriting = true;
+        pushAfter(messages.length - 1, '\uffff', 2, { kind: 'writing', message: m });
+      }
+    }
+    return {
+      kind: 'message',
+      message: m,
+      deferReplies: deferReplies ?? EMPTY_SET,
+      deferWriting,
+      deferAnswer,
+    };
+  });
+
+  const out: TimelineItem[] = [];
+  for (let i = 0; i < heads.length; i++) {
+    out.push(heads[i]!);
+    const deferred = after.get(i);
+    if (deferred) {
+      deferred.sort((a, b) => a.at.localeCompare(b.at) || a.order - b.order);
+      for (const entry of deferred) out.push(entry.item);
+    }
+  }
+  return out;
+}
+
+function BotUpdate({
+  agentId,
+  avatar,
+  image,
+  color,
+  name,
+  text,
+  at,
+  replyId,
+  actions,
+}: {
+  agentId: number;
+  avatar?: number | null;
+  image?: string | null;
+  color?: string | null;
+  name: string;
+  text: string;
+  at?: string;
+  replyId?: string;
+  actions?: ReactNode;
+}) {
+  return (
+    <article
+      className={at ? 'team-answer' : 'team-answer is-live'}
+      data-reply={replyId}
+      aria-hidden={at ? undefined : true}
+    >
+      <AgentAvatar id={agentId} size={32} avatar={avatar} image={image} color={color} />
+      <div>
+        <div className="team-answer-bubble">
+          <div className="team-answer-head">
+            <strong>{name}</strong>
+            {at && <time dateTime={at}>{clock(at)}</time>}
+            {actions}
+          </div>
+          <div className="team-text" dir="auto">
+            {at ? <Answer text={text} /> : renderText(text)}
+          </div>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function BotAnswer({
+  message: m,
+  agentId,
+  avatar,
+  image,
+  color,
+  name,
+  act,
+  onBranch,
+  onReply,
+  onUnread,
+}: {
+  message: TeamDelivery;
+  agentId: number;
+  avatar?: number | null;
+  image?: string | null;
+  color?: string | null;
+  name: string;
+  act: (action: () => Promise<unknown>) => Promise<void>;
+  onBranch: (threadId: number) => void;
+  onReply: (ref: ChatReference) => void;
+  onUnread: (messageId: number) => void;
+}) {
+  if (!m.answer) return null;
+  return (
+    <article className="team-answer" data-reply={m.answerId ?? 'answer'}>
+      <AgentAvatar id={agentId} size={32} avatar={avatar} image={image} color={color} />
+      <div>
+        <div className="team-answer-bubble">
+          <div className="team-answer-head">
+            <strong>{name}</strong>
+            <time dateTime={m.endedAt ?? m.createdAt}>{clock(m.endedAt ?? m.createdAt)}</time>
+            {m.endedAt && (
+              <MessageActions
+                message={m}
+                part="answer"
+                act={act}
+                onReply={onReply}
+                onBranch={onBranch}
+                onUnread={m.from.kind === 'owner' || m.kind === 'routine' ? onUnread : undefined}
+              />
+            )}
+          </div>
+          <div className="team-text">
+            <Answer text={m.answer} />
+          </div>
+        </div>
+        {(m.work || m.did) && (
+          <div className="team-meta-row">
+            <Changes work={m.work} />
+            <Did did={m.did} />
+          </div>
+        )}
+        <Remembered notes={m.noted} act={act} />
+      </div>
+    </article>
+  );
+}
+
 const NO_CALLS: SpecialistRun[] = [];
+function QuotedMessage({
+  quote,
+  name,
+  threadId,
+}: {
+  quote: TeamDelivery['quote'];
+  name: string;
+  threadId: number;
+}) {
+  const [params] = useSearchParams();
+  if (!quote) return <span className="message-quote">Original message unavailable</span>;
+  const search = new URLSearchParams(params);
+  search.set('chat', String(threadId));
+  search.set('message', String(quote.messageId));
+  return (
+    <Link
+      className="message-quote"
+      to={{ search: search.toString() }}
+      state={{ jump: true, part: quote.part }}
+    >
+      <strong>{quote.part === 'body' ? 'You' : name}</strong>
+      <span>{quote.text}</span>
+    </Link>
+  );
+}
+
 /** Drawn again only when it changed: a long chat has hundreds. */
 const Message = memo(function Message({
   message: m,
   calls,
   agentId,
+  agentAvatar,
+  agentImage,
+  agentColor,
   name,
   threadId,
   act,
   onBranch,
+  onReply,
+  onUnread,
+  deferReplies = EMPTY_SET,
+  deferWriting = false,
+  deferAnswer = false,
 }: {
   message: TeamDelivery;
   calls: SpecialistRun[];
   agentId: number;
+  agentAvatar?: number | null;
+  agentImage?: string | null;
+  agentColor?: string | null;
   name: string;
   threadId: number;
   act: (action: () => Promise<unknown>) => Promise<void>;
   onBranch: (threadId: number) => void;
+  onReply: (ref: ChatReference) => void;
+  onUnread: (messageId: number) => void;
+  deferReplies?: ReadonlySet<string>;
+  deferWriting?: boolean;
+  deferAnswer?: boolean;
 }) {
   const sent = m.from.kind === 'agent' && m.from.threadId === threadId;
   const status = <Status message={m} act={act} />;
@@ -1079,6 +1553,20 @@ const Message = memo(function Message({
         {status}
       </Relay>
     );
+  // A pin needs its original target even when a retry replaces an otherwise empty turn.
+  if (
+    m.from.kind === 'owner' &&
+    m.again &&
+    !m.pinned?.length &&
+    !m.reactions &&
+    !m.quoted &&
+    !m.answer &&
+    !m.replies?.length &&
+    !m.work &&
+    !m.did &&
+    calls.length === 0
+  )
+    return null;
   // A line from the app itself: a routine that keeps failing, or why the bot speaks up now.
   const notice = m.from.kind === 'agent' && m.from.agentId === null && m.kind === 'update';
   if (notice && m.quiet) return null;
@@ -1097,27 +1585,22 @@ const Message = memo(function Message({
         <div className="team-owner">
           <SentFiles files={m.files} />
           <div className="team-bubble-row">
-            {m.endedAt && (
-              <span className="copy-button">
-                <button
-                  type="button"
-                  aria-label="Edit in a new thread"
-                  title="Edit in a new thread"
-                  onClick={() => void act(edit)}
-                >
-                  <PencilIcon size={16} />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Delete this message"
-                  title="Delete"
-                  onClick={() => setDeleting(true)}
-                >
-                  <TrashIcon size={16} />
-                </button>
-              </span>
+            <MessageActions
+              message={m}
+              part="body"
+              act={act}
+              onReply={onReply}
+              onEdit={m.endedAt ? edit : undefined}
+              onDelete={m.endedAt ? () => setDeleting(true) : undefined}
+            />
+            {(m.body || m.quote !== undefined) && (
+              <div className="team-bubble" dir="auto">
+                {m.quote !== undefined && (
+                  <QuotedMessage quote={m.quote} name={name} threadId={threadId} />
+                )}
+                {renderText(m.body)}
+              </div>
             )}
-            {m.body && <div className="team-bubble">{renderText(m.body)}</div>}
           </div>
           {deleting && (
             <ConfirmDelete
@@ -1152,37 +1635,45 @@ const Message = memo(function Message({
       {calls.map((run) => (
         <SubagentCall key={run.id} run={run} act={act} />
       ))}
-      {m.answer && (
-        <article className="team-answer">
-          <AgentAvatar id={agentId} size={32} />
-          <div>
-            <div className="team-answer-head">
-              <strong>{name}</strong>
-              <time dateTime={m.endedAt ?? m.createdAt}>{clock(m.endedAt ?? m.createdAt)}</time>
-              <CopyButton text={m.answer} what="answer" />
-              <span className="copy-button">
-                <button
-                  type="button"
-                  aria-label="New thread from here"
-                  title="New thread from here"
-                  onClick={() => void act(async () => onBranch((await teamApi.branch(m.id)).id))}
-                >
-                  <BranchIcon size={16} />
-                </button>
-              </span>
-            </div>
-            <div className="team-text">
-              <Answer text={m.answer} />
-            </div>
-            {(m.work || m.did) && (
-              <div className="team-meta-row">
-                <Changes work={m.work} />
-                <Did did={m.did} />
-              </div>
-            )}
-            <Remembered notes={m.noted} act={act} />
-          </div>
-        </article>
+      {m.replies
+        ?.filter((reply) => !deferReplies.has(reply.id))
+        .map((reply) => (
+          <BotUpdate
+            key={reply.id}
+            agentId={agentId}
+            avatar={agentAvatar}
+            image={agentImage}
+            color={agentColor}
+            name={name}
+            text={reply.text}
+            at={reply.at}
+            replyId={reply.id}
+            actions={<MessageActions message={m} part={reply.id} act={act} onReply={onReply} />}
+          />
+        ))}
+      {m.writing && !deferWriting && (
+        <BotUpdate
+          agentId={agentId}
+          avatar={agentAvatar}
+          image={agentImage}
+          color={agentColor}
+          name={name}
+          text={m.writing}
+        />
+      )}
+      {m.answer && !deferAnswer && (
+        <BotAnswer
+          message={m}
+          agentId={agentId}
+          avatar={agentAvatar}
+          image={agentImage}
+          color={agentColor}
+          name={name}
+          act={act}
+          onBranch={onBranch}
+          onReply={onReply}
+          onUnread={onUnread}
+        />
       )}
       {!m.answer && (m.work || m.did) && (
         <div className="team-meta-row">
@@ -1255,8 +1746,11 @@ export function SubagentCall({
           {renderText(run.task)}
           {run.attempts.map((a, i) =>
             a.reason && a.outcome !== 'completed' ? (
-              <p key={i} className="muted">
-                {on(i)} could not do it: {a.reason}
+              <p key={i} className="muted team-attempt">
+                <ProviderIcon id={a.target.providerId} size={14} />
+                <span>
+                  {on(i)} could not do it: {a.reason}
+                </span>
               </p>
             ) : null,
           )}
@@ -1277,6 +1771,7 @@ export function SubagentCall({
             className="btn btn-sm"
             onClick={() => void act(() => specialistsApi.cancel(run.id))}
           >
+            <StopIcon />
             Stop {run.specialistName}
           </button>
         </div>
@@ -1309,12 +1804,12 @@ export function Relay({
       <details open={open}>
         <summary>
           <ChevronRightIcon size={14} className="changes-chevron" />
-          <AgentAvatar id={id} size={24} />
+          <TeamAvatar id={id} size={24} />
           <strong>{label}</strong>
           <span className="team-relay-text">{plainLine(text)}</span>
           <time dateTime={at}>{clock(at)}</time>
         </summary>
-        <div className="team-text">
+        <div className="team-text" dir="auto">
           {renderText(text)}
           {context && (
             <>
@@ -1330,10 +1825,10 @@ export function Relay({
 }
 
 const STATUS_WORDS: Partial<Record<TeamDelivery['status'], string>> = {
-  queued: 'Waiting',
+  queued: 'Queued',
   failed: 'Failed',
   interrupted: 'Stopped',
-  cancelled: 'Withdrawn',
+  cancelled: 'Cancelled',
   unconfirmed: 'Not confirmed',
 };
 
@@ -1369,28 +1864,22 @@ export function Status({
       </div>
     );
   const words = STATUS_WORDS[m.status];
-  if (!words) return null;
-  const bad =
-    !m.again && (m.status === 'failed' || m.status === 'interrupted' || m.status === 'unconfirmed');
-  // "Stopped: You stopped it" says it twice.
+  if (!words || (m.retryGroup && m.retryGroup.lastId !== m.id)) return null;
   const byOwner = m.status === 'interrupted' && m.reason === 'You stopped it';
+  const restart = m.status === 'interrupted' && !m.again ? restartNotice(m.reason) : null;
+  const retryable =
+    !m.again && (m.status === 'failed' || m.status === 'interrupted' || m.status === 'unconfirmed');
+  const bad = retryable && !byOwner && !restart;
+  const label = m.again ? 'Retried' : (restart ?? words);
+  const action = restart ? 'Resume' : 'Retry';
   return (
     <div className={`team-status${bad ? ' is-bad' : ''}`}>
-      <span>
-        {named && `${m.to.name}: `}
-        {byOwner ? m.reason : words}
-        {m.reason && !byOwner ? `: ${m.reason}` : ''}
-        {m.again && '. Sent again below'}
-      </span>
-      {m.behind && (
-        <button
-          type="button"
-          className="btn btn-sm"
-          title={`Stops what ${m.to.name} is doing now`}
-          onClick={() => void act(() => teamApi.now(m.id))}
-        >
-          Do it now
-        </button>
+      {(!m.behind || named || m.reason) && (
+        <span>
+          {named && `${m.to.name}: `}
+          {label}
+          {!m.again && m.reason && !byOwner && !restart ? `: ${m.reason}` : ''}
+        </span>
       )}
       {m.status === 'queued' && (
         <button
@@ -1398,16 +1887,17 @@ export function Status({
           className="btn btn-sm"
           onClick={() => void act(() => teamApi.cancel(m.id))}
         >
-          Withdraw
+          <CloseIcon size={14} />
+          Cancel
         </button>
       )}
-      {bad && m.kind !== 'result' && (
+      {retryable && m.kind !== 'result' && (
         <button
           type="button"
           className="btn btn-sm"
-          onClick={() => void act(() => teamApi.retry(m.id))}
+          onClick={() => void act(() => teamApi.retry(m.id, m.retryGroup?.count))}
         >
-          Send again
+          {m.retryGroup ? `${action} ${m.retryGroup.count} messages` : action}
         </button>
       )}
     </div>
@@ -1415,6 +1905,26 @@ export function Status({
 }
 
 const draftKey = (id: number | string) => `pb-team-draft-${id}`;
+const quoteKey = (id: number | string) => `pb-team-quote-${id}`;
+const receiptKey = (id: number | string) => `pb-team-send-${id}`;
+// File drafts keep the same array across tab switches. Replacing a file produces a new array.
+const pendingSends = new WeakMap<FileUpload[], { text: string; id: string; quote?: string }>();
+/** Leave the quoted words with their source, even while a draft is saved. */
+function quoteOf(id: number | string): ChatReference | undefined {
+  if (typeof id !== 'number') return;
+  try {
+    const ref = JSON.parse(localStorage.getItem(quoteKey(id)) ?? 'null') as ChatReference | null;
+    if (
+      ref &&
+      Number.isSafeInteger(ref.messageId) &&
+      ref.messageId > 0 &&
+      typeof ref.part === 'string'
+    )
+      return { messageId: ref.messageId, part: ref.part };
+  } catch {
+    // Storage may be disabled.
+  }
+}
 /** A message not sent yet. It is still there after the browser was closed. */
 const draftOf = (id: number | string) => {
   try {
@@ -1423,14 +1933,35 @@ const draftOf = (id: number | string) => {
     return '';
   }
 };
-const keepDraft = (id: number | string, text: string) => {
+const keepDraft = (id: number | string, text: string, quote?: ChatReference) => {
   try {
+    const ref = JSON.stringify(quote);
+    if (!text || draftOf(id) !== text || JSON.stringify(quoteOf(id)) !== ref)
+      localStorage.removeItem(receiptKey(id));
+    if (ref) localStorage.setItem(quoteKey(id), ref);
+    else localStorage.removeItem(quoteKey(id));
     if (text) localStorage.setItem(draftKey(id), text);
     else localStorage.removeItem(draftKey(id));
   } catch {
     // Storage full or off: it lasts as long as the page.
   }
 };
+/** Only text and the reply reference survive a reload. */
+function draftReceipt(id: number, text: string, hasFiles: boolean): string {
+  const fresh = crypto.randomUUID();
+  try {
+    if (hasFiles || !text || draftOf(id) !== text) {
+      localStorage.removeItem(receiptKey(id));
+      return fresh;
+    }
+    const pending = localStorage.getItem(receiptKey(id));
+    if (pending) return pending;
+    localStorage.setItem(receiptKey(id), fresh);
+  } catch {
+    // The mounted composer also remembers the last attempt.
+  }
+  return fresh;
+}
 /** The conversation whose box the owner goes on typing in, once it shows. */
 let focusNext: number | null = null;
 
@@ -1447,6 +1978,8 @@ export function JumpToBottom({ hasNew, onClick }: { hasNew: boolean; onClick: ()
 
 export function Composer({
   threadId,
+  messages,
+  replyRef,
   name,
   idea,
   onSend,
@@ -1460,6 +1993,8 @@ export function Composer({
   bots,
 }: {
   threadId: number | string;
+  messages?: TeamDelivery[] | null;
+  replyRef?: Ref<(ref: ChatReference) => void>;
   name: string;
   projectId: number;
   /** Who gets the message. */
@@ -1468,10 +2003,15 @@ export function Composer({
   above?: React.ReactNode;
   /** A suggestion the owner picked: put in the box, not sent. */
   idea: { text: string } | null;
-  onSend: (text: string, files: FileUpload[]) => Promise<void>;
+  onSend: (
+    text: string,
+    files: FileUpload[],
+    requestId?: string,
+    quote?: ChatReference,
+  ) => Promise<void>;
   /** With the first letter of a message. */
   onWriting?: () => void;
-  /** When set and the composer is empty, shows a stop button in place of Send. */
+  /** Keep Stop available alongside a draft without duplicating it in the activity row. */
   onStop?: () => void;
   stopLabel?: string;
   /** Optional `@` member picker entries for channels. */
@@ -1479,6 +2019,8 @@ export function Composer({
   onMention?: (id: number) => void;
 }) {
   const [text, setText] = useState(() => draftOf(threadId));
+  const [quote, setQuote] = useState(() => quoteOf(threadId));
+  const source = quote && messages?.find((m) => m.id === quote.messageId);
   const [interim, setInterim] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
@@ -1510,13 +2052,21 @@ export function Composer({
   const displayed = interim ? mergeSpoken(text, interim) : text;
   const ready = (!!text.trim() || shown.files.length > 0) && !shown.reading && !sending;
   const box = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => keepDraft(threadId, text), [threadId, text]);
+  useEffect(() => keepDraft(threadId, text, quote), [threadId, text, quote]);
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
     el.style.height = 'auto';
     el.style.height = `${el.scrollHeight}px`;
   }, [displayed]);
+  useImperativeHandle(
+    replyRef,
+    () => (ref) => {
+      setQuote(ref);
+      box.current?.focus();
+    },
+    [],
+  );
 
   const [taken, setTaken] = useState(idea);
   if (idea !== taken) {
@@ -1543,8 +2093,17 @@ export function Composer({
     setSending(true);
     setError('');
     try {
-      await onSend(text, shown.uploads());
-      setText('');
+      let pending = pendingSends.get(sent);
+      const ref = JSON.stringify(quote);
+      if (typeof threadId === 'number' && (pending?.text !== text || pending.quote !== ref)) {
+        pending = { text, id: draftReceipt(threadId, text, sent.length > 0), quote: ref };
+        pendingSends.set(sent, pending);
+      }
+      if (quote) await onSend(text, shown.uploads(), pending?.id, quote);
+      else await onSend(text, shown.uploads(), pending?.id);
+      pendingSends.delete(sent);
+      setQuote((value) => (value === quote ? undefined : value));
+      setText((value) => (value === text ? '' : value));
       shown.clear(sent);
     } catch (e) {
       setError((e as Error).message);
@@ -1552,6 +2111,7 @@ export function Composer({
     setSending(false);
     box.current?.focus();
   }
+  const composerPrefs = useComposerPrefs();
   const skills = useSkillPicker(text, setText, projectId, bots);
   const onKeyDown = (e: KeyboardEvent) => {
     if (mentionOpen) {
@@ -1575,9 +2135,20 @@ export function Composer({
       }
     }
     if (skills.onKeyDown(e)) return;
-    if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
-    // On a touch keyboard Enter is the only way to a new line.
-    if (window.matchMedia?.('(pointer: coarse)').matches) return;
+    if (e.key === 'Escape' && quote && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      e.stopPropagation();
+      setQuote(undefined);
+      return;
+    }
+    if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+    if (composerPrefs.ctrlEnterSend) {
+      if (!e.ctrlKey && !e.metaKey) return;
+    } else {
+      if (e.shiftKey) return;
+      // On a touch keyboard Enter is the only way to a new line.
+      if (window.matchMedia?.('(pointer: coarse)').matches) return;
+    }
     e.preventDefault();
     void send();
   };
@@ -1604,6 +2175,30 @@ export function Composer({
         </div>
       )}
       {above}
+      {quote && (
+        <div className="message-quote-draft">
+          <ReplyIcon size={16} />
+          <div className="message-quote">
+            <strong>Replying to {quote.part === 'body' ? 'your message' : name}</strong>
+            <span>
+              {(source && quoteText(messageText(source, quote.part))) ||
+                `Message #${quote.messageId}`}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="icon-round"
+            aria-label="Cancel reply"
+            title="Cancel reply"
+            onClick={() => {
+              setQuote(undefined);
+              box.current?.focus();
+            }}
+          >
+            <CloseIcon />
+          </button>
+        </div>
+      )}
       <FileDrafts of={shown} />
       <div className="team-composer-box">
         {mentionOpen && (
@@ -1641,8 +2236,10 @@ export function Composer({
         />
         <textarea
           ref={box}
+          dir="auto"
           rows={1}
           maxLength={12_000}
+          spellCheck={composerPrefs.spellCheck}
           aria-label={`Message ${name}`}
           placeholder={`Message ${name}`}
           value={displayed}
@@ -1672,17 +2269,18 @@ export function Composer({
           onInterim={setInterim}
           onError={setError}
         />
-        {onStop && !ready ? (
+        {onStop && (
           <button
             type="button"
             className="team-stop"
             aria-label={stopLabel ?? `Stop ${name}`}
-            title="Stop"
+            title={stopLabel ?? 'Stop'}
             onClick={onStop}
           >
             <StopIcon size={16} />
           </button>
-        ) : (
+        )}
+        {(!onStop || ready) && (
           <button type="submit" className="team-send" aria-label="Send" disabled={!ready}>
             <ArrowUpIcon size={18} strokeWidth={2} />
           </button>
@@ -1742,7 +2340,7 @@ export function Activity({
           {items?.map((m) => (
             <li key={m.id}>
               <button type="button" onClick={() => onOpen(m.to.threadId)}>
-                <AgentAvatar id={(m.from.kind === 'agent' && m.from.agentId) || 0} size={32} />
+                <TeamAvatar id={(m.from.kind === 'agent' && m.from.agentId) || 0} size={32} />
                 <span className="team-feed-words">
                   <strong>
                     {m.from.kind === 'agent' ? m.from.name : 'You'}{' '}

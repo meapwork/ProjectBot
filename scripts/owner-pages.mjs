@@ -180,6 +180,17 @@ export function validatePractices(data) {
       'needs "seen" with a version and a date',
     );
     need(s.watch === undefined || isTexts(s.watch), '"watch" must be a list of text');
+    need(
+      s.branch === undefined ||
+        (s.kind === 'github' &&
+          isText(s.branch) &&
+          s.branch.split('/').every((part) => /^[\w-]+(?:\.[\w-]+)*$/.test(part))),
+      '"branch" must be a GitHub branch name',
+    );
+    need(
+      s.group === undefined || (isText(s.group) && /^[a-z0-9-]+$/.test(s.group)),
+      'invalid group',
+    );
   });
   const known = new Set((data?.sources ?? []).map((s) => s?.id));
   eachUnique(problems, 'practices', data?.practices, (p, need) => {

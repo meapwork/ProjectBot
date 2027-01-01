@@ -172,7 +172,9 @@ it('puts the question of any member in front of the owner, and stops them all', 
   );
   fireEvent.click(await screen.findByRole('button', { name: 'Allow' }));
   await waitFor(() => expect(sent[0]!.url).toBe('/api/team/threads/20/asks'));
-  fireEvent.click(screen.getByRole('button', { name: 'Stop all' }));
+  const stop = screen.getByRole('button', { name: 'Stop all' });
+  expect(stop.querySelector('svg[aria-hidden="true"] rect')).toBeTruthy();
+  fireEvent.click(stop);
   await waitFor(() => expect(sent.at(-1)!.url).toBe('/api/team/rooms/4/stop'));
 });
 
@@ -249,7 +251,9 @@ it('shows compact member faces and channel purpose in the header, and Stop in th
   expect(await screen.findByText('Prepare the Friday release')).toBeTruthy();
   const header = screen.getByRole('banner');
   expect(header.querySelector('.room-faces.is-compact')).not.toBeNull();
-  const stopBtn = screen.getByRole('button', { name: 'Stop Launch' });
+  const stopBtn = screen.getByRole('button', { name: 'Stop all' });
+  expect(stopBtn.closest('.team-composer')).toBeTruthy();
+  expect(screen.getAllByRole('button', { name: /^Stop/ })).toHaveLength(1);
   fireEvent.click(stopBtn);
   await waitFor(() => expect(sent.at(-1)?.url).toBe('/api/team/rooms/4/stop'));
 });

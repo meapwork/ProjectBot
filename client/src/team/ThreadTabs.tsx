@@ -11,8 +11,11 @@ import {
   PencilIcon,
   PlusIcon,
 } from '../components/icons';
+import { specialistsApi } from '../components/specialistsApi';
 import { AgentAvatar } from './AgentAvatar';
+import { usePhone } from './usePhone';
 import { teamApi } from './teamApi';
+import { prefetchKept } from './useKept';
 import { clock, stateWords } from './words';
 
 /** Which side threads have a tab, per bot. Closing a tab only takes it off the screen. */
@@ -81,6 +84,8 @@ export function ThreadTabs({
   onRenamed?: () => Promise<void>;
 }) {
   const main = agent.threads.find((t) => t.main)!;
+  const phone = usePhone();
+  const selected = agent.threads.find((t) => t.id === current) ?? main;
   const [tabs, closeTab, closeOthers] = useOpenTabs(agent.id, current, main.id);
   const open = [
     main,
@@ -90,7 +95,7 @@ export function ThreadTabs({
   useEffect(() => {
     const tab = strip.current?.querySelector<HTMLElement>('.is-current');
     if (tab) strip.current!.scrollLeft = tab.offsetLeft - strip.current!.offsetLeft;
-  }, [current, open.length]);
+  }, [current, open.length, phone]);
   const close = (id: number) => {
     closeTab(id);
     if (id === current) onOpen(main.id);
@@ -160,60 +165,82 @@ export function ThreadTabs({
 
   return (
     <div className="thread-bar">
-      <nav ref={strip} className="thread-tabs" aria-label={`Threads of ${agent.name}`}>
-        {open.map((t) => (
-          <span
-            key={t.id}
-            className={`thread-tab${t.id === current ? ' is-current' : ''}${t.main ? ' is-bot' : ''}`}
-          >
-            <button
-              type="button"
-              className="thread-tab-name"
-              aria-current={t.id === current ? 'page' : undefined}
-              title={[t.main ? agent.title || agent.name : t.title, stateWords(t)]
-                .filter(Boolean)
-                .join(': ')}
-              onClick={() => onOpen(t.id)}
-              // The middle button closes a tab, as in a browser.
-              onAuxClick={(e) => e.button === 1 && !t.main && close(t.id)}
-              onContextMenu={(e) => {
-                if (t.main) return;
-                e.preventDefault();
-                setTabMenu({ thread: t, x: e.clientX, y: e.clientY });
-              }}
-            >
-              {t.main && <AgentAvatar id={agent.id} size={24} />}
-              <span className="truncate">{t.main ? agent.name : t.title}</span>
-              {t.id !== current && <Mark thread={t} />}
-            </button>
-            {!t.main && (
-              <button
-                type="button"
-                className="thread-tab-close"
-                aria-label={`Close ${t.title}`}
-                title="Close the tab. The thread stays in the list"
-                onClick={() => close(t.id)}
+      {!phone && (
+        <>
+          <nav ref={strip} className="thread-tabs" aria-label={`Threads of ${agent.name}`}>
+            {open.map((t) => (
+              <span
+                key={t.id}
+                className={`thread-tab${t.id === current ? ' is-current' : ''}${t.main ? ' is-bot' : ''}`}
               >
-                <CloseIcon size={14} />
-              </button>
-            )}
-          </span>
-        ))}
-      </nav>
-      <button
-        type="button"
-        className="thread-tab-new"
-        aria-label="New thread"
-        title="New thread: a second conversation, so two jobs do not mix"
-        onClick={onNew}
-      >
-        <PlusIcon size={14} />
-      </button>
-      {agent.threads.length > 1 && (
+                <button
+                  type="button"
+                  className="thread-tab-name"
+                  aria-current={t.id === current ? 'page' : undefined}
+                  title={[t.main ? agent.title || agent.name : t.title, stateWords(t)]
+                    .filter(Boolean)
+                    .join(': ')}
+                  onPointerEnter={() => {
+                    if (t.id === current) return;
+                    prefetchKept(`thread ${t.id}`, () => teamApi.messages(t.id));
+                    prefetchKept(`calls ${t.id}`, () => specialistsApi.runsOfThread(t.id));
+                  }}
+                  onFocus={() => {
+                    if (t.id === current) return;
+                    prefetchKept(`thread ${t.id}`, () => teamApi.messages(t.id));
+                    prefetchKept(`calls ${t.id}`, () => specialistsApi.runsOfThread(t.id));
+                  }}
+                  onClick={() => onOpen(t.id)}
+                  // The middle button closes a tab, as in a browser.
+                  onAuxClick={(e) => e.button === 1 && !t.main && close(t.id)}
+                  onContextMenu={(e) => {
+                    if (t.main) return;
+                    e.preventDefault();
+                    setTabMenu({ thread: t, x: e.clientX, y: e.clientY });
+                  }}
+                >
+                  {t.main && (
+                    <AgentAvatar
+                      id={agent.id}
+                      size={24}
+                      avatar={agent.avatar}
+                      image={agent.avatarImage}
+                      color={agent.color}
+                    />
+                  )}
+                  <span className="truncate">{t.main ? agent.name : t.title}</span>
+                  {t.id !== current && <Mark thread={t} />}
+                </button>
+                {!t.main && (
+                  <button
+                    type="button"
+                    className="thread-tab-close"
+                    aria-label={`Close ${t.title}`}
+                    title="Close the tab. The thread stays in the list"
+                    onClick={() => close(t.id)}
+                  >
+                    <CloseIcon size={14} />
+                  </button>
+                )}
+              </span>
+            ))}
+          </nav>
+          <button
+            type="button"
+            className="thread-tab-new"
+            aria-label="New thread"
+            title="New thread: a second conversation, so two jobs do not mix"
+            onClick={onNew}
+          >
+            <PlusIcon size={14} />
+          </button>
+        </>
+      )}
+      {(phone || agent.threads.length > 1) && (
         <button
           type="button"
-          className="thread-count"
-          aria-label={`${live.length} ${live.length === 1 ? 'thread' : 'threads'}${elsewhere ? ', something new' : ''}`}
+          className={phone ? 'phone-threads' : 'thread-count'}
+          aria-label={`${phone ? agent.name + ', ' + (selected.main ? '' : selected.title + ', ') : ''}${live.length} ${live.length === 1 ? 'thread' : 'threads'}${elsewhere ? ', something new' : ''}`}
           aria-haspopup="menu"
           aria-expanded={menu !== null}
           onClick={(e) => {
@@ -222,9 +249,32 @@ export function ThreadTabs({
             setMenu(menu ? null : { x: box.left, y: box.bottom + 4, anchor: e.currentTarget });
           }}
         >
-          <ChevronDownIcon size={14} />
-          {live.length}
-          <span className="team-wide">{live.length === 1 ? 'thread' : 'threads'}</span>
+          {phone ? (
+            <>
+              <AgentAvatar
+                id={agent.id}
+                size={32}
+                avatar={agent.avatar}
+                image={agent.avatarImage}
+                color={agent.color}
+              />
+              <span>
+                <strong className="truncate">{agent.name}</strong>
+                <span className="truncate">
+                  {selected.main
+                    ? `${live.length} ${live.length === 1 ? 'thread' : 'threads'}`
+                    : selected.title}
+                </span>
+              </span>
+              <ChevronDownIcon size={14} />
+            </>
+          ) : (
+            <>
+              <ChevronDownIcon size={14} />
+              {live.length}
+              <span className="team-wide">{live.length === 1 ? 'thread' : 'threads'}</span>
+            </>
+          )}
           {elsewhere && <i className="thread-dot" aria-hidden="true" />}
         </button>
       )}

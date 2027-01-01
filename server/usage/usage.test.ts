@@ -5,7 +5,7 @@ import { CodexProtocol } from '../agents/structured/codex.js';
 import { openDb } from '../db.js';
 import { insertProject } from '../store.js';
 import { noteTurn, usedIn } from './book.js';
-import { claudeTokens, tokensOf } from './tokens.js';
+import { claudeTokens, listedModel, sum, tokensOf } from './tokens.js';
 
 describe('tokens, as each tool reported them', () => {
   it('counts what came from the cache once', () => {
@@ -53,11 +53,24 @@ describe('tokens, as each tool reported them', () => {
       input: 204,
       cached: 20,
       output: 138,
+      ran: ['a', 'b'],
     });
     expect(
       claudeTokens({ usage: { input_tokens: 2, output_tokens: 5, cache_read_input_tokens: 9 } }),
     ).toEqual({ input: 2, cached: 9, output: 5 });
   });
+});
+
+it('lists a turn under the model that answered when the chosen one did not run', () => {
+  const ran = ['claude-sonnet-9', 'claude-haiku-9'];
+  expect(listedModel('haiku', ['claude-sonnet-9'])).toBe('claude-sonnet-9');
+  expect(listedModel('claude-haiku-8', ran)).toBe('claude-sonnet-9');
+  // A helper beside it, a long context, the tool's own choice, and a tool that names none.
+  for (const chosen of ['haiku', 'sonnet', 'sonnet[1m]', 'claude-haiku-9', 'default', null])
+    expect(listedModel(chosen, ran)).toBe(chosen);
+  expect(listedModel('gpt-9')).toBe('gpt-9');
+  const step = (name: string) => ({ input: 1, cached: 0, output: 1, ran: [name] });
+  expect(sum([step('a'), step('b'), null, step('a')])).toMatchObject({ input: 3, ran: ['a', 'b'] });
 });
 
 describe('a connection', () => {
@@ -112,6 +125,17 @@ describe('a connection', () => {
       params: { turn: { id: 't', status: 'completed' } },
     });
     expect(channel.spent()).toEqual([{ input: 12, cached: 8, output: 2 }]);
+
+    const turn = (id: string, total: number, toModel?: string) => {
+      channel.send(id, 'hi');
+      channel.receive({ method: 'turn/started', params: { turn: { id } } });
+      if (toModel) channel.receive({ method: 'model/rerouted', params: { turnId: id, toModel } });
+      tell(total);
+      channel.receive({ method: 'turn/completed', params: { turn: { id, status: 'completed' } } });
+      return channel.spent();
+    };
+    expect(turn('2', 133, 'gpt-8')).toMatchObject([{ ran: ['gpt-8'] }]);
+    expect(turn('3', 144)[0]).not.toHaveProperty('ran');
   });
 });
 

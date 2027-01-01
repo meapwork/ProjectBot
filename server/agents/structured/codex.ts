@@ -5,6 +5,7 @@ import { asked, codexEdits } from './edits.js';
 import type { UsageWindow } from '../../../shared/limits.js';
 import { tokensOf } from '../../usage/tokens.js';
 import type { BotAsk } from '../../../shared/team.js';
+import type { PermissionLevel } from '../../../shared/types.js';
 import {
   type PictureFile,
   type AskAnswer,
@@ -29,13 +30,17 @@ export interface CodexThread {
   apiKey?: string | null;
 }
 
-export function codexWindows(snapshot: unknown): UsageWindow[] {
+function codexWindows(snapshot: unknown): UsageWindow[] {
   const s = record(snapshot);
   return [s.primary, s.secondary].flatMap((raw) => {
     const w = record(raw);
     const used = num(w.usedPercent);
     const minutes = num(w.windowDurationMins);
-    if (used === null || !minutes) return [];
+    if (used === null || used < 0) return [];
+    if (minutes === null || minutes <= 0)
+      return [
+        { label: 'Limit', windowMinutes: 0, usedPercent: used, resetsAt: resetIso(w.resetsAt) },
+      ];
     const label =
       minutes === 300
         ? '5-hour'
@@ -46,6 +51,27 @@ export function codexWindows(snapshot: unknown): UsageWindow[] {
             : `${Math.round(minutes / 60)}-hour`;
     return [{ label, windowMinutes: minutes, usedPercent: used, resetsAt: resetIso(w.resetsAt) }];
   });
+}
+
+function planName(value: unknown): string | undefined {
+  const name = str(value).trim();
+  return /^[a-z0-9_-]{1,48}$/i.test(name)
+    ? name[0]!.toUpperCase() + name.slice(1).replaceAll('_', ' ')
+    : undefined;
+}
+
+/** The live connection and an idle account check must agree on what each login can still use. */
+export function codexUsage(snapshot: unknown) {
+  const source = record(snapshot);
+  const credits = record(source.credits);
+  const accountPlan = planName(source.planType);
+  return {
+    windows: codexWindows(source),
+    ...(accountPlan && { accountPlan }),
+    ...(typeof credits.hasCredits === 'boolean' || typeof credits.unlimited === 'boolean'
+      ? { creditsAvailable: credits.hasCredits === true || credits.unlimited === true }
+      : {}),
+  };
 }
 
 /** Codex names an error with a word or a one-key object, e.g. "usageLimitExceeded". */
@@ -84,6 +110,7 @@ export class CodexProtocol implements Protocol {
   /** Commands of this turn that have not ended, and those that went on after theirs. */
   private readonly commands = new Set<string>();
   private readonly left = new Set<string>();
+  private readonly reasoning = new Map<string, boolean>();
   private count = 0;
   private readonly calls = new Map<
     number,
@@ -91,8 +118,11 @@ export class CodexProtocol implements Protocol {
   >();
   private readonly requests = new Map<string, { id: unknown; method: string; params: unknown }>();
   private threadId: string | null = null;
+  private accountPlan?: string;
   /** Of the whole conversation, at the last count. */
   private total: number | null = null;
+  /** The model that Codex moved this turn to by itself. */
+  private rerouted = '';
   private turnId: string | null = null;
   /** Why the conversation did not open. */
   private failure: string | null = null;
@@ -100,12 +130,15 @@ export class CodexProtocol implements Protocol {
   private early: (() => void)[] = [];
 
   private readonly changes = new Map<string, Record<string, unknown>>();
+  private fullAccess: boolean;
 
   constructor(
     private readonly channel: Channel,
     private readonly write: (message: object) => void,
     private readonly thread: CodexThread,
-  ) {}
+  ) {
+    this.fullAccess = thread.sandbox === 'danger-full-access' && thread.approval === 'never';
+  }
 
   private call(
     method: string,
@@ -169,17 +202,19 @@ export class CodexProtocol implements Protocol {
   }
 
   private usage(snapshot: unknown): void {
-    const windows = codexWindows(snapshot);
-    if (!windows.length) return;
+    const reading = codexUsage(snapshot);
+    if (!reading.windows.length) return;
+    if (reading.accountPlan) this.accountPlan = reading.accountPlan;
     this.channel.limits = {
       providerId: 'codex',
-      windows,
+      ...reading,
+      ...(this.accountPlan && { accountPlan: this.accountPlan }),
       asOf: new Date().toISOString(),
       source: 'Codex',
     };
     const reached = str(record(snapshot).rateLimitReachedType);
     if (reached) {
-      const full = windows.find((w) => w.usedPercent >= 100);
+      const full = reading.windows.find((w) => w.usedPercent >= 100);
       this.channel.limited = { resetsAt: full?.resetsAt ?? null };
     }
   }
@@ -217,6 +252,28 @@ export class CodexProtocol implements Protocol {
     );
   }
 
+  steer(
+    wire: string,
+    text: string,
+    pictures: PictureFile[],
+    done: (accepted: boolean) => void,
+  ): void {
+    if (!this.threadId || !this.turnId || this.failure !== null) return done(false);
+    this.call(
+      'turn/steer',
+      {
+        threadId: this.threadId,
+        expectedTurnId: this.turnId,
+        clientUserMessageId: wire,
+        input: [
+          { type: 'text', text },
+          ...pictures.map((p) => ({ type: 'localImage', path: p.path })),
+        ],
+      },
+      (result) => done(!!result),
+    );
+  }
+
   interrupt(): void {
     if (this.threadId && this.turnId)
       this.call('turn/interrupt', { threadId: this.threadId, turnId: this.turnId });
@@ -250,6 +307,14 @@ export class CodexProtocol implements Protocol {
     this.write({ id: request.id, result });
   }
 
+  refreshPermissions(level: PermissionLevel): void {
+    this.fullAccess = level === 'full';
+    if (!this.fullAccess) return;
+    for (const ask of this.channel.asks) {
+      if (ask.kind === 'approval') this.channel.answer(ask.id, { allow: true });
+    }
+  }
+
   receive(m: Record<string, unknown>): void {
     const method = str(m.method);
     if (!method) {
@@ -273,14 +338,44 @@ export class CodexProtocol implements Protocol {
     switch (method) {
       case 'turn/started':
         this.turnId = str(record(params.turn).id);
+        this.rerouted = '';
+        this.reasoning.clear();
         channel.began();
         channel.accepted();
+        return;
+      case 'turn/plan/updated':
+        if (this.turnId && params.turnId === this.turnId) channel.plan(params.plan, 'step');
         return;
       case 'item/agentMessage/delta':
         channel.live += str(params.delta);
         return;
+      case 'item/reasoning/summaryPartAdded': {
+        const id = str(params.itemId);
+        if (id && this.reasoning.get(id)) channel.thought(id, '\n\n', true);
+        return;
+      }
+      case 'item/reasoning/summaryTextDelta': {
+        const id = str(params.itemId);
+        const delta = str(params.delta);
+        if (!id || !delta) return;
+        this.reasoning.set(id, true);
+        channel.thought(id, delta, true);
+        return;
+      }
       case 'item/started': {
         const item = record(params.item);
+        if (item.type === 'reasoning') {
+          const id = str(item.id);
+          const summary = Array.isArray(item.summary)
+            ? item.summary.map(str).filter(Boolean).join('\n\n')
+            : '';
+          // Only the public summary belongs in the timeline. Ignore raw content and text deltas.
+          if (id) {
+            this.reasoning.set(id, !!summary);
+            channel.thought(id, summary, false);
+          }
+          return;
+        }
         const tool = TOOLS[str(item.type)];
         if (tool)
           channel.used(tool(item).slice(0, 200), item.type === 'commandExecution', str(item.type), {
@@ -293,6 +388,18 @@ export class CodexProtocol implements Protocol {
       }
       case 'item/completed': {
         const item = record(params.item);
+        if (item.type === 'reasoning') {
+          const id = str(item.id);
+          const summary = Array.isArray(item.summary)
+            ? item.summary.map(str).filter(Boolean).join('\n\n')
+            : '';
+          if (id) {
+            if (summary) channel.thought(id, summary, false);
+            channel.thoughtDone(id);
+            this.reasoning.delete(id);
+          }
+          return;
+        }
         if (!this.left.has(str(item.id)) && Object.hasOwn(TOOLS, str(item.type))) {
           if (item.type === 'commandExecution' && typeof item.exitCode === 'number')
             channel.toolOutcome(
@@ -323,10 +430,21 @@ export class CodexProtocol implements Protocol {
         if (used !== null && window) channel.context = { used, window };
         // Told again without a new request, the total stays. On resuming it tells the last request once more.
         const total = num(record(usage.total).totalTokens);
-        if (this.turnId && total !== this.total) channel.counts(tokensOf(usage.last));
+        const tokens = tokensOf(usage.last);
+        if (this.turnId && total !== this.total)
+          channel.counts(tokens && this.rerouted ? { ...tokens, ran: [this.rerouted] } : tokens);
         this.total = total;
         return;
       }
+      // Codex gave the rest of the turn to another model.
+      case 'model/rerouted':
+        this.rerouted = str(params.toModel);
+        return;
+      case 'account/updated':
+        this.accountPlan = planName(params.planType);
+        if (channel.limits)
+          channel.limits = { ...channel.limits, accountPlan: this.accountPlan ?? null };
+        return;
       case 'account/rateLimits/updated':
         return this.usage(params.rateLimits);
       case 'serverRequest/resolved':
@@ -343,10 +461,16 @@ export class CodexProtocol implements Protocol {
         return;
       }
       case 'turn/completed': {
+        for (const id of this.reasoning.keys()) channel.thoughtDone(id);
+        this.reasoning.clear();
         const turn = record(params.turn);
         const error = record(turn.error);
         if (turn.status === 'failed')
           channel.failed(errorName(error.codexErrorInfo), str(error.message) || 'Codex failed');
+        if (turn.status === 'interrupted') {
+          const open = channel.open();
+          if (open) open.interrupted = true;
+        }
         this.turnId = null;
         // Codex does not tell its model when one of these ends.
         if (turn.status === 'completed') for (const id of this.commands) this.left.add(id);
@@ -367,15 +491,31 @@ export class CodexProtocol implements Protocol {
       questions: BotAsk['questions'] = [],
       files?: BotAsk['files'],
     ) => {
-      this.requests.set(key, { id, method, params });
-      this.channel.ask({
+      const botAsk: BotAsk = {
         id: key,
         kind: questions.length ? 'question' : 'approval',
         title,
         detail: detail.slice(0, 4000),
         questions,
         ...(files?.length ? { files } : {}),
-      });
+      };
+      this.requests.set(key, { id, method, params });
+      if (!questions.length && this.fullAccess) {
+        this.answer(botAsk, { allow: true });
+        return;
+      }
+      this.channel.ask(
+        botAsk,
+        method === 'item/commandExecution/requestApproval' &&
+          !!this.turnId &&
+          params.turnId === this.turnId &&
+          !!this.threadId &&
+          params.threadId === this.threadId &&
+          !!str(params.command).trim() &&
+          !params.networkApprovalContext &&
+          !params.additionalPermissions &&
+          this.thread.sandbox !== 'read-only',
+      );
     };
     const reason = str(params.reason);
     switch (method) {

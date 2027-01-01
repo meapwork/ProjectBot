@@ -362,7 +362,7 @@ const Message = memo(function Message({ item }: { item: ChatItem }) {
   if (incoming)
     return (
       <div className="chat-msg is-incoming">
-        <div className="chat-bubble">
+        <div className="chat-bubble" dir="auto">
           <div className="chat-incoming-from">
             From orchestrator {incoming.orchestrator}
             {incoming.replyTo ? ` · reply to #${incoming.replyTo}` : ''}
@@ -373,7 +373,7 @@ const Message = memo(function Message({ item }: { item: ChatItem }) {
     );
   return (
     <div className={`chat-msg is-${item.kind}`}>
-      <div className="chat-bubble">
+      <div className="chat-bubble" dir="auto">
         {item.kind === 'assistant' ? (
           <Answer text={item.text ?? ''} />
         ) : (
@@ -1799,6 +1799,7 @@ export function SessionChat({
           />
           <textarea
             ref={composer}
+            dir="auto"
             className="input chat-input"
             value={draft}
             rows={1}

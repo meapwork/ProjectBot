@@ -213,7 +213,8 @@
   display: inline-grid;
   place-items: center;
 }
-.iv-btn:is(a) {
+.iv-btn:is(a),
+.iv-btn:is(a):hover {
   text-decoration: none;
 }
 /* Files that are not pictures (PM-652): a plain stage, no zoom gestures, so the player's

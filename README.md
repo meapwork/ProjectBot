@@ -23,14 +23,52 @@ It is built from [ProjectManager](https://github.com/meap158/ProjectManager) and
 
 ## What bots can do
 
+- **Choose a face.** In New bot or Edit bot, open [Appearance](docs/screenshots/bot-appearance.png).
+  Pick one of twelve workshop portraits or upload a picture. An accent colour marks the portrait,
+  your messages and the send button.
 - **Work as a team.** Tell one what you want. It asks the others and comes back with the answer. You decide
   who may talk to whom, and whether you see a message first ([docs/TEAM.md](docs/TEAM.md)).
 - **Meet in a channel.** Put several bots in one conversation. The lead splits what you ask, the others do their
   part, and you get one summary. Write to one of them by choosing their name.
 - **Keep jobs apart.** Each bot has a main chat and as many threads as you like, shown as tabs.
+  On a phone, tap the bot's name to switch threads. Follow its [task list](docs/screenshots/chat-tasks-phone.png)
+  and tap the activity above the message box for [recent steps and errors](docs/screenshots/chat-activity-phone.png).
+  Pin a message or answer, then open [Pinned messages](docs/screenshots/pinned-messages-phone.png)
+  in the bot's menu to return to it from any thread.
+- **Reply to a message.** In a bot chat, hover over a message or tap **More** on your phone.
+  [React or quote it](docs/screenshots/chat-actions.png), copy it or mark an answer unread.
+  Choose **Read aloud** if your browser has a local voice.
+- **Add to a request.** Send a follow-up while the bot works. [Earlier replies stay in order](docs/screenshots/chat-order.png)
+  as the bot takes in new details, even after a long run of updates or a reload. A provider that needs to finish first
+  gets the [waiting messages together](docs/TEAM.md#adding-to-a-request-while-the-bot-works).
+  Use Cancel beside a message to take it back while it waits.
+- **Retry a conversation turn.** If a bot stops after taking several messages together,
+  [one Retry button](docs/screenshots/chat-retry.png) queues them in order. A provider
+  cancellation before any work gets one automatic retry. The [red Stop button](docs/screenshots/chat-follow-ups.png)
+  in the message box stops the turn and keeps your draft. [Voice, Stop and Send](docs/screenshots/stop-send.png)
+  have separate tap targets.
 - **Keep the list tidy.** Pin a bot, move it, hide it or put it in a folder, from its menu.
-- **Use any model.** Pick the tool, model, effort and login from a list at the top of the chat. At a usage
-  limit the next login or backup model takes over. One thread or routine can have a model of its own.
+  **Edit bot** opens on the right so you can still read the chat while you change settings.
+  On Bots, Ctrl+↑ and Ctrl+↓ move through the [list of bots](docs/screenshots/bot-list.png) across projects.
+  In the [project drawer](docs/screenshots/project-dots.png), a gray dot means no tasks are in
+  progress or review. A green dot means at least one is.
+- **On your phone**, [open a recent chat](docs/screenshots/bots-phone.png) or tap Search at the right of the bot filters.
+  Type `@` and pick a bot to start a new thread.
+  Tap the rings beside **Bots** for [Plan limits](docs/screenshots/plan-limits-phone.png), including each workspace's remaining allowance and reset time.
+- **Use any model.** Choose the tool, model, effort and login in the [chat header](docs/screenshots/chat-model.png). At a usage
+  limit the next login or backup model takes over. The [model picker](docs/screenshots/chat-backup.png)
+  opens on the active backup. Open **Backups and more** to see the saved order.
+  A [green dot beside a login](docs/screenshots/account-plan.png)
+  means it has plan allowance left in every window. Open **Account** to see the limits beside each name.
+  One thread or routine can have a model of its own.
+  On a phone, tap the tool icon to [search the model list](docs/screenshots/model-search-phone.png).
+  [Older models](docs/screenshots/older-models.png) folds longer lists. Search includes those models too.
+  [Muse choices](docs/screenshots/muse-choices.png) come from the catalog for that login.
+  Select a saved Muse login to see its models. The pool combines the lists for its available logins.
+- **Share a model and backups.** In **Settings → AI tools & usage → Models & backups**, open **Bots**
+  under **All projects**. [Choose the order](docs/screenshots/shared-models.png) and when to switch.
+  Save keeps custom choices. To replace them, select **Use for all bots and subagents** and confirm
+  **Apply to all**. Choose a project in the same panel to give it a different list.
 - **Remember.** Tell a bot something that lasts, and it knows it in every thread. You see and change what it keeps,
   and can tell it to every bot in the project ([docs/MEMORY.md](docs/MEMORY.md)).
 - **Use the web.** Each project has a browser of its own. Watch it live, click or type to pause the bot, take over to
@@ -38,15 +76,20 @@ It is built from [ProjectManager](https://github.com/meap158/ProjectManager) and
 - **Screen Use: tell a bot what to do from any app on Windows.** Press the robot in its chat, or a shortcut, and
   speak. The bot uses your apps and answers on the screen. Opening an app, scrolling and other plain requests happen
   at once, without a bot. A bot that knows the controls can open an app and use them in one call.
-  Speech is recognised on your computer. What a bot has to do goes to its AI model, with the
-  text of the window in front. Off until you turn it on for a project or a bot. Then it can use anything on the
-  screen, and Esc twice stops it ([docs/DESKTOP.md](docs/DESKTOP.md)).
+  Speech is recognised on your computer. Requests that need a model go to the bot with the text of the window
+  in front, or straight to your chosen provider with [Fast control](docs/REALTIME.md) on.
+  Press Stop in the chat or Esc twice to stop it, even while it waits for the model. If an action goes
+  unconfirmed, check the screen before trying again. [Screen Use](docs/DESKTOP.md) is off until you turn
+  it on for a project or a bot. Then it can use anything on the screen. In development, the
+  [timing report](docs/screenshots/screen-use-times.png) shows how long each route takes.
 - **Sign in for you.** Save a sign-in for a website and a bot can use it without seeing the password. It asks
   you each time unless you turn that off. The vault also keeps keys for the bots you choose
   ([docs/VAULT.md](docs/VAULT.md)).
 - **Connect tools.** Pick a service such as Notion or Linear by name, or give the address of any other MCP server.
   You choose which bots get it, and which of its tools their subagents may use
   ([docs/TOOL-SERVERS.md](docs/TOOL-SERVERS.md)).
+  Manage tools and vault entries on the computer running ProjectBot. On a phone,
+  [the project menu shows where to go](docs/screenshots/remote-tools-phone.png).
 - **Skills.** Write down once how you want a release, a review or an answer done, and every bot follows it
   ([docs/SKILLS.md](docs/SKILLS.md)).
 - **Marketplace.** Add ready-made bots, skills and subagents, or connect a service, and change them as you like.
@@ -54,14 +97,14 @@ It is built from [ProjectManager](https://github.com/meap158/ProjectManager) and
   ([docs/MARKETPLACE.md](docs/MARKETPLACE.md)).
   Gmail, Calendar, Drive and the other Google apps need no setup: you sign in, and that is all
   ([docs/OWN-APP.md](docs/OWN-APP.md)).
-- **Usage.** See what is left of every login and what each bot used ([docs/USAGE.md](docs/USAGE.md)).
+- **Usage.** Compare each login’s limits with the turns and tokens your bots used ([docs/USAGE.md](docs/USAGE.md)).
 - **Go back.** Your bots, chats and boards are backed up once a day, to another disk if you like, and one click puts a
   backup back ([docs/BACKUPS.md](docs/BACKUPS.md)).
 - **Let another AI app ask your bots.** Claude Desktop or Cursor on the same computer can write to the bots you
   choose and read their answers ([docs/OTHER-APPS.md](docs/OTHER-APPS.md)).
 - **Give a bot a picture or a file.** Paste, drop or pick up to six with a message, in a chat or a channel.
 - **Dictate a message.** Where your browser supports speech recognition over localhost or HTTPS, a microphone button fills the chat or browser message box without sending it automatically. Voice input only (no voice output).
-- **Fast control (opt-in).** Under **Settings → AI tools → Fast control**, add your own Gemini or OpenAI API key to let eligible bots run short multi-step browser or Windows app loops (`browser_drive` / `desktop_drive`, text and JSON actions only, no voice output, [docs/REALTIME.md](docs/REALTIME.md)).
+- **Fast control (opt-in).** Under **Settings → AI tools & usage → Fast control**, add your own Gemini or OpenAI API key to let eligible bots run short multi-step browser or Windows app loops (`browser_drive` / `desktop_drive`, text and JSON actions only, no voice output, [docs/REALTIME.md](docs/REALTIME.md)).
 - **See what a bot made.** Files it names open with a click, and its pictures show under the answer.
 - **Try another direction.** Any answer can open a new thread that goes on from there. The first one stays as it is.
 - **Change what you said.** The pencil next to your message opens a new thread from that point, with your text and files back in the box. The bin deletes it with its answer, and the bot goes on without it. In a channel it takes what the bots said to each other for it too.
@@ -76,16 +119,48 @@ It is built from [ProjectManager](https://github.com/meap158/ProjectManager) and
 - **Hand out single jobs** to subagents on any tool, model and login. A backup carries on where the first one
   had to stop.
 
+Open the live step in a bot conversation to see recent actions while the bot works.
+
+![Example bot conversation with simulated progress](docs/screenshots/activity.png)
+
+On a command card, **Approval scope** starts at **This command only**. Choose this turn or
+save a default for the bot, the project or all projects. A narrower rule takes priority.
+
+![Choosing a command approval in a sample chat](docs/screenshots/command-scope.png)
+
 ## Around them
 
+- Add one folder or several at once. They appear in Projects while their first scan runs.
 - A board per project and across projects. Cards with a `PB-` key move when commits, branches and pull
   requests mention them. Drag them, or use Shift and the arrows.
 - Code statistics, files with previews, and pull requests and issues through `gh`.
-- Settings installs and updates the AI tools, and keeps several logins per tool with their usage.
+- [**Settings, AI providers & usage**](docs/screenshots/ai-tools-usage.png) shows the limits of the
+  next login beside each tool. Choose **All logins** to compare reset times. The [usage report](docs/USAGE.md)
+  shows turns and tokens for today, the last week or the last 30 days. **View breakdown** groups
+  them by bot, project or model. On a [phone](docs/screenshots/ai-tools-usage-phone.png) the
+  report follows the tools.
+  Choose a provider to install it, update it or [manage its logins](docs/screenshots/login-status.png). Each login shows when
+  the provider is still checking usage. A Google verification request has its own check button.
+  [Add an account](docs/screenshots/add-account.png) on this computer. You can name it, sign in
+  through the browser or use a code when the tool supports it. **Finish later** lets you come
+  back to **Continue sign-in** while the tool waits.
+  On this computer or through a signed-in session at projectbot.me, open **Settings, AI providers & usage**,
+  choose a tool and turn on **Pool accounts**. Codex shows the workspace beside each Team login
+  when the provider supplies its name, even if several share an address. Choose **Fill first**
+  to use the account whose longest window resets soonest, or **Spread** to share capacity across bots.
+  Use the menu on a login to leave it out of rotation. Bots pinned to it can still use it.
+  The model picker combines the lists of accounts in the pool. Choose a login to see its own models.
+  Your choice stays with that provider when you change models. Select **Pool** to use automatic selection again.
+  [See the account controls](docs/screenshots/account-pool.png).
+  If you [remove a busy login](docs/screenshots/account-waiting.png), ProjectBot waits for the
+  work to finish. You can cancel the removal from the same menu while it waits.
 - Terminals for the same tools (a Claude Code or Codex one can become a bot and keep its conversation), a Preview of apps running on this computer, and an Inbox.
 - From your phone or another computer: an optional account at [projectbot.me](https://projectbot.me/app) lists your
   computers after one sign-in, and opens one in the browser once you allow that on the computer
   ([docs/WEB-APP.md](docs/WEB-APP.md)).
+  The browser tries once more if the first page misses the connection. If opening stalls,
+  [check which step timed out](docs/screenshots/site-retry-phone.png) and choose
+  **Try again** or **Go to your account**. An open chat keeps its draft while reconnecting.
 
 Bots on all five tools talk to ProjectBot directly, with no terminal to look at, and have been tried for real
 ([docs/TEAM.md](docs/TEAM.md)).
@@ -124,7 +199,12 @@ tried on Ubuntu in WSL, not on a rented server yet ([docs/SERVER.md](docs/SERVER
 
 1. Add a project: choose its folder in a window of your computer, or open it in the list. No path to type.
 2. Choose "Start with a team of three", or make your own bot.
-3. Tell a bot what you want. It asks when it needs your permission.
+3. Tell a bot what you want. In **Settings, AI tools & usage, Bot command approvals**, choose a default for
+   all projects, then choose a project to set its own rule or a rule for one bot. **Allow** covers
+   shell requests in direct chat and can affect files outside the project. Leave **Ask** on to
+   decide in chat when the tool asks. You can allow commands for just one turn.
+   If the connection drops while sending, retry the unchanged draft in the same chat. ProjectBot
+   recognises the send and keeps one copy. Keep the page open for drafts with attachments.
 4. Keep track of work with cards on the board, and give a card to a bot from its window. Mention the card key in commits (`Refs PB-12`, `Fixes PB-12`) so the board follows the work.
 5. Answer what needs you from the Inbox.
 

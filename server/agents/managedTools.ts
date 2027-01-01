@@ -16,6 +16,11 @@ const PROVIDER_BY_BINARY: Record<string, string> = {
   grok: 'grok',
   agy: 'antigravity',
   opencode: 'opencode',
+  muse: 'muse',
+  copilot: 'copilot',
+  cline: 'cline',
+  devin: 'devin',
+  'vibe-acp': 'mistral',
 };
 
 export interface ManagedTool {

@@ -47,27 +47,29 @@ import { RememberLastPage } from './lastPage';
 import { useProjectHref } from './projectTabs';
 import { installShortcuts, loadShortcuts } from './shortcuts';
 import { teamApi } from './team/teamApi';
+import {
+  loadBoardPage,
+  loadBotsPage,
+  loadMarketplacePage,
+  loadPreviewPage,
+  loadProjectPage,
+  loadProjectsPage,
+  loadSettingsPage,
+  loadWorkspacePage,
+  prefetchRoute,
+  preloadPrimaryRoutes,
+} from './routeLoaders';
 
-const ProjectsPage = lazy(() =>
-  import('./pages/ProjectsPage').then((m) => ({ default: m.ProjectsPage })),
-);
-const ProjectPage = lazy(() =>
-  import('./pages/ProjectPage').then((m) => ({ default: m.ProjectPage })),
-);
-const BoardPage = lazy(() => import('./pages/BoardPage').then((m) => ({ default: m.BoardPage })));
-const BotsPage = lazy(() => import('./pages/BotsPage').then((m) => ({ default: m.BotsPage })));
-const WorkspacePage = lazy(() =>
-  import('./pages/WorkspacePage').then((m) => ({ default: m.WorkspacePage })),
-);
-const PreviewPage = lazy(() =>
-  import('./pages/PreviewPage').then((m) => ({ default: m.PreviewPage })),
-);
+const ProjectsPage = lazy(() => loadProjectsPage().then((m) => ({ default: m.ProjectsPage })));
+const ProjectPage = lazy(() => loadProjectPage().then((m) => ({ default: m.ProjectPage })));
+const BoardPage = lazy(() => loadBoardPage().then((m) => ({ default: m.BoardPage })));
+const BotsPage = lazy(() => loadBotsPage().then((m) => ({ default: m.BotsPage })));
+const WorkspacePage = lazy(() => loadWorkspacePage().then((m) => ({ default: m.WorkspacePage })));
+const PreviewPage = lazy(() => loadPreviewPage().then((m) => ({ default: m.PreviewPage })));
 const MarketplacePage = lazy(() =>
-  import('./pages/MarketplacePage').then((m) => ({ default: m.MarketplacePage })),
+  loadMarketplacePage().then((m) => ({ default: m.MarketplacePage })),
 );
-const SettingsPage = lazy(() =>
-  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
-);
+const SettingsPage = lazy(() => loadSettingsPage().then((m) => ({ default: m.SettingsPage })));
 
 const PHONE_QUERY = '(max-width: 768px)';
 /** Icons in the guide are 24px; the 16px viewBox needs a thinner stroke at that size. */
@@ -153,7 +155,15 @@ function Search({ asked, onDone }: { asked: boolean; onDone: () => void }) {
               label: a.name,
               detail: `Bot in ${team.projectName}`,
               href: `/bots?chat=${a.threads.find((t) => t.main)!.id}`,
-              icon: <AgentAvatar id={a.id} size={20} />,
+              icon: (
+                <AgentAvatar
+                  id={a.id}
+                  size={20}
+                  avatar={a.avatar}
+                  image={a.avatarImage}
+                  color={a.color}
+                />
+              ),
             })),
         ),
         ...teams.flatMap((team) =>
@@ -333,6 +343,7 @@ export function App() {
     installShortcuts();
     loadShortcuts();
   }, []);
+  useEffect(() => preloadPrimaryRoutes(), []);
   return (
     <>
       <RememberLastPage />
@@ -349,7 +360,13 @@ export function App() {
           >
             <MenuIcon size={24} strokeWidth={1.1} />
           </button>
-          <Link to="/bots" className="brand" aria-label="ProjectBot">
+          <Link
+            to="/bots"
+            className="brand"
+            aria-label="ProjectBot"
+            onPointerEnter={() => prefetchRoute(loadBotsPage)}
+            onFocus={() => prefetchRoute(loadBotsPage)}
+          >
             <img src="/favicon.svg" alt="" />
             <span>ProjectBot</span>
           </Link>
@@ -376,6 +393,8 @@ export function App() {
             to={sectionHref('/settings')}
             aria-label="Settings"
             title="Settings"
+            onPointerEnter={() => prefetchRoute(loadSettingsPage)}
+            onFocus={() => prefetchRoute(loadSettingsPage)}
             className={({ isActive }) => `icon-round${isActive ? ' is-active' : ''}`}
           >
             <SettingsIcon size={22} strokeWidth={1.2} />
@@ -387,16 +406,28 @@ export function App() {
         <div id="guide" className={`guide ${guide.drawer ? 'is-drawer' : 'is-mini'}`}>
           {/* The phone's tab bar begins with the same three. Every entry opens a page. */}
           <nav className="guide-nav" aria-label="Primary">
-            <NavLink to="/bots" className={({ isActive }) => (isActive ? 'is-active' : '')}>
+            <NavLink
+              to="/bots"
+              onPointerEnter={() => prefetchRoute(loadBotsPage)}
+              onFocus={() => prefetchRoute(loadBotsPage)}
+              className={({ isActive }) => (isActive ? 'is-active' : '')}
+            >
               <TeamIcon {...GUIDE_ICON} />
               <span>Bots</span>
             </NavLink>
-            <NavLink to="/" className={() => (homeActive ? 'is-active' : '')}>
+            <NavLink
+              to="/"
+              onPointerEnter={() => prefetchRoute(loadProjectsPage)}
+              onFocus={() => prefetchRoute(loadProjectsPage)}
+              className={() => (homeActive ? 'is-active' : '')}
+            >
               <FoldersIcon {...GUIDE_ICON} />
               <span>Projects</span>
             </NavLink>
             <NavLink
               to={onProjectBoard ? allProjectsBoardHref() : sectionHref('/board')}
+              onPointerEnter={() => prefetchRoute(loadBoardPage)}
+              onFocus={() => prefetchRoute(loadBoardPage)}
               className={({ isActive }) => (isActive || onProjectBoard ? 'is-active' : '')}
             >
               <BoardIcon {...GUIDE_ICON} />
@@ -404,6 +435,8 @@ export function App() {
             </NavLink>
             <NavLink
               to={sectionHref('/preview')}
+              onPointerEnter={() => prefetchRoute(loadPreviewPage)}
+              onFocus={() => prefetchRoute(loadPreviewPage)}
               className={({ isActive }) => (isActive ? 'is-active' : '')}
             >
               <MonitorIcon {...GUIDE_ICON} />
@@ -411,6 +444,8 @@ export function App() {
             </NavLink>
             <NavLink
               to={sectionHref('/marketplace')}
+              onPointerEnter={() => prefetchRoute(loadMarketplacePage)}
+              onFocus={() => prefetchRoute(loadMarketplacePage)}
               className={({ isActive }) => (isActive ? 'is-active' : '')}
             >
               <StoreIcon {...GUIDE_ICON} />
@@ -429,13 +464,7 @@ export function App() {
         {guide.drawer && <div className="guide-scrim" aria-hidden="true" onClick={guide.close} />}
         <div className="app-main" inert={guide.drawer}>
           <Safe page at={location.pathname}>
-            <Suspense
-              fallback={
-                <main className="page" role="status">
-                  Loading page…
-                </main>
-              }
-            >
+            <Suspense fallback={<main className="page" aria-busy="true" />}>
               <Routes>
                 <Route path="/" element={<ProjectsPage />} />
                 <Route path="/board" element={<BoardPage />} />

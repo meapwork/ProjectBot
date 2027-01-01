@@ -1,6 +1,9 @@
 import { sameName, byName, compareNames } from '../../shared/names.js';
+import { quoteText } from '../../shared/team.js';
+import { cleanBody } from '../../shared/teamMessage.js';
+import { linkProjectLabel } from '../../shared/teamLinks.js';
 import type { Noted } from '../../shared/memory.js';
-import type { MessageFile } from '../../shared/messageFiles.js';
+import { fileWords, type MessageFile } from '../../shared/messageFiles.js';
 import type { Db } from '../db.js';
 import { Changes } from './changes.js';
 import { Steps } from './steps.js';
@@ -9,7 +12,13 @@ import type { RoomInput } from '../../shared/rooms.js';
 import type {
   DeliveryKind,
   DeliveryStatus,
+  MessagePart,
+  MessagePin,
+  ChatQuote,
+  Reaction,
+  PublicReply,
   ModelTarget,
+  BotRules,
   BotPlace,
   TeamAgentInput,
   TeamDelivery,
@@ -26,9 +35,14 @@ export interface AgentRow {
   name: string;
   title: string;
   instructions: string;
+  avatar_index: number | null;
+  avatar_image: string | null;
+  color: string | null;
   targets_json: string;
+  inherit_models: number;
   switch_at_percent: number | null;
   rules_json: string | null;
+  browser_override: BotRules['signIns'] | null;
   place: BotPlace;
   position: number | null;
   folder: string | null;
@@ -85,9 +99,14 @@ export interface MessageRow {
   status: DeliveryStatus;
   reason: string | null;
   answer: string | null;
+  answer_id: string | null;
+  quote_id: number | null;
+  quote_part: string | null;
+  replies_json: string | null;
   reply_to: number | null;
   group_id: number | null;
   origin_id: number | null;
+  project_link: number | null;
   lead_id: number | null;
   root_id: number | null;
   hops: number;
@@ -105,6 +124,12 @@ export interface MessageRow {
   tried_json: string;
   resumed: number;
   again_id: number | null;
+  /** 1: it went on once after the app was restarted. */
+  restarted: number;
+  /** Automatic attempts after an empty or transient result, independent of model holds. */
+  recovery_attempts: number;
+  send_id: string | null;
+  send_hash: string | null;
   created_at: string;
   sent_at: string | null;
   started_at: string | null;
@@ -119,8 +144,11 @@ export type NewMessage = Pick<
     Pick<
       MessageRow,
       | 'reply_to'
+      | 'quote_id'
+      | 'quote_part'
       | 'group_id'
       | 'origin_id'
+      | 'project_link'
       | 'root_id'
       | 'pictures_json'
       | 'hops'
@@ -129,6 +157,8 @@ export type NewMessage = Pick<
       | 'routine'
       | 'app_id'
       | 'resumed'
+      | 'send_id'
+      | 'send_hash'
     >
   >;
 
@@ -172,6 +202,14 @@ export class TeamStore {
   }
 
   // ---- Agents ----
+
+  /** Folder names can contain punctuation. Keep message headers on one line within their limit. */
+  linkedName(agent: AgentRow): string {
+    const projects = this.all<{ id: number; name: string }>('SELECT id, name FROM projects');
+    const project = projects.find((p) => p.id === agent.project_id)!;
+    const label = linkProjectLabel(project, projects, 80 - agent.name.length - 3);
+    return cleanBody(`${agent.name} (${label})`).replace(/\s+/g, ' ');
+  }
 
   /** Where a thread's bot works. */
   folderOf(threadId: number): string {
@@ -218,6 +256,16 @@ export class TeamStore {
   setFolder(id: number, folder: string | null): void {
     this.patch('team_agents', id, { folder });
   }
+  /** A browser choice never saves an old copy of the rest of the bot's settings. */
+  setBrowser(agent: AgentRow, rules: BotRules, choice: BotRules['signIns'] | null): void {
+    this.patch('team_agents', agent.id, {
+      rules_json: agent.rules_json ? JSON.stringify(rules) : null,
+      browser_override: agent.rules_json ? null : choice,
+    });
+    this.db
+      .prepare('UPDATE team_threads SET briefed_session = NULL WHERE agent_id = ?')
+      .run(agent.id);
+  }
   insertAgent(projectId: number, input: TeamAgentInput, at: string): AgentRow {
     const id = Number(
       this.db.prepare('INSERT INTO team_agent_numbers DEFAULT VALUES').run().lastInsertRowid,
@@ -225,9 +273,9 @@ export class TeamStore {
     this.db
       .prepare(
         `INSERT INTO team_agents
-           (id, project_id, name, title, instructions, targets_json, switch_at_percent, rules_json,
-            created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, project_id, name, title, instructions, avatar_index, avatar_image, color,
+            targets_json, switch_at_percent, rules_json, inherit_models, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -235,26 +283,42 @@ export class TeamStore {
         input.name,
         input.title,
         input.instructions,
+        input.avatar ?? null,
+        input.avatarImage ?? null,
+        input.color ?? null,
         JSON.stringify(input.targets),
         input.switchAtPercent,
         input.rules && JSON.stringify(input.rules),
+        Number(!!input.inheritModels),
         at,
       );
     return this.agent(id)!;
   }
   updateAgent(id: number, input: TeamAgentInput): void {
+    const existing = this.agent(id);
+    const avatarIndex =
+      input.avatar !== undefined ? input.avatar : (existing?.avatar_index ?? null);
+    const avatarImage =
+      input.avatarImage !== undefined ? input.avatarImage : (existing?.avatar_image ?? null);
+    const color = input.color !== undefined ? input.color : (existing?.color ?? null);
     this.db
       .prepare(
-        `UPDATE team_agents SET name = ?, title = ?, instructions = ?, targets_json = ?,
-           switch_at_percent = ?, rules_json = ? WHERE id = ?`,
+        `UPDATE team_agents SET name = ?, title = ?, instructions = ?, avatar_index = ?,
+           avatar_image = ?, color = ?, targets_json = ?,
+           switch_at_percent = ?, rules_json = ?, browser_override = ?, inherit_models = ? WHERE id = ?`,
       )
       .run(
         input.name,
         input.title,
         input.instructions,
+        avatarIndex,
+        avatarImage,
+        color,
         JSON.stringify(input.targets),
         input.switchAtPercent,
         input.rules && JSON.stringify(input.rules),
+        input.rules ? null : (existing?.browser_override ?? null),
+        Number(!!input.inheritModels),
         id,
       );
     // Its running sessions hear about the change with their next message.
@@ -476,6 +540,13 @@ export class TeamStore {
   message(id: number): MessageRow | null {
     return this.one('SELECT * FROM team_messages WHERE id = ?', id);
   }
+  sentFromChat(threadId: number, requestId: string): MessageRow | null {
+    return this.one(
+      'SELECT * FROM team_messages WHERE to_thread = ? AND send_id = ?',
+      threadId,
+      requestId,
+    );
+  }
   fromApp(appId: number, since: string): MessageRow[] {
     return this.all(
       'SELECT * FROM team_messages WHERE app_id = ? AND created_at >= ? ORDER BY id',
@@ -500,8 +571,9 @@ export class TeamStore {
       .prepare(
         `INSERT INTO team_messages
            (kind, from_thread, from_name, to_thread, body, reply_to, group_id, origin_id, hops,
-            held, context, routine, app_id, root_id, pictures_json, resumed, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            held, context, routine, app_id, root_id, pictures_json, resumed, created_at, send_id, send_hash,
+            quote_id, quote_part, project_link)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         m.kind,
@@ -521,6 +593,11 @@ export class TeamStore {
         m.pictures_json ?? null,
         m.resumed ?? 0,
         at,
+        m.send_id ?? null,
+        m.send_hash ?? null,
+        m.quote_id ?? null,
+        m.quote_part ?? null,
+        m.project_link ?? null,
       );
     return this.message(Number(lastInsertRowid))!;
   }
@@ -530,17 +607,25 @@ export class TeamStore {
       .prepare(
         `INSERT INTO team_messages
            (kind, from_name, to_thread, body, status, reason, answer, routine, quiet, pictures_json,
-            copy_of, created_at, sent_at, started_at, ended_at)
+            copy_of, created_at, sent_at, started_at, ended_at, replies_json, answer_id, quote_id, quote_part, project_link)
          SELECT kind, from_name, ?, body,
                 CASE status WHEN 'failed' THEN 'interrupted' ELSE status END, reason, answer, routine, quiet, pictures_json,
-                COALESCE(copy_of, id), created_at, sent_at, started_at, ended_at
+                COALESCE(copy_of, id), created_at, sent_at, started_at, ended_at, replies_json, answer_id, quote_id, quote_part, project_link
          FROM team_messages
          WHERE to_thread = ? AND id <= ?
-           AND (status IN ('completed', 'interrupted') OR (status = 'failed' AND answer IS NOT NULL))
+           AND (status IN ('completed', 'interrupted') OR (status = 'failed' AND (answer IS NOT NULL OR replies_json IS NOT NULL)))
            AND (kind != 'update' OR routine = 1 OR answer IS NOT NULL)
          ORDER BY id`,
       )
       .run(to, from, until);
+    // A branch may refer only to its own copies, including when branching a second time.
+    this.prepared(
+      `UPDATE team_messages AS m SET quote_id = (
+        SELECT copy.id FROM team_messages source JOIN team_messages copy
+        ON copy.copy_of = COALESCE(source.copy_of, source.id)
+        WHERE source.id = m.quote_id AND copy.to_thread = ?
+      ) WHERE m.to_thread = ? AND m.quote_id IS NOT NULL`,
+    ).run(to, to);
   }
   /** A message, its copies in other threads, and all that bots asked and answered each other for it. */
   withCopies(id: number): MessageRow[] {
@@ -622,7 +707,7 @@ export class TeamStore {
   told(threadId: number): MessageRow[] {
     return this.all<MessageRow>(
       `SELECT * FROM team_messages WHERE to_thread = ?
-         AND (status IN ('completed', 'interrupted') OR (status = 'failed' AND answer IS NOT NULL))
+         AND (status IN ('completed', 'interrupted') OR (status = 'failed' AND (answer IS NOT NULL OR replies_json IS NOT NULL)))
          AND (kind != 'update' OR routine = 1 OR answer IS NOT NULL)
        ORDER BY id DESC LIMIT 200`,
       threadId,
@@ -630,6 +715,18 @@ export class TeamStore {
   }
   patchMessage(id: number, patch: Partial<Omit<MessageRow, 'id'>>): void {
     this.patch('team_messages', id, patch);
+  }
+  /** A turn and its follow-ups must all move together, even across a restart. */
+  messageBatch<T>(write: () => T): T {
+    this.db.exec('SAVEPOINT message_batch');
+    try {
+      const result = write();
+      this.db.exec('RELEASE message_batch');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK TO message_batch; RELEASE message_batch');
+      throw error;
+    }
   }
   /** Threads with anything still to do. */
   openThreadIds(): number[] {
@@ -748,6 +845,103 @@ export class TeamStore {
       thread.read_at,
     )!.n;
   }
+  setReaction(messageId: number, part: string, reaction: Reaction | null): void {
+    if (reaction === null) {
+      this.prepared('DELETE FROM team_message_reactions WHERE message_id = ? AND part = ?').run(
+        messageId,
+        part,
+      );
+    } else {
+      this.prepared(
+        `INSERT INTO team_message_reactions (message_id, part, reaction) VALUES (?, ?, ?)
+         ON CONFLICT(message_id, part) DO UPDATE SET reaction = excluded.reaction`,
+      ).run(messageId, part, reaction);
+    }
+  }
+  reactionsIn(threadId: number) {
+    const parts = new Map<number, Record<string, Reaction>>();
+    for (const row of this.all<{ id: number; part: string; reaction: Reaction }>(
+      `SELECT m.id, r.part, r.reaction FROM team_messages m
+       JOIN team_message_reactions r ON r.message_id = m.id WHERE m.to_thread = ?`,
+      threadId,
+    )) {
+      const reactions = parts.get(row.id) ?? {};
+      reactions[row.part] = row.reaction;
+      parts.set(row.id, reactions);
+    }
+    return parts;
+  }
+  /** Look the source up on each read. A deleted or moved message cannot supply context. */
+  quoteFor(m: MessageRow): ChatQuote | null {
+    if (!m.quote_id || !m.quote_part) return null;
+    const source = this.message(m.quote_id);
+    if (!source || source.to_thread !== m.to_thread) return null;
+    const text = chatExcerpt(source, m.quote_part);
+    return text ? { messageId: source.id, part: m.quote_part, text } : null;
+  }
+  quotedIn(threadId: number) {
+    return new Set(
+      this.all<{ quote_id: number }>(
+        'SELECT DISTINCT quote_id FROM team_messages WHERE to_thread = ? AND quote_id IS NOT NULL',
+        threadId,
+      ).map((r) => r.quote_id),
+    );
+  }
+  /** The thread and message come from the same row, never two ids supplied by a client. */
+  setPin(message: MessageRow, part: MessagePart, pinned: boolean): void {
+    if (pinned) {
+      this.prepared(
+        `INSERT INTO team_message_pins (thread_id, message_id, part) VALUES (?, ?, ?)
+         ON CONFLICT(message_id, part) DO NOTHING`,
+      ).run(message.to_thread, message.id, part);
+    } else {
+      this.prepared('DELETE FROM team_message_pins WHERE message_id = ? AND part = ?').run(
+        message.id,
+        part,
+      );
+    }
+  }
+  /** Pinning does not copy the words. Read a short excerpt only when the owner opens the list. */
+  pins(agentId: number, before: number | null, limit: number) {
+    return this.all<MessagePin & { pictures: string | null }>(
+      `SELECT p.id, p.message_id AS messageId, p.part, t.id AS threadId, t.title AS threadTitle,
+              CASE p.part WHEN 'body' THEN m.created_at ELSE m.ended_at END AS at,
+              substr(CASE p.part WHEN 'body' THEN m.body ELSE m.answer END, 1, 400) AS preview,
+              CASE p.part WHEN 'body' THEN m.pictures_json END AS pictures
+       FROM team_message_pins p JOIN team_threads t ON t.id = p.thread_id
+       JOIN team_messages m ON m.id = p.message_id AND m.to_thread = t.id
+       WHERE t.agent_id = ? AND t.room_id IS NULL AND m.quiet = 0
+         AND (p.part = 'body' OR (m.ended_at IS NOT NULL AND m.answer IS NOT NULL))
+         AND p.id < ? ORDER BY p.id DESC LIMIT ?`,
+      agentId,
+      before ?? Number.MAX_SAFE_INTEGER,
+      limit,
+    );
+  }
+  pinsIn(threadId: number): Map<number, MessagePart[]> {
+    const pins = new Map<number, MessagePart[]>();
+    for (const row of this.all<{ message_id: number; part: MessagePart }>(
+      'SELECT message_id, part FROM team_message_pins WHERE thread_id = ?',
+      threadId,
+    )) {
+      const parts = pins.get(row.message_id) ?? [];
+      parts.push(row.part);
+      pins.set(row.message_id, parts);
+    }
+    return pins;
+  }
+  /** A very old pin can be read without drawing thousands of intervening turns. */
+  beyondWindow(threadId: number, messageId: number): boolean {
+    return !!this.one(
+      `SELECT 1 FROM team_messages
+       WHERE (to_thread = ? OR (from_thread = ? AND kind != 'result')) AND id >= ?
+       LIMIT 1 OFFSET ?`,
+      threadId,
+      threadId,
+      messageId,
+      MOST_SHOWN,
+    );
+  }
   /** What was said to and by a thread, oldest first. */
   history(threadId: number, past?: Past | null, limit = 200): MessageRow[] {
     if (past)
@@ -758,13 +952,21 @@ export class TeamStore {
         threadId,
         threadId,
       );
-    return this.all<MessageRow>(
+    const rows = this.all<MessageRow>(
       `SELECT * FROM team_messages WHERE to_thread = ? OR (from_thread = ? AND kind != 'result')
        ORDER BY id DESC LIMIT ?`,
       threadId,
       threadId,
       limit,
-    ).reverse();
+    );
+    // An outgoing request shares a row with the recipient's private turn. The only
+    // answer visible here is the separate result actually sent back over the link.
+    for (const row of rows) {
+      if (!row.project_link || row.to_thread === threadId) continue;
+      row.answer = row.answer_id = row.replies_json = row.tool_labels = null;
+      row.started_at = null;
+    }
+    return rows.reverse();
   }
   /** How many of the newest messages go back that far. */
   private reach({ from, more }: Past, least: number, source: string, ...ids: number[]): number {
@@ -813,7 +1015,8 @@ export class TeamStore {
     const answer = `(CASE WHEN m.tool_labels IS NULL THEN m.answer
       ELSE coalesce(m.answer, '') || ' ' || m.tool_labels END)`;
     const where = threads
-      ? `m.held = 0 AND m.to_thread IN (SELECT value FROM json_each(?${words.length + 4}))`
+      ? `m.held = 0 AND (m.project_link IS NULL OR m.sent_at IS NOT NULL)
+          AND m.to_thread IN (SELECT value FROM json_each(?${words.length + 4}))`
       : 'm.copy_of IS NULL';
     const like = words.map((w) => `%${w.replace(/[\\%_]/g, '\\$&')}%`);
     const all = (column: string) =>
@@ -907,8 +1110,19 @@ export class TeamStore {
   didFor(m: MessageRow): { did?: TurnSteps } {
     if (!m.started_at) return {};
     const id = m.copy_of ?? m.id;
-    const { count, failed } = this.steps.count(id);
-    return count ? { did: { id, count, failed } } : {};
+    const { count, failed, thinking } = this.steps.count(id);
+    if (!count) return {};
+    const durationMs =
+      m.ended_at && m.started_at ? Date.parse(m.ended_at) - Date.parse(m.started_at) : NaN;
+    return {
+      did: {
+        id,
+        count,
+        failed,
+        ...(thinking > 0 ? { thinking } : {}),
+        ...(Number.isFinite(durationMs) && durationMs >= 1000 ? { durationMs } : {}),
+      },
+    };
   }
   /** What the bot noted for good while it worked on this. */
   notedIn(m: MessageRow): { noted?: Noted[] } {
@@ -943,12 +1157,19 @@ export class TeamStore {
               threadId: from?.id ?? null,
               name: m.from_name,
             },
-      to: { agentId: toAgent.id, threadId: to.id, name: threadName(toAgent, to) },
+      to: {
+        agentId: toAgent.id,
+        threadId: to.id,
+        name: m.project_link ? this.linkedName(toAgent) : threadName(toAgent, to),
+      },
       body: m.body,
       ...(m.pictures_json ? { files: JSON.parse(m.pictures_json) as MessageFile[] } : {}),
       status: m.status,
       reason: m.reason,
       answer: m.answer,
+      ...(m.answer_id && { answerId: m.answer_id }),
+      ...(m.quote_part && { quote: this.quoteFor(m) }),
+      ...(m.replies_json && { replies: repliesOf(m) }),
       ...this.workOf(m),
       ...this.didFor(m),
       ...this.notedIn(m),
@@ -970,6 +1191,25 @@ export class TeamStore {
       .prepare(`UPDATE ${table} SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`)
       .run(...(keys.map((k) => patch[k] ?? null) as (string | number | null)[]), id);
   }
+}
+
+export function repliesOf(message: MessageRow): PublicReply[] {
+  return message.replies_json ? (JSON.parse(message.replies_json) as PublicReply[]) : [];
+}
+
+/** Display and send the same short, single-line excerpt. Never include attachment paths. */
+export function chatExcerpt(m: MessageRow, part: string): string {
+  if (m.quiet) return '';
+  let text: string | null | undefined;
+  if (part === 'body') {
+    if (m.from_name !== null) return '';
+    text = m.body || (m.pictures_json && fileWords(JSON.parse(m.pictures_json) as MessageFile[]));
+  } else if (part === 'answer' || part === m.answer_id) {
+    text = m.ended_at && m.answer;
+  } else {
+    text = repliesOf(m).find((r) => r.id === part)?.text;
+  }
+  return quoteText(text ?? '');
 }
 
 /** Its own model first, then its backups. */

@@ -19,6 +19,11 @@ const fakeKey = () => ({
     Buffer.from(bytes).toString('utf8').slice(`sealed:${about}:`.length),
 });
 
+const tokenFromUrl = (url: string | null) => {
+  expect(url).toMatch(/^https:\/\/projectbot\.me\/app#connect=[A-Za-z0-9_-]{32}$/);
+  return new URL(url!).hash.slice('#connect='.length);
+};
+
 function setup(more: Record<string, unknown> = {}) {
   const env = {
     DB: new LocalD1(),
@@ -63,7 +68,7 @@ function setup(more: Record<string, unknown> = {}) {
     const done = await page('/api/sign-in/email/verify', start);
     const cookie = done.headers.getSetCookie()[0]!.split(';')[0]!;
     return {
-      approve: (code: string) => page('/api/link/approve', { code }, cookie),
+      approve: (token: string) => page('/api/link/approve', { token }, cookie),
       me: async () =>
         (await (
           await handle(new Request(`${SITE}/api/me`, { headers: { Cookie: cookie } }), env)
@@ -79,47 +84,59 @@ function setup(more: Record<string, unknown> = {}) {
       rename: (id: string, name: string) => page(`/api/computers/${id}`, { name }, cookie),
     };
   }
-  /** Linked from start to end. */
+  /** Signed in from start to end without any pairing code or second dialog. */
   async function linked(email = 'owner@example.com') {
     const who = await browser(email);
     const status = await link.begin('Desk');
-    await who.approve(status.code!);
-    await typed(link);
-    await link.confirm();
+    await who.approve(tokenFromUrl(status.connectUrl));
+    await finished(link);
     return who;
   }
   return { env, db, link, sent, browser, linked, offline: (off = true) => (reachable = !off) };
 }
 
-/** Until this computer heard from the site that the code was typed. */
-const typed = (link: SiteLink) =>
-  vi.waitFor(() => expect(link.status().state).toBe('approved'), { timeout: 10_000, interval: 10 });
+/** Until this computer finishes linking automatically after confirmation on the site. */
+const finished = (link: SiteLink) =>
+  vi.waitFor(() => expect(link.status().state).toBe('linked'), { timeout: 10_000, interval: 10 });
 
 afterEach(() => vi.useRealTimers());
 
-describe('linking this computer to the account at the site', () => {
-  it('shows a code, hears that it was typed, and belongs to the account only after the yes here', async () => {
+describe('signing this computer in to the account at the site', () => {
+  it('opens a connect URL without pairing codes and finishes automatically after site confirmation', async () => {
     const s = setup();
+    const autoOpen = vi.fn();
+    s.link.onLinked = autoOpen;
+
     expect(s.link.status()).toMatchObject({ state: 'off', site: SITE, problem: null });
     const waiting = await s.link.begin('Desk');
-    expect(waiting).toMatchObject({ state: 'waiting', page: `${SITE}/link`, email: null });
-    expect(waiting.code).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    expect(waiting).toMatchObject({ state: 'waiting', email: null });
+    const token = tokenFromUrl(waiting.connectUrl);
 
     const who = await s.browser('owner@example.com');
-    await who.approve(waiting.code!);
-    await typed(s.link);
-    expect(s.link.status()).toMatchObject({ state: 'approved', email: 'owner@example.com' });
-    expect((await who.me()).computers).toEqual([]);
+    await who.approve(token);
+    await finished(s.link);
 
-    const done = await s.link.confirm();
-    expect(done).toMatchObject({
+    expect(autoOpen).toHaveBeenCalledWith(true);
+    expect(s.link.status()).toMatchObject({
       state: 'linked',
       email: 'owner@example.com',
       name: 'Desk',
-      code: null,
+      connectUrl: null,
       problem: null,
     });
     expect((await who.me()).computers).toMatchObject([{ name: 'Desk', online: true }]);
+  });
+
+  it('respects open: false when requested on begin', async () => {
+    const s = setup();
+    const autoOpen = vi.fn();
+    s.link.onLinked = autoOpen;
+
+    const who = await s.browser('owner@example.com');
+    const waiting = await s.link.begin('Desk', { open: false });
+    await who.approve(tokenFromUrl(waiting.connectUrl));
+    await finished(s.link);
+    expect(autoOpen).toHaveBeenCalledWith(false);
   });
 
   it('keeps what it proves itself with sealed, and never shows it', async () => {
@@ -202,12 +219,12 @@ describe('linking this computer to the account at the site', () => {
     expect((await who.me()).computers).toHaveLength(1);
   });
 
-  it('needs the code typed on the site before the yes here', async () => {
+  it('needs confirmation on the site before confirm succeeds, and lets cancel stop it', async () => {
     const s = setup();
     await expect(s.link.confirm()).rejects.toMatchObject({ status: 409 });
     await s.link.begin();
     await expect(s.link.confirm()).rejects.toMatchObject({ status: 409 });
-    expect(s.link.cancel()).toMatchObject({ state: 'off', code: null });
+    expect(s.link.cancel()).toMatchObject({ state: 'off', connectUrl: null });
     s.link.stop();
   });
 
@@ -220,15 +237,15 @@ describe('linking this computer to the account at the site', () => {
     expect(s.link.status().state).toBe('off');
   });
 
-  it('drops a code that ran out', async () => {
+  it('drops a sign-in request that ran out', async () => {
     vi.useFakeTimers();
     const s = setup();
     await s.link.begin();
     await vi.advanceTimersByTimeAsync(10 * 60_000 + 5_000);
     expect(s.link.status()).toMatchObject({
       state: 'off',
-      code: null,
-      problem: 'The code ran out before it was used. Start again.',
+      connectUrl: null,
+      problem: 'The sign-in request expired before it finished. Start again.',
     });
   });
 

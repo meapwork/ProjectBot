@@ -81,6 +81,13 @@ export function listProjectFolders(db: Db): { id: number; path: string }[] {
   return db.prepare('SELECT id, path FROM projects').all() as { id: number; path: string }[];
 }
 
+/** Ids and names of every tracked project, sorted by name. */
+export function listProjectNames(db: Db): { id: number; name: string }[] {
+  return byName(
+    db.prepare('SELECT id, name FROM projects').all() as unknown as { id: number; name: string }[],
+  );
+}
+
 /** The project scanned longest ago (never-scanned first), with when that was. */
 export function stalestProject(
   db: Db,

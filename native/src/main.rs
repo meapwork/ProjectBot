@@ -8,23 +8,34 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
+mod asks;
+mod bot_form;
+mod card;
 mod chat;
 mod host;
 mod look;
+mod presses;
 mod screen_use;
 
 use api::{Card, Project, Server};
 use gpui_kit::assets::{Assets, IconName as Lucide, icon_assets};
 use gpui_kit::component::button::*;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::time::Duration;
 
 // The Kit brings the icons its own components use. These are the ones this app adds, and no more.
-icon_assets!(OwnIcons, [ArrowRight, Folder, GitBranch, LayoutGrid, Users]);
+icon_assets!(
+    OwnIcons,
+    [
+        ArrowRight, Circle, Folder, GitBranch, Kanban, LayoutGrid, Monitor, Pencil, Store, Trash,
+        Users
+    ]
+);
 
 /// Our icons first, then the Kit's.
 struct Icons;
@@ -59,6 +70,8 @@ enum Found {
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
     Projects,
+    /// The board of all projects.
+    AllBoard,
     Board(i64),
     Bots,
     ScreenUse,
@@ -77,6 +90,7 @@ fn look_at(server: &Server, screen: Screen, thread: Option<i64>) -> Result<Seen,
     let projects = server.projects()?;
     let cards = match screen {
         Screen::Board(project) => Some(server.cards(project)?),
+        Screen::AllBoard => Some(server.all_cards()?),
         _ => None,
     };
     // Its own trouble is shown on its screen. It does not mean the server is gone.
@@ -148,6 +162,21 @@ struct Desk {
     /// A message is on its way to the server.
     sending: bool,
     new_card: Entity<InputState>,
+    /// The form for a new bot or for changing one, in the place of the chat while it is open.
+    bot_form: Option<bot_form::BotForm>,
+    bot_name: Entity<InputState>,
+    bot_role: Entity<InputState>,
+    bot_about: Entity<TextareaState>,
+    /// The panel of the card that is picked: its fields, the column chosen there, and what it is doing.
+    card_title: Entity<InputState>,
+    card_notes: Entity<TextareaState>,
+    card_column: Option<&'static str>,
+    card_saving: bool,
+    card_deleting: bool,
+    /// What the owner picked and typed so far for the questions of the open thread.
+    ask_picked: HashMap<asks::Asked, Vec<String>>,
+    ask_typed: HashMap<asks::Asked, Entity<InputState>>,
+    ask_sending: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -173,6 +202,20 @@ impl Desk {
                 }
             },
         );
+        // The browser's own examples stand in the empty fields.
+        let bot_name = cx.new(|cx| InputState::new(window, cx).placeholder("Forge"));
+        let bot_role = cx.new(|cx| InputState::new(window, cx).placeholder("Reviewer"));
+        let bot_about = cx.new(|cx| {
+            TextareaState::new(window, cx).auto_grow(4, 14).placeholder(
+                "Build the features I ask for, and test them before saying they are done.",
+            )
+        });
+        let card_title = cx.new(|cx| InputState::new(window, cx));
+        let card_notes = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(6, 18)
+                .placeholder("What should this feature do? Acceptance criteria, links, ideas…")
+        });
         // What this app started ends with it. A server it only joined stays.
         let quit = cx.on_app_quit(|this: &mut Desk, _| {
             this.own.take();
@@ -196,6 +239,18 @@ impl Desk {
             own: None,
             not_started: None,
             new_card,
+            bot_form: None,
+            bot_name,
+            bot_role,
+            bot_about,
+            card_title,
+            card_notes,
+            card_column: None,
+            card_saving: false,
+            card_deleting: false,
+            ask_picked: HashMap::new(),
+            ask_typed: HashMap::new(),
+            ask_sending: false,
             _subscriptions: vec![typed, said, quit],
         };
         desk.keep_looking(cx);
@@ -358,22 +413,32 @@ impl Desk {
         self.screen = screen;
         self.cards.clear();
         self.picked = None;
+        self.card_deleting = false;
         self.problem = None;
         cx.notify();
         self.refresh(cx);
     }
 
     fn read_cards(&self, cx: &mut Context<Self>) {
-        let (Some(server), Some(project)) = (self.server(), self.board_id()) else {
-            return;
+        let Some(server) = self.server() else { return };
+        let screen = self.screen;
+        let project = match screen {
+            Screen::Board(project) => Some(project),
+            Screen::AllBoard => None,
+            _ => return,
         };
         cx.spawn(async move |this, cx| {
             let cards = cx
                 .background_executor()
-                .spawn(async move { server.cards(project) })
+                .spawn(async move {
+                    match project {
+                        Some(project) => server.cards(project),
+                        None => server.all_cards(),
+                    }
+                })
                 .await;
             this.update(cx, |this, cx| {
-                if this.screen == Screen::Board(project) {
+                if this.screen == screen {
                     match cards {
                         Ok(cards) => this.cards = cards,
                         Err(why) => this.problem = Some(why.into()),
@@ -422,15 +487,19 @@ impl Desk {
     }
 
     fn add_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(server), Some(project)) = (self.server(), self.board_id()) else {
-            return;
+        let Some(server) = self.server() else { return };
+        // On the board for all projects a new card belongs to none.
+        let project = match self.screen {
+            Screen::Board(project) => Some(project),
+            Screen::AllBoard => None,
+            _ => return,
         };
         let title = self.new_card.read(cx).value().trim().to_owned();
         if title.is_empty() {
             return;
         }
-        let preset = self
-            .project(project)
+        let preset = project
+            .and_then(|id| self.project(id))
             .map_or("full", |p| p.board_preset.as_str());
         let first = api::columns(preset)[0];
         self.new_card
@@ -438,7 +507,12 @@ impl Desk {
         cx.spawn(async move |this, cx| {
             let added = cx
                 .background_executor()
-                .spawn(async move { server.add_card(project, &title, first) })
+                .spawn(async move {
+                    match project {
+                        Some(project) => server.add_card(project, &title, first),
+                        None => server.add_loose_card(&title, first),
+                    }
+                })
                 .await;
             this.update(cx, |this, cx| {
                 if let Err(why) = added {
@@ -505,7 +579,10 @@ impl Desk {
 }
 
 impl Render for Desk {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.screen == Screen::Bots {
+            self.keep_ask_fields(window, cx);
+        }
         let (background, foreground) = (cx.theme().background, cx.theme().foreground);
         let body = match (&self.found, self.screen) {
             (Found::Looking, _) => self.notice("Looking for ProjectBot on this computer", None, cx),
@@ -526,8 +603,9 @@ impl Render for Desk {
             ),
             (Found::Here(_), Screen::ScreenUse) => self.screen_use_page(cx),
             (Found::Here(_), Screen::Bots) => self.bots_page(cx),
+            (Found::Here(_), Screen::AllBoard) => self.board(None, cx),
             (Found::Here(_), Screen::Board(id)) => match self.project(id) {
-                Some(project) => self.board(project, cx),
+                Some(project) => self.board(Some(project), cx),
                 None => self.project_list(cx),
             },
             (Found::Here(_), Screen::Projects) => self.project_list(cx),
@@ -591,6 +669,13 @@ impl Desk {
             .border_r_1()
             .border_color(theme.border)
             .child(div().px_3().py_2().font_semibold().child("ProjectBot"))
+            // The browser's order: Bots, Projects, Board, Preview, Marketplace.
+            .child(
+                row("bots".into(), self.screen == Screen::Bots)
+                    .child(Icon::new(Lucide::Users).small())
+                    .child("Bots")
+                    .on_click(cx.listener(|this, _, _, cx| this.go(Screen::Bots, cx))),
+            )
             .child(
                 row("all".into(), self.screen == Screen::Projects)
                     .child(Icon::new(Lucide::LayoutGrid).small())
@@ -598,10 +683,25 @@ impl Desk {
                     .on_click(cx.listener(|this, _, _, cx| this.go(Screen::Projects, cx))),
             )
             .child(
-                row("bots".into(), self.screen == Screen::Bots)
-                    .child(Icon::new(Lucide::Users).small())
-                    .child("Bots")
-                    .on_click(cx.listener(|this, _, _, cx| this.go(Screen::Bots, cx))),
+                row("board".into(), self.screen == Screen::AllBoard)
+                    .child(Icon::new(Lucide::Kanban).small())
+                    .child("Board")
+                    .on_click(cx.listener(|this, _, _, cx| this.go(Screen::AllBoard, cx))),
+            )
+            .children(
+                [
+                    ("preview", "Preview", "/preview", Lucide::Monitor),
+                    ("marketplace", "Marketplace", "/marketplace", Lucide::Store),
+                    ("settings", "Settings", "/settings", Lucide::Settings),
+                ]
+                .map(|(id, name, path, icon)| {
+                    // Not drawn here yet: they open in the browser, and say so.
+                    row(id.into(), false)
+                        .child(Icon::new(icon).small())
+                        .child(div().flex_1().child(name))
+                        .child(Icon::new(Lucide::ExternalLink).xsmall().text_color(muted))
+                        .on_click(cx.listener(move |this, _, _, cx| this.in_browser(path, cx)))
+                }),
             )
             .child(
                 div()
@@ -785,7 +885,8 @@ impl Desk {
             .into_any_element()
     }
 
-    fn board(&self, project: &Project, cx: &mut Context<Self>) -> AnyElement {
+    /// A project's board, or with no project the board of them all.
+    fn board(&self, project: Option<&Project>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let well = theme.muted;
@@ -795,8 +896,11 @@ impl Desk {
         let danger = theme.danger;
         let radius = theme.radius;
         let drop_target = theme.drop_target;
-        let shown = api::columns(&project.board_preset);
-        let id = project.id;
+        let shown = api::columns(project.map_or("full", |p| p.board_preset.as_str()));
+        let in_browser = project.map_or("/board".to_owned(), |p| format!("/projects/{}", p.id));
+        let name: SharedString = project.map_or("Board".into(), |p| p.name.clone().into());
+        let all = project.is_none();
+        let panel = self.card_panel(in_browser.clone(), shown, cx);
         let columns = shown.iter().enumerate().map(|(at, status)| {
             let status: &'static str = status;
             let mut cards: Vec<&Card> = self.cards.iter().filter(|c| c.status == status).collect();
@@ -869,12 +973,22 @@ impl Desk {
                                 .border_color(if picked { accent } else { border })
                                 .bg(surface)
                                 .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.picked = (this.picked != Some(card_id)).then_some(card_id);
-                                    cx.notify();
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_card(card_id, window, cx)
                                 }))
                                 .on_drag(carried, |carried, _, _, cx| cx.new(|_| carried.clone()))
                                 .child(div().text_sm().child(card.title.clone()))
+                                .when(all, |tile| {
+                                    // Whose card it is, as the browser's tag says it.
+                                    let whose = card.project_name.clone().unwrap_or_default();
+                                    tile.child(div().text_xs().text_color(muted).truncate().child(
+                                        if whose.is_empty() {
+                                            "All projects".to_owned()
+                                        } else {
+                                            whose
+                                        },
+                                    ))
+                                })
                                 .child(
                                     h_flex()
                                         .h(px(22.))
@@ -910,13 +1024,7 @@ impl Desk {
             .child(
                 h_flex()
                     .gap_3()
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_semibold()
-                            .truncate()
-                            .child(project.name.clone()),
-                    )
+                    .child(div().text_xl().font_semibold().truncate().child(name))
                     .child(div().flex_1())
                     .child(div().w(px(260.)).child(Input::new(&self.new_card)))
                     .child(
@@ -924,9 +1032,9 @@ impl Desk {
                             .outline()
                             .icon(Icon::new(Lucide::ExternalLink))
                             .label("Open in browser")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.in_browser(&format!("/projects/{id}"), cx)
-                            })),
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.in_browser(&in_browser, cx)),
+                            ),
                     ),
             )
             .children(self.problem.clone().map(|why| {
@@ -941,13 +1049,22 @@ impl Desk {
             }))
             .child(
                 h_flex()
-                    .id("board")
                     .flex_1()
                     .min_h_0()
-                    .gap_3()
+                    .gap_4()
                     .items_start()
-                    .overflow_x_scroll()
-                    .children(columns),
+                    .child(
+                        h_flex()
+                            .id("board")
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .gap_3()
+                            .items_start()
+                            .overflow_x_scroll()
+                            .children(columns),
+                    )
+                    .children(panel),
             )
             .into_any_element()
     }

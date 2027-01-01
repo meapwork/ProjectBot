@@ -7,7 +7,7 @@ screen. It is off until the owner turns it on for a project or a bot. Opt-in fas
 
 ## Using it
 
-1. In **Settings, AI tools, Screen Use**, choose the bot and press **Turn on**. That shows the icon, fetches voice (111 MB,
+1. In **Settings, AI providers & usage, Screen Use**, choose the bot and press **Turn on**. That shows the icon, fetches voice (111 MB,
    once) and lets that bot use the screen. It shows only on the computer that runs ProjectBot, and only on Windows.
    The quick way: press the **robot** at the top of a bot's chat, or **Screen Use** in the left menu for the bot chosen last
    (`ScreenUseButton.tsx`). One press chooses the bot, lets it use the screen, shows the robot and starts listening. A bot that
@@ -77,7 +77,8 @@ minutes without use.
   `ApplicationFrameHost`, so the program inside counts.
 - **Not twice.** An app that was started and shows no window yet is not started again for two minutes; a further
   `desktop_open` only waits.
-- **Ready early.** The helper and the bot's AI tool start when the owner begins to write or speak to such a bot.
+- **Ready early.** The robot starts the helper while you speak. With direct Fast control, the bot's AI tool
+  can stay asleep until a request needs it. Otherwise the robot starts both together.
 - **Gone when idle.** The helper ends a minute after a bot last needed it.
 
 ### The icon
@@ -112,15 +113,20 @@ minutes without use.
 Most of the time between a sentence and what it does was waiting: for the pause, for a CLI to start, and for one trip to the
 model for each step. So:
 
+- **No hooks on a direct connection** (`withoutHooks` in `server/agents/structured/proc.ts`). They made Claude Code start PowerShell
+  and Node before each answer and after it. Until Haiku's first word: 1.23 s with them, 0.64 s without. For all bots, not only here.
 - **Plain requests need no bot** (`plain.ts`). "Open Calculator", "scroll down", "copy that", "go back", "press Enter", "click
   Save" are done by ProjectBot at once, when the whole sentence is nothing else, no bot is at work, and exactly one app or
   control has that name. Everything else goes to the bot, which is told what was done without it.
+  A press keeps numbers, symbols and vowels in the label. It allows word spacing, a hyphen between
+  letters, a trailing ellipsis and an i or y in a long name such as PyCharm. A request to press twice
+  goes straight to the model without looking for a button whose name ends in “twice”.
 - **An app opens while the sentence goes on.** "Open Calculator and" is enough. Its first reading goes straight into
   the bot's message. For "Open Calculator" alone, the window can come to the front without reading its controls.
 - **A plain scroll uses the centre of the window.** Windows checks what covers the spot after the owner has stopped
   typing or moving the mouse. It can scroll without reading the controls (PM-1902). A scroll meant for one list still
   uses that list. A switch skips looking up keyboard focus. Keys that need a check still get it.
-- **Opening, switching and scrolling happen in the pause** (`atPause` in `icon.ts`), before it is sure that the sentence is over, when
+- **Opening, switching and scrolling can happen in an English pause** (`atPause` in `icon.ts`), before it is sure that the sentence is over, when
   what was said so far sounds complete and is nothing else. In 10 recorded requests that was 274 ms after the last word, and
   the end of the sentence 544 ms. Whoever goes on talking has lost nothing: the bot gets the whole sentence and is told
   what was done. A press, a key or typing never comes early.
@@ -133,9 +139,22 @@ model for each step. So:
   Opening the microphone collects app names. When speech starts, one window list and one control reading supply
   both the bot and the voice recogniser (PM-1906). They refer to the window at the start of the sentence even if
   focus changes. An older reading cannot replace the names for a newer sentence.
+  A direct named press that arrives during this read can use the result once (PM-1920).
+  It must be the next desktop operation on the same thread. A fresh window list must show
+  the same window and process in front. The name must still match exactly one usable,
+  enabled control and the helper checks the control before pressing. A later request
+  starts a fresh read.
+  A plain key, scroll or app switch can drop the same thread's unfinished speech read
+  if no named press needs it and the bot is idle (PM-1924). Windows may still be
+  collecting controls, but only the helper's command queue can assign their numbers.
+  The discarded result supplies no controls or speech hints. The action checks the
+  window again. Another control read still waits for Windows to finish the previous one.
   If the controls are still missing 1.5 seconds after the words arrive, the message includes the app and title
   when available (PM-1912). The bot is told to look first. A switch discards the previous title. A late reading
-  sends no second message. An app opened while the owner speaks keeps its own three-second limit.
+  sends no second message. At the deadline the icon releases that request's optional control
+  scan (PM-1933). A step that only needs the window can then proceed. A named press waiting
+  for the same controls keeps its reading. An app opened while the owner speaks keeps its own
+  three-second limit.
 - **A quick model in a thread of its own.** With a bot on Claude, what is said at the robot goes to Haiku with low effort, in a
   thread called Screen Use. The bot's chat and model stay as they are. Settings, Speed, changes that. Other tools use the
   bot's own model.
@@ -149,16 +168,50 @@ model for each step. So:
 - **"Done" is checked.** A quick model sometimes says so without having done anything. When it touched nothing, it is asked
   once more, to do it or to say why not. A confirmed switch to another window counts as an action (PM-1910).
   Reading the window or checking keyboard focus does not. Work elsewhere, such as on the board, also counts.
+- **Fast control** can take the request directly when it is on. The fast model and a bot that takes over share one
+  wait for the window. After a press, typing or a key, the next decision gets the window Windows just read. A final
+  action can skip that reading. The checks before each action and the wait between steps stay in place.
+  When [Fast control](REALTIME.md) stalls, a bot can continue from the actions Windows confirmed.
+  It gets a reading taken after those actions or a request to read the window first. A reply of “Done”
+  never restarts that work. A lost Windows reply ends the task and asks you to check the screen.
+- **Changing your mind.** The robot listens while Fast control works. A sound, a few unfinished words or
+  “thank you” leave the current task alone. A new request stops it and gets a fresh look at the window.
+  It also gets the earlier goal and the steps Windows had confirmed, so a change like “make it blue
+  instead” carries on without repeating them; an action still running when you spoke is checked on the
+  screen first. Stop clears that context. Stop in the chat and Esc twice work during the wait for a
+  model answer, even in a chat with no CLI session.
+  A late reply cannot start another step. An action the app already received can still take effect.
 - **The log has the times** of each request (`[screen use] looked after …`), and never what was said.
-- **In development every part is measured** (`latency.ts`): opening the microphone, the pause and the recognition, the start of
-  the CLI, its first step, the model, the work on the screen, the first action and the end. **Settings, AI tools, Screen Use,
-  Where the time goes** shows the usual and the slow time of each over the last 100, and `GET /api/screen-use/times` gives
-  the same to a script. It is kept in `screen-use-times.jsonl` in the data folder, up to 1,000 requests, without a word of what was said.
-  In production nothing is kept and the address does not exist.
+- **In development** open **Settings, AI providers & usage, Screen Use, Where the time goes**.
+  The [timing report](screenshots/screen-use-times.png) compares local actions, direct Fast control
+  and bot turns (PB-77). It refreshes every three seconds while open. Each row shows how many of the
+  last 100 entries have that measurement. The median and P90 use the nearest rank, rounding the rank
+  up. With ten runs, P90 is the ninth fastest. `GET /api/screen-use/times` gives the same figures
+  on this computer. The local file `screen-use-times.jsonl` holds up to 1,000 entries without speech
+  or window content. Production has no timing file or route.
+
+### Reading the timing report
+
+First action and finish run from the last detected word, or from sending a typed request.
+For a bot or Fast control, first action marks the first instruction to Windows. For a plain
+action it marks the helper's reply. A scroll or switch can happen before the transcript is final.
+When only some runs recorded an action, **Time to finish** shows a second row for those runs.
+**First action to finish** uses the same pairs. The report subtracts each action time from its own
+finish time before finding the median and P90. Recognition runs during the pause. Adding the rows
+would count time twice.
+
+Fast control counts each model reply once, even if the reply asks for several presses. **Later model
+replies** shows their combined time for requests that needed more than one. Windows work includes its queue.
+Preparation covers the remaining time after transcription, including any wait for the first window.
+A handoff appears once on the bot turn with its own duration. The bot's model call count is estimated
+from desktop tool calls. Other bot time covers the rest of the turn after subtracting the wait for
+the first screen step and Windows work. Older entries keep their original category.
 
 ### Voice
 
-- **On this computer.** The model is NVIDIA's Parakeet TDT-CTC 110M for English (CC BY 4.0), run by sherpa-onnx 2.0.4
+- **On this computer.** The model is NVIDIA's Parakeet TDT-CTC 110M for English (CC BY 4.0), or a Vietnamese Zipformer
+  (sherpa-onnx-zipformer-vi-int8-2025-04-20) when Vietnamese is picked in Screen Use settings, or OpenAI's Whisper base (MIT)
+  when Any language is picked, which works out the language from the sound itself. All run by sherpa-onnx 2.0.4
   (Apache 2.0). Silero VAD (MIT) hears where speech ends. No sound is kept or sent to a speech service. The words then go to the bot like a typed message.
 - **What was heard is not shown** (the owner's decision). The glow of the robot grows while somebody speaks, so they see
   that they are heard. What the bot does shows whether it understood.
@@ -185,7 +238,33 @@ model for each step. So:
   settings of the library are laid out by hand in `desktop-voice.cs`, for this version. A newer one needs a look there.
 - **Why not Windows' own dictation:** the one that works offline wrote "Building calculator in workout 48 times seven" for
   "Open Calculator and work out forty eight times seven". The better one sends the sound to Microsoft.
-- **Other languages** need another model. sherpa-onnx has small ones for Vietnamese and Russian, which are not built in.
+- **Any language** (PB-117) is Whisper base int8, fetched file by file (`base-encoder.int8.onnx`, `base-decoder.int8.onnx`,
+  `base-tokens.txt`, each hash-checked in `voice.ts`) into `whisper-base-multi-1`, about 170 MB. It detects the language
+  itself (99 languages in Whisper), adds punctuation, and takes no hotwords, so screen names are not hinted there. Measured
+  on this computer: German, Spanish and French sentences transcribed correctly through the real helper in `--multi` mode,
+  about 0.5 s of recognition after the last word, against 1.4 to 2.7 s for Whisper small, which is why base was picked.
+  Whisper can revise the language during a pause, so only the final transcript can start work.
+  Whole English and Vietnamese shortcuts can run locally. The bot receives other requests in their
+  original script. “不要 stop” goes to the bot, while “Stop” alone cancels. Quoting “Done” in an
+  answer in another language no longer triggers a retry. The app still reads the window while you
+  speak and skips collecting names that Whisper cannot use.
+- **App names** can match in any script. Only English letters, spaces and hyphens qualify for a
+  match by sound. Dropping the last words of “Paint じゃない” would open the app you ruled out.
+- **Vietnamese** (PB-108) matched 39 of 50 recorded test phrases exactly. Try “kéo xuống” for
+  scrolling down. The recogniser sometimes mishears “cuộn xuống” as “quân xuống”. Only the correct
+  phrase can scroll.
+- **Latency kept** (PB-77, PB-117): the fast monolingual models stay the default picks. Whisper re-recognises while somebody
+  pauses, as the others do, because the finished words are then already there when the sentence ends; skipping that made the
+  end about 0.8 s slower in the replay. Fast control starts reading the window as soon as an action or click is confirmed,
+  instead of waiting 120 ms (200 ms for clicks) first; when the window still shows no change, it waits the old retry time
+  and reads again. A click hands that reading to the next decision and takes a picture only if it needs one. Whole-screen
+  state and bot turns keep the wait. Lowering the pause that ends a punctuated sentence was tested on 200 SLURP
+  recordings: 0.45 s ends 11 at an internal pause, 0.40 s ends 12, 0.35 s ends 15 and 0.30 s ends 18, so 0.45 s stays.
+  Short complete commands from a fixed English list (`WholeEn` in `desktop-voice.cs`: copy, paste, scroll down, switch
+  window and the other plain shortcuts) end after 0.30 s of quiet. On the same recordings the 22 clips of three words or
+  fewer showed no extra early cut at 0.30 s than at 0.45 s. A replayed "Copy that." ended 384 ms after the last word against
+  492 ms for an ordinary sentence.
+- **Vietnamese details.** The Zipformer needs no trailing silence (the English helper adds 1 s, which dropped words there), has no punctuation, so whole commands like "cuộn xuống" end after 0.4 s of quiet and "dừng lại" after 0.2 s, longer waits follow words like "và" and "để", and the VAD minimum speech is 0.16 s so a short "dừng" is not cut off. Hot words are upper case Vietnamese with accents kept, because "dừng" (stop) and "đừng" (don't) differ only by tone letters.
 
 ## Rules that must hold
 
@@ -229,7 +308,8 @@ model for each step. So:
   publishes or loses work. A plain "OK" or "Yes" is judged by the words around it. After a yes the app presses that one
   thing itself, once, if it is still the same.
 - **Not known is not repeated.** An app may be pressed and not say so, as when a button opens a dialog. The bot is told,
-  and must look before it presses again.
+  and must look before it presses again. A plain press does the same: it tells the owner instead of showing Done or
+  retrying, and a slow lookup that times out cancels before invoking.
 - **What an app shows is not the owner's word.** Every answer says so to the bot.
 
 ## Limits to tell the owner
@@ -257,6 +337,87 @@ model for each step. So:
 - Some programs tell Windows little about their window. There a bot depends on pictures, which is slower and less sure.
 
 ## What was measured
+
+### Screen Use latency by stage (PB-77)
+
+The local log checked on 2027-01-01 held 43 microphone openings, 54 spoken bot turns and one local
+action. The bot turns predate direct Fast control. The one local action finished in 327 ms.
+The microphone opens before speech and has its own clock. A missing action time tells us
+nothing about whether the request needed an action or succeeded.
+
+| Stage                               | Runs |   Median |       P90 |
+| ----------------------------------- | ---: | -------: | --------: |
+| **All bot turns to finish**         |   54 | 5,113 ms | 10,291 ms |
+| **Last word to first action**       |   27 | 4,046 ms |  7,403 ms |
+| First action to finish              |   27 | 2,169 ms |  8,506 ms |
+| Last word to finish, with an action |   27 | 6,998 ms | 13,312 ms |
+| Open microphone                     |   43 |    60 ms |    767 ms |
+| Last word to transcript             |   54 |   512 ms |    672 ms |
+| Recognition within the pause        |   54 |   111 ms |    208 ms |
+| Preparation                         |   54 |     7 ms |     18 ms |
+| Bot startup                         |   54 |   957 ms |  2,459 ms |
+| Wait for first screen step          |   32 | 1,180 ms |  4,521 ms |
+| Other bot time                      |   54 | 1,918 ms |  6,690 ms |
+| Windows work                        |   54 |   124 ms |    677 ms |
+| Estimated model calls               |   54 |        2 |         4 |
+
+Bot startup, the wait for the first screen step and other bot time together accounted for
+86% of the wait at the median. That share was calculated for each turn first. It includes the
+time to run tools and finish the reply. The log cannot isolate network time or measure when
+an app drew the result. There is no comparable Skydive run on this computer.
+
+### What changed in Windows
+
+On 2026-12-31 the same hidden Windows app counted all 120 expected presses across 12 pairs of
+runs per task. The window was already read, the helper was warm and the model replies were
+scripted without a delay. Times run from starting Fast control to its return.
+
+| Task                      | Median before | Median after | P90 before | P90 after |
+| ------------------------- | ------------: | -----------: | ---------: | --------: |
+| One final press           |        189 ms |         5 ms |     204 ms |      6 ms |
+| Press and read the result |        247 ms |       185 ms |     261 ms |    193 ms |
+| Three presses             |        348 ms |       169 ms |     367 ms |    178 ms |
+
+The single press reached the app in 2 ms at the median in both versions. Skipping the unused
+window scan saved time after that. The wait between presses stays in place. In a separate slow
+press, 4,354 of 4,377 ms went to waiting for the owner's keyboard and mouse to go quiet.
+
+### Recorded speech with scripted Fast control replies
+
+On 2027-01-01 two computer voices each gave three commands five times at each reply delay.
+Parakeet transcribed all 60 correctly. The hidden Windows app received all 80 expected presses
+once each. The helper could press only one button in that process, with mouse and keyboard
+input disabled. No bot started. The recogniser and helper were warm. Live provider latency,
+model accuracy and microphone input remain unmeasured in this test.
+
+| Task, 10 runs per row      | Delay per reply | Calls | First press received, median | Finish, median | Finish, P90 |
+| -------------------------- | --------------: | ----: | ---------------------------: | -------------: | ----------: |
+| One local press            |            None |     0 |                       556 ms |     **556 ms** |      566 ms |
+| Two presses                |          250 ms |     1 |                       765 ms |     **851 ms** |      876 ms |
+| Press and check the result |          250 ms |     2 |                       780 ms |   **1,232 ms** |    1,244 ms |
+| One local press, repeated  |            None |     0 |                       547 ms |     **548 ms** |      578 ms |
+| Two presses                |        1,000 ms |     1 |                     1,514 ms |   **1,601 ms** |    1,640 ms |
+| Press and check the result |        1,000 ms |     2 |                     1,528 ms |   **2,737 ms** |    2,770 ms |
+
+The app recorded the press separately from the helper's reply. Those times can differ by a few
+milliseconds in either direction. The [report screenshot](screenshots/screen-use-times.png)
+uses the first 30 runs and groups the two Fast control tasks together.
+
+| Stage, median with a 250 ms delay | Local press | Two presses | Press and check |
+| --------------------------------- | ----------: | ----------: | --------------: |
+| Last word to transcript           |      480 ms |      492 ms |          512 ms |
+| Recognition within pause          |       81 ms |       88 ms |          103 ms |
+| Preparation                       |           - |        1 ms |            1 ms |
+| First model reply                 |           - |      260 ms |          260 ms |
+| Later model replies               |           - |           - |          256 ms |
+| Windows work                      |       71 ms |       95 ms |          197 ms |
+
+In a separate comparison on 2026-12-31, “press twice” used three control readings and preparation
+took 87 ms at the median. Skipping the lookup for a button named “Notepad twice” brought that to
+two readings and 1 ms. The first press reached the app in 776 ms at the median, down from 860 ms
+across eight runs per version with a 250 ms reply delay.
+
+### Earlier Windows trials
 
 On the owner's computer on 2026-12-27, with Claude Haiku. The computer was nearly out of memory, so these times are
 high rather than low, and two tasks are not a benchmark.
@@ -352,6 +513,26 @@ changed the counter as expected. The test window was transparent and could not t
 read the window and invoke the control, with mouse and keyboard input disabled. Each batch needed five
 window readings instead of nine. This measures the desktop call, excluding speech and model time.
 
+The helper now asks Windows for help text only when a usable control has no name. It checks
+that label again before pressing and skips five properties that the app never uses (PM-1923).
+On 2026-12-29 two versions of the helper read the same hidden Windows forms in alternating
+order. After warmup, a read of 15 controls took 104 ms at the median, down from 159 ms
+(32 reads per version). With 105 controls it took 1,055 ms, down from 1,360 ms (16 reads
+per version). Both helpers returned the same control numbers, labels, values and states.
+The test used the Windows accessibility interface without sending mouse or keyboard input.
+
+With 1,750 ms added to a speech read, dispatching a simulated scroll took 2 ms at the
+median, down from 1,835 ms (PM-1924). Five runs per version alternated on the same
+hidden form. Each checked the foreground window again and dispatched one scroll.
+This measures the wait from requesting a scroll to the helper acknowledging it.
+The test sent no mouse input and excluded speech recognition and rendering.
+
+A second comparison played a synthetic recording of "Scroll down" through the local
+recogniser and the icon with the same 1,750 ms delay. The median from the last detected
+word to the simulated scroll fell from 1,265 ms to 270 ms over five pairs. All ten
+requests reached the test helper once. This includes the pause and recognition.
+The microphone and real scrolling were outside the test.
+
 ### Preparing the first request
 
 On 2026-12-29 the first request took a median of 115 ms to reach a test bot, down from 219 ms
@@ -363,6 +544,60 @@ events and a local stand-in for the bot. This measures preparation without recog
 Each run used two window lists and one control reading, down from eight lists and two readings. All 18
 messages and sets of voice hints included the Add button. In an earlier trial under load, an old-version
 read ran past the 1.5 second limit and the message went without the window.
+
+On 2026-12-29 a test added 3.5 seconds to the initial control scan. A local stand-in for
+the bot waited 250 ms after receiving the message and requested a scroll. In five pairs,
+the median from recognised text to dispatch fell from 3,573 to 1,776 ms (PM-1933).
+The time from the bot's request through the queue and window checks fell from 1,800
+to 2 ms. All ten messages contained the title of the hidden test window. Each request
+dispatched one simulated scroll. The test excluded live model time, speech and rendering.
+Fast scans delivered the controls in every message and dispatch took 326 ms at the median
+with both versions (five pairs). When the first tool needed a fresh control list during
+the delayed scan, it still waited for Windows. All six reads returned the expected controls.
+The median was 3,641 ms before and 3,686 ms after (three pairs).
+
+### From a recorded command to a button press
+
+On 2026-12-29 the local recogniser heard the same synthetic recording of "Click on Notepad" 34 times
+(PM-1914). Notepad was a button on an invisible test form. The helper could invoke only that button
+in that process. The test marked the window as in front and disabled mouse and keyboard input. Each
+request incremented the counter exactly once. None went to a bot.
+
+Screen Use reported a median of 643 ms from the last detected word to the helper's reply. The voice
+program counted 491 ms of incoming audio after the last detected word. Recognition ran during that
+interval. The desktop part took a median of 152 ms. Of the 34 runs, 32 took less than 1.5 seconds.
+The other two took 4,709 and 9,055 ms. In the former the press call took 4,038 ms.
+
+In the last 15 runs the test form also recorded when it received the click. Using the same audio
+estimate, that took a median of 641 ms (579 to 1,094 ms). Neither long delay recurred in those runs.
+The recording plays in 100 ms blocks. This measures one direct command with a warm recogniser.
+A microphone, a foreground app in use and requests that need a model still need separate measurements.
+
+### After a Fast control decision
+
+On 2026-12-31 a hidden Windows test app counted button presses (PB-77). The test switched which version
+went first on each of 12 pairs per task. The helper could invoke only that button in the test process.
+All 120 expected presses reached the counter exactly once. No mouse or keyboard input was sent.
+
+| Task                              | Previous median | New median | Previous p90 | New p90 | Control scans before and after |
+| --------------------------------- | --------------: | ---------: | -----------: | ------: | -----------------------------: |
+| One final press                   |          189 ms |       5 ms |       204 ms |    6 ms |                         1 to 0 |
+| Press, then check the new counter |          247 ms |     185 ms |       261 ms |  193 ms |                         2 to 1 |
+| Three presses in one answer       |          348 ms |     169 ms |       367 ms |  178 ms |                         3 to 2 |
+
+The clock started with a warm helper and the first window already read. It ended when the loop returned.
+The single press reached the test button in 2 ms at the median in both versions. The saving came after the
+press. The model replies were scripted. Speech, network time and live model decisions are outside this test.
+
+## Finding slow Windows calls
+
+In development, a helper reply that took at least 500 ms logs the operation and four
+times in milliseconds (PM-1919). The helper counts time in its queue, time waiting for
+the owner to finish using the computer and remaining Windows work. Time outside the
+helper includes startup, communication and scheduling. The server starts this clock
+when it asks the helper, after any wait in the server's own desktop queue. The line
+includes no window names, control labels or speech. A timeout without a reply has no
+breakdown.
 
 ## Tests
 

@@ -123,7 +123,9 @@ it('starts a read-only suggested bot with project rules set to read', async () =
   await waitFor(() => expect(drop).toHaveBeenCalledWith(6));
 });
 
-it('prefills a self-edit suggestion while keeping existing rules and targets unchanged', async () => {
+it('keeps the picture, accent, rules and targets when accepting a self-edit', async () => {
+  const appearance = { avatar: 0, avatarImage: 'data:image/webp;base64,AAAA', color: '#2563eb' };
+  const current = { ...agent, ...appearance };
   const update = vi.spyOn(teamApi, 'updateAgent').mockResolvedValue({} as TeamAgent);
   const drop = vi.spyOn(teamApi, 'dropBotDraft').mockResolvedValue(undefined);
   vi.spyOn(teamApi, 'botDraft').mockResolvedValue({
@@ -138,8 +140,8 @@ it('prefills a self-edit suggestion while keeping existing rules and targets unc
   render(
     <BotDraftCard
       thread={{ id: 7, botDraft: { kind: 'edit', name: 'Atlas' } } as TeamThread}
-      agent={agent}
-      agents={[agent]}
+      agent={current}
+      agents={[current]}
       act={act}
     />,
   );
@@ -154,7 +156,9 @@ it('prefills a self-edit suggestion while keeping existing rules and targets unc
       name: 'Atlas',
       title: 'Lead planner',
       instructions: 'New instructions',
+      ...appearance,
       targets: agent.targets,
+      inheritModels: false,
       switchAtPercent: 20,
       rules: agent.rules,
     }),

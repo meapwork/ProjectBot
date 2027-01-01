@@ -14,6 +14,7 @@ import { claudeTokens, sum, tokensOf } from '../usage/tokens.js';
 import type { SpecialistAccess, SpecialistTarget } from '../../shared/specialists.js';
 import { SPECIALIST_ANSWER_MAX } from '../../shared/specialists.js';
 import { withCodexCredentialStore } from '../agents/codexAccounts.js';
+import { limitSaid } from '../agents/limitSaid.js';
 import { withAgent, withPermissions } from '../agents/permissions.js';
 import { processEnv } from '../agents/proc.js';
 import { getProvider, nativeModelArgs } from '../agents/providers.js';
@@ -45,6 +46,8 @@ export interface AttemptInput {
   /** Connected servers it may use, for this attempt only. */
   tools?: RunTools | null;
   spawn?: SpawnFn;
+  /** Its process is there. */
+  started?(pid: number): void;
   /** Its CLI is too old to print events. */
   plain?: boolean;
 }
@@ -176,10 +179,34 @@ export function buildAttemptCommand(
         ],
         stdin: null,
       };
+    case 'muse':
+      return {
+        argv: [binary, 'exec', ...modelArgs, ...autonomy, '--', prompt],
+        stdin: null,
+      };
+    case 'copilot':
+      return {
+        argv: [binary, ...modelArgs, '-p', prompt],
+        stdin: null,
+      };
+    case 'cline':
+    case 'devin':
+      return {
+        argv: [binary, ...modelArgs, prompt],
+        stdin: null,
+      };
+    case 'mistral':
+      return {
+        argv: [binary, ...modelArgs],
+        stdin: prompt,
+      };
   }
 }
 
-/** The specialist's environment: no board token and none of the caller's CLI homes. */
+/**
+ * The specialist's environment, without a board token. CODEX_HOME and CLAUDE_CONFIG_DIR are this computer's own
+ * login, as for a bot. The launcher drops those of an agent that started the app.
+ */
 export function attemptEnv(
   target: SpecialistTarget,
   access: SpecialistAccess,
@@ -189,7 +216,7 @@ export function attemptEnv(
   toolEnv: Record<string, string> = {},
 ): Record<string, string> {
   const env = processEnv();
-  const drop = new Set(['CODEX_HOME', 'CLAUDE_CONFIG_DIR', ...dropEnv]);
+  const drop = new Set(dropEnv);
   for (const key of Object.keys(env)) {
     const upper = key.toUpperCase();
     if (upper.startsWith('PM_') || drop.has(upper)) delete env[key];
@@ -522,6 +549,7 @@ export async function runAttempt(input: AttemptInput): Promise<AttemptResult> {
       child.stderr?.destroy();
       resolve(exit);
     };
+    if (child.pid !== undefined) input.started?.(child.pid);
     const out = new StringDecoder('utf8');
     const err = new StringDecoder('utf8');
     child.stdout?.on('data', (d: Buffer) => onStdout(out.write(d)));
@@ -591,6 +619,11 @@ export async function runAttempt(input: AttemptInput): Promise<AttemptResult> {
     parsed.failed = parsed.lastError || 'Grok stopped before it had finished';
   if (target.providerId === 'antigravity' && reader && code === 0 && !parsed.ended)
     parsed.failed = 'Antigravity stopped before it had finished';
+  const limit = target.providerId === 'antigravity' ? limitSaid(parsed.answer) : null;
+  if (limit) {
+    parsed.answer = limit.before;
+    parsed.failed ??= limit.text;
+  }
   if (code === 0 && !parsed.failed) return result('completed', null);
   const tail = stderr
     .split(/\r?\n/)

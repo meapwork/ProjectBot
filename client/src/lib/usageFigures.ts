@@ -21,7 +21,10 @@ export interface Group extends Tokens {
 function keyOf(e: UsedEntry, by: By): [key: string, name: string, about: string] {
   if (by === 'project')
     return [`${e.projectId ?? e.project}`, e.project || 'A deleted project', ''];
-  if (by === 'model') return [`${e.providerId} ${e.model}`, e.model ?? 'Its default model', ''];
+  if (by === 'model') {
+    const model = e.model === 'default' ? null : e.model;
+    return [`${e.providerId} ${model}`, model ?? 'Model not recorded', ''];
+  }
   return [
     `${e.kind} ${e.agentId ?? e.who} ${e.projectId ?? e.project}`,
     e.who,

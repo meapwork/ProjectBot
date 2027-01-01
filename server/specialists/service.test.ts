@@ -14,6 +14,7 @@ import { openDb, type Db } from '../db.js';
 import { insertProject } from '../store.js';
 import { registerSpecialistRoutes } from './routes.js';
 import { attemptEnv, buildAttemptCommand, capText, type SpawnFn } from './runner.js';
+import { processStart } from './leftover.js';
 import { resetTime, SpecialistService, type SpecialistOptions } from './service.js';
 import { callSpecialistTool, SPECIALIST_TOOLS } from './tools.js';
 
@@ -313,6 +314,23 @@ describe('failover', () => {
     expect(heldCalls).toEqual([]);
   });
 
+  it('starts one that only reads with the full name of its model, and keeps the chosen one', async () => {
+    const started: string[] = [];
+    const s = service({
+      fullModel: async (_, name) => (name === 'short' ? 'ok' : name),
+      spawn: (argv, options) => {
+        started.push(argv[argv.indexOf('-m') + 1]!);
+        return fakeSpawn(argv, options);
+      },
+    });
+    const run = await ended(s, start(s, define(s, ['short']).id).id);
+    expect(run.status).toBe('completed');
+    expect(started).toEqual(['ok']);
+    expect(run.attempts[0]!.target.model).toBe('short');
+    await ended(s, start(s, define(s, ['short'], { access: 'edit' }).id).id);
+    expect(started[1]).toBe('short');
+  });
+
   it('treats a signed-out account as a refused sign-in and moves on', async () => {
     const s = service({
       accountEnv: () => {
@@ -520,6 +538,7 @@ describe('holds and order', () => {
   it('reads a reset time from the error', () => {
     expect(resetTime('Claude AI usage limit reached|1893456000')).toBe('2030-01-01T00:00:00.000Z');
     expect(resetTime('Try again in 1 day 2 hours.', 0)).toBe('1970-01-02T02:00:00.000Z');
+    expect(resetTime('Quota reached. Resets in 1h30m.', 0)).toBe('1970-01-01T01:30:00.000Z');
     expect(resetTime('out of credits')).toBeUndefined();
   });
 });
@@ -610,30 +629,77 @@ describe('processes and limits', () => {
     expect(spawns).toBe(0);
     expect(finished).toHaveLength(1);
   });
+
+  it('ends the process that outlived the app, and no other one with its number', async () => {
+    const s = service();
+    const { id } = start(s, define(s, ['hang']).id);
+    const file = path.join(project, 'grandchild.pid');
+    await until(() => existsSync(file) && readFileSync(file, 'utf8') !== '');
+    const child = Number(readFileSync(file, 'utf8'));
+    const row = () =>
+      db.prepare('SELECT pid, pid_at FROM specialist_runs WHERE id = ?').get(id) as {
+        pid: number;
+        pid_at: string;
+      };
+    const { pid, pid_at } = row();
+    expect(alive(pid)).toBe(true);
+
+    // Started at another time, so the number was given to another program since.
+    db.prepare("UPDATE specialist_runs SET pid_at = '2020-01-01T00:00:00.000Z'").run();
+    const first = service();
+    await until(() => first.runs()[0]!.status === 'failed');
+    await new Promise((r) => setTimeout(r, 500));
+    expect(alive(pid)).toBe(true);
+
+    db.prepare("UPDATE specialist_runs SET status = 'running', pid_at = ?").run(pid_at);
+    const second = service();
+    await until(() => second.runs()[0]!.status === 'failed' && !alive(pid) && !alive(child));
+    expect(await processStart(pid)).toBeNull();
+  });
 });
 
 describe('command line and environment', () => {
-  it('passes no board token or caller homes, and only safe flags', async () => {
+  it('passes no board token, the login of this computer or the chosen one, and only safe flags', async () => {
     const before = { ...process.env };
     Object.assign(process.env, {
       PM_BOARD_TOKEN: 'secret',
-      CODEX_HOME: 'callers',
-      CLAUDE_CONFIG_DIR: 'callers',
+      CODEX_HOME: 'own-codex',
+      CLAUDE_CONFIG_DIR: 'own-claude',
     });
     try {
       const s = service();
       const run = await ended(s, start(s, define(s, ['env']).id).id);
       const seen = JSON.parse(run.answer!);
-      expect(seen).toMatchObject({ board: null, codex: null, claude: null });
+      expect(seen).toMatchObject({ board: null, codex: 'own-codex', claude: 'own-claude' });
       expect(seen.args).toEqual(
         expect.arrayContaining(['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-']),
       );
+      const chosen = service({ accountOverrides: () => ['CODEX_HOME', 'CLAUDE_CONFIG_DIR'] });
+      const targets = [target('env', '11')];
+      const other = await ended(chosen, start(chosen, define(chosen, [], { targets }).id).id);
+      expect(JSON.parse(other.answer!)).toMatchObject({ codex: 'home-of-11', claude: null });
     } finally {
       process.env = before;
     }
   });
 
   it('builds each CLI with its access mode and never skips all checks', () => {
+    const muse = {
+      providerId: 'muse' as const,
+      model: 'muse-spark-1.3',
+      reasoningEffort: null,
+      accountId: null,
+    };
+    expect(buildAttemptCommand(muse, 'read', '--test', true).argv).toEqual([
+      'muse',
+      'exec',
+      '--model',
+      'muse-spark-1.3',
+      '--disable-write',
+      '--disable-shell',
+      '--',
+      '--test',
+    ]);
     for (const providerId of ['claude', 'codex', 'grok', 'antigravity', 'opencode'] as const) {
       for (const access of ['read', 'edit'] as const) {
         const t = { providerId, model: 'm', reasoningEffort: 'high', accountId: null };

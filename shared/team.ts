@@ -1,8 +1,10 @@
+import type { KeyAsk } from './vault.js';
 import type { SiteBrowser } from './siteLink.js';
 import type { DesktopState } from './desktop.js';
 import type { Noted } from './memory.js';
 import type { MessageFile } from './messageFiles.js';
 import type { Room } from './rooms.js';
+import type { SpecialistTarget } from './specialists.js';
 import { TOOL_ORDER } from './tools.js';
 
 // A project's team: Project > Agent > Thread. An agent has one main thread and any number of side
@@ -28,11 +30,59 @@ export const DELIVERY_STATUSES = [
 ] as const;
 export type DeliveryStatus = (typeof DELIVERY_STATUSES)[number];
 
+/** Stored reasons for a lost turn. Old chats predate the distinction between the app and its tool. */
+export const TOOL_RESTARTED = 'The AI tool restarted before it confirmed the result.';
+export const APP_RESTARTED = 'ProjectBot restarted before the AI tool confirmed the result.';
+export function restartNotice(reason: string | null): string | null {
+  if (reason === 'It was restarted before this was finished')
+    return 'A restart interrupted this turn. The result is unconfirmed.';
+  return reason === TOOL_RESTARTED || reason === APP_RESTARTED ? reason : null;
+}
+
 /**
  * request: the sender waits for an answer. update: it does not. result: the answer to a request.
  * routine: the clock started it, and nobody may be watching.
  */
 export type DeliveryKind = 'request' | 'update' | 'result' | 'routine';
+
+export type MessagePart = 'body' | 'answer';
+/** Direct chats only. A completed public reply keeps its ID if it becomes the answer. */
+export interface ChatReference {
+  messageId: number;
+  /** "body", "answer", or the ID of a public reply. */
+  part: string;
+}
+export interface ChatQuote extends ChatReference {
+  text: string;
+}
+export const REACTIONS = ['like', 'love', 'laugh', 'surprised', 'thanks', 'dislike'] as const;
+export type Reaction = (typeof REACTIONS)[number];
+/** The preview in the box matches the words sent with a reply. */
+export function quoteText(text: string): string {
+  const line = text.replace(/\s+/g, ' ').trim();
+  if (line.length <= 320) return line;
+  return line.slice(0, 319).replace(/[\uD800-\uDBFF]$/, '') + '…';
+}
+export interface MessagePin {
+  id: number;
+  messageId: number;
+  threadId: number;
+  threadTitle: string;
+  part: MessagePart;
+  preview: string;
+  at: string;
+}
+export interface MessagePins {
+  items: MessagePin[];
+  before: number | null;
+}
+
+/** A complete public message the bot wrote before its final answer. */
+export interface PublicReply {
+  id: string;
+  text: string;
+  at: string;
+}
 
 export interface TeamDelivery {
   id: number;
@@ -49,6 +99,22 @@ export interface TeamDelivery {
   reason: string | null;
   /** What the agent wrote at the end of the turn this message started. */
   answer: string | null;
+  /** ID of the public reply now shown as the final answer, when there is one. */
+  answerId?: string;
+  /** Only shown to the owner. Each part has at most one reaction. */
+  reactions?: Record<string, Reaction>;
+  /** A missing source leaves no saved copy of its text. */
+  quote?: ChatQuote | null;
+  /** An empty attempt must stay reachable if another message refers to it. */
+  quoted?: boolean;
+  /** Earlier public messages stay beside the owner's message that prompted them. */
+  replies?: PublicReply[];
+  /** Unfinished text, read with the messages so the two polls cannot duplicate an answer. */
+  writing?: string;
+  /** Only in the owner's chat. Each half of the turn has its own pin. */
+  pinned?: MessagePart[];
+  /** A pin older than the conversation window, shown on its own above it. */
+  separate?: boolean;
   /** When it changed files. */
   work?: TurnWork;
   /** When it used tools. */
@@ -63,6 +129,8 @@ export interface TeamDelivery {
   behind?: boolean;
   /** The owner sent it again: a later message took its place. */
   again?: boolean;
+  /** Direct messages in a single interrupted turn share the last message's Retry button. */
+  retryGroup?: { lastId: number; count: number };
   /** The last part of the sender's conversation, which went along. */
   context: string | null;
   replyTo: number | null;
@@ -99,17 +167,80 @@ export interface ModelTarget {
   accountId: number | null;
 }
 
+/** The first model, its ordered backups and when to switch travel together. */
+export interface ModelPlan {
+  targets: ModelTarget[];
+  switchAtPercent: number | null;
+}
+
+export type ModelKind = 'bot' | 'subagent';
+export type ModelDefaultsPatch = Partial<Record<ModelKind, ModelPlan | ModelTarget | null>>;
+
+/** A login pin is part of the choice. An unchanged list keeps its link to its parent. */
+type Target = ModelTarget | SpecialistTarget;
+export function sameTarget(a: Target, b: Target) {
+  return (
+    a.providerId === b.providerId &&
+    a.model === b.model &&
+    a.reasoningEffort === b.reasoningEffort &&
+    a.accountId === b.accountId
+  );
+}
+
+export function sameTargets(a: Target[], b: Target[]) {
+  return a.length === b.length && a.every((t, i) => sameTarget(t, b[i]!));
+}
+
+/** Shared choices never pin a login. The same model with different effort is a distinct choice. */
+export function repeatedModel(targets: ModelTarget[]): boolean {
+  const keys = targets.map((t) => JSON.stringify([t.providerId, t.model, t.reasoningEffort]));
+  return new Set(keys).size !== keys.length;
+}
+
+/** The single-target fields also serve older clients. A null choice follows its parent. */
+export interface ProjectDefaultsView {
+  bot: ModelTarget | null;
+  subagent: ModelTarget | null;
+  effectiveBot: ModelTarget | null;
+  effectiveSubagent: ModelTarget | null;
+  botPlan?: ModelPlan | null;
+  subagentPlan?: ModelPlan | null;
+}
+
+export interface TeamDefaultsView extends ProjectDefaultsView {
+  projects: (ProjectDefaultsView & { projectId: number; projectName: string })[];
+  customBots: number;
+  customSubagents: number;
+}
+
 /** Tokens in the conversation and the size of the model's window, as the CLI reported them. */
 export interface ContextFill {
   used: number;
   window: number;
 }
 
+export type CommandRule = 'ask' | 'allow' | 'inherit';
+export type CommandScope = 'bot' | 'project' | 'global';
+export interface CommandSettings {
+  global: Exclude<CommandRule, 'inherit'>;
+  projects: {
+    id: number;
+    name: string;
+    rule: CommandRule;
+    bots: { id: number; name: string; rule: CommandRule }[];
+  }[];
+}
+
 /** Something a bot waits for the owner to allow or answer. */
 export interface BotAsk {
+  /** Identifies this appearance of the question, even if the CLI repeats its own ID. */
   id: string;
   kind: 'approval' | 'question';
   title: string;
+  /** A one-use choice on a real command in a direct request from the owner. */
+  commandChoice?: string;
+  /** Only defaults that can reach the bot through its current overrides. */
+  commandScopes?: { project: string; options: CommandScope[] };
   /** The command, file or address it is about. With `files`, only what those do not say. */
   detail: string;
   /** What it wants to change. */
@@ -151,7 +282,13 @@ export interface TeamThread {
   state: ThreadState;
   /** Open requests to the owner, and what it is writing right now. */
   asks: BotAsk[];
+  /** The turn's command approval, while it can still be withdrawn. */
+  commandApproval?: string;
   live: string;
+  /** A direct chat renders this turn's text in the conversation, beside this message. */
+  liveFor?: number;
+  /** Recent thinking and tool steps for this turn, masked for secrets. */
+  progress?: LiveProgress;
   /** Its CLI runs in a terminal: opened by the owner, or a CLI without a structured connection. */
   terminal: boolean;
   queued: number;
@@ -175,6 +312,8 @@ export interface TeamThread {
   draft?: string | null;
   /** A new bot or self-change it suggested for the owner to review in the form. */
   botDraft?: { kind: 'new' | 'edit'; name: string } | null;
+  /** A key it lacks and asks the owner for. */
+  keyAsk?: KeyAsk | null;
   /** The finished thread that was archived to make room for this new one. */
   madeRoom?: { id: number; title: string } | null;
   /** The oldest message there is, to tell whether more can be shown. */
@@ -182,6 +321,25 @@ export interface TeamThread {
   /** Newest thing said here, for the chat list. */
   last: { text: string; at: string } | null;
 }
+
+/** The twelve workshop hats have fixed positions in the portrait sheet. */
+export const CREW_AVATAR_COUNT = 12;
+
+/** The chat picks light or dark text for the chosen accent. */
+export const BOT_COLORS = [
+  '#d93829',
+  '#e06614',
+  '#c27803',
+  '#1e8e3e',
+  '#0d9488',
+  '#0284c7',
+  '#2563eb',
+  '#4f46e5',
+  '#7c3aed',
+  '#c026d3',
+  '#db2777',
+  '#52525b',
+] as const;
 
 /** Where the owner has a bot in the list: on top, or put away. Either works like any other. */
 export type BotPlace = 'pinned' | 'hidden' | null;
@@ -193,12 +351,22 @@ export interface TeamAgent {
   /** Short role shown as a chip, e.g. "Reviewer". */
   title: string;
   instructions: string;
+  /** Optional chosen crew avatar index (0..11). */
+  avatar?: number | null;
+  /** Optional uploaded square avatar image (data URL). */
+  avatarImage?: string | null;
+  /** Optional accent color (#rrggbb) for this bot's bubbles and avatar ring. */
+  color?: string | null;
   /** Its own model first, then up to MAX_BACKUPS others in the order they take over. */
   targets: ModelTarget[];
+  /** Earlier bots keep their own choices until the owner opts in. */
+  inheritModels?: boolean;
   /** Move on when a window of the login in use has this much left, in percent. */
   switchAtPercent: number | null;
   /** Its own rules for talking to other bots. Null: the project's. */
   rules: BotRules | null;
+  /** A bot can choose a different browser while its other rules still follow the project. */
+  browserOverride?: BotRules['signIns'];
   /** Its CLI gets the messaging tools here. Others can only receive and answer. */
   canSend: boolean;
   place: BotPlace;
@@ -220,7 +388,11 @@ export interface TeamAgentInput {
   name: string;
   title: string;
   instructions: string;
+  avatar?: number | null;
+  avatarImage?: string | null;
+  color?: string | null;
   targets: ModelTarget[];
+  inheritModels?: boolean;
   switchAtPercent: number | null;
   rules: BotRules | null;
 }
@@ -238,8 +410,11 @@ export interface BotDraft {
 export type BotCopied = { project: string; name: string }[];
 
 /** What a bot may do in the project's files: as Settings has it for its AI tool, only read, change files and
- *  ask for the rest, or decide by itself. */
-export type BotWork = 'tool' | 'read' | 'edit' | 'auto';
+ *  ask for the rest, decide by itself, or full access without asking. */
+export type BotWork = 'tool' | 'read' | 'edit' | 'auto' | 'full';
+
+/** A named browser is stored by its project-local profile id instead. */
+export const BROWSER_MODES = ['project', 'own', 'temporary'] as const;
 
 /** What a bot may do. */
 export interface BotRules {
@@ -258,9 +433,8 @@ export interface BotRules {
   /** Its own browser: any website, only `sites`, or none. */
   browser: 'any' | 'listed' | 'off';
   sites: string[];
-  /** Whose sign-ins its browser has: those of the project's bots, its own, or those of a profile (its id)
-   *  that only the bots with that profile share. */
-  signIns: 'project' | 'own' | number;
+  /** A project browser, a persistent or temporary bot browser, or a named profile for chosen bots. */
+  signIns: (typeof BROWSER_MODES)[number] | number;
   /** Before it presses what pays, sends, publishes or deletes on a website: the owner is asked, or not. */
   serious: 'ask' | 'free';
   /** Screen Use, the apps of this computer: none, each one the owner allows for a task, or all without a question. */
@@ -364,6 +538,8 @@ export interface WaitingList {
   sessions: number[];
   /** What is wrong with the backups, for the computer the app runs on. */
   backups?: string | null;
+  /** A drive that is nearly full, for that computer too. */
+  disk?: string | null;
   /** Browsers that opened this computer from the site and that the owner has not seen yet. Only on this computer. */
   browsers?: SiteBrowser[];
 }
@@ -383,13 +559,44 @@ export interface FilePatch {
   /** Hunks of a unified diff. */
   patch: string | null;
 }
+/** One live thinking or tool step shown while a bot works. */
+export interface LiveStep {
+  id?: string;
+  kind?: 'tool' | 'thinking';
+  /** Short action heading (e.g. "Thinking", "Running a command"). */
+  action: string;
+  /** Masked thinking text or concise tool detail (file, command, tool name). */
+  detail?: string;
+  status: 'started' | 'completed' | 'failed';
+  /** Masked error excerpt when status is 'failed'. */
+  error?: string;
+}
+export interface LiveTask {
+  text: string;
+  state: 'pending' | 'active' | 'done';
+}
+
+/** Live progress of a turn under way: elapsed start, total step count, and recent steps. */
+export interface LiveProgress {
+  tasks?: LiveTask[];
+  /** Completed public updates, placed after this many steps. */
+  updates?: { after: number; text: string }[];
+  startedAt?: string;
+  count: number;
+  recent: LiveStep[];
+}
 /** How many steps a turn took. The steps themselves are asked for with the id of the message. */
 export interface TurnSteps {
   id: number;
   count: number;
   failed: number;
+  /** How many of those steps are model thinking notes. */
+  thinking?: number;
+  /** Elapsed turn time in milliseconds, when known. */
+  durationMs?: number;
 }
 export interface DidStep {
+  kind?: 'tool' | 'thinking';
   label: string;
   failed: boolean;
   /** Some of what it said, when it failed. */

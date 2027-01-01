@@ -801,8 +801,15 @@ export const api = {
     request<AgentInstall>('POST', `/agents/providers/${providerId}/install`),
   removeTool: (providerId: string) =>
     request<void>('DELETE', `/agents/providers/${providerId}/tool`),
-  models: (providerId: string, refresh = false) =>
-    request<ToolModels>('GET', `/agents/models/${providerId}${refresh ? '?refresh=1' : ''}`),
+  models: (providerId: string, refresh = false, accountId: number | null = null) => {
+    const params = new URLSearchParams();
+    if (refresh) params.set('refresh', '1');
+    if (accountId !== null) params.set('accountId', String(accountId));
+    return request<ToolModels>(
+      'GET',
+      `/agents/models/${providerId}${params.size ? '?' + params : ''}`,
+    );
+  },
   toolVersions: () => request<Record<string, string | null>>('GET', '/agents/tool-versions'),
   listInstalls: () => request<AgentInstall[]>('GET', '/agent-installs'),
   installOutput: (id: number, after: number) =>

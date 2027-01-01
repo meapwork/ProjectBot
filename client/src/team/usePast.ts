@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router';
 import type { Past } from '../../../shared/team';
 
@@ -25,7 +25,10 @@ export function usePast(find: number | null, chat: number) {
   const { key, state } = useLocation();
   // Every click on "Show in chat" goes there, also when it is the message of the click before.
   const jump = (state as { jump?: boolean } | null)?.jump ? key : null;
+  const part = (state as { part?: unknown } | null)?.part;
   const found = useRef<{ find: number; jump: string | null } | null>(null);
+  const clearHighlight = useRef<(() => void) | null>(null);
+  useEffect(() => () => clearHighlight.current?.(), []);
   const growing = useRef<{ oldest: number; height: number } | null>(null);
 
   const earlier = (oldest: number, height: number) => {
@@ -39,12 +42,30 @@ export function usePast(find: number | null, chat: number) {
       if (!el || oldest === null) return false;
       const was = found.current;
       if (find && (was?.find !== find || (jump && was.jump !== jump))) {
-        const target = el.querySelector<HTMLElement>(`[data-message~="${find}"]`);
-        if (!target) return false;
+        const turn = el.querySelector<HTMLElement>(`[data-message~="${find}"]`);
+        if (!turn) return false;
+        const target =
+          (part === 'body'
+            ? turn.querySelector<HTMLElement>('.team-owner')
+            : part === 'answer'
+              ? turn.querySelector<HTMLElement>('.team-answer:not(.is-live):last-of-type')
+              : typeof part === 'string'
+                ? [...turn.querySelectorAll<HTMLElement>('[data-reply]')].find(
+                    (el) => el.dataset.reply === part,
+                  )
+                : null) ?? turn;
         found.current = { find, jump };
-        target.scrollIntoView?.({ block: 'center' });
+        clearHighlight.current?.();
+        target.scrollIntoView?.({
+          block: target.offsetHeight > el.clientHeight ? 'start' : 'center',
+        });
         target.classList.add('is-found');
-        setTimeout(() => target.classList.remove('is-found'), FOUND_MS);
+        const timer = setTimeout(() => clearHighlight.current?.(), FOUND_MS);
+        clearHighlight.current = () => {
+          clearTimeout(timer);
+          target.classList.remove('is-found');
+          clearHighlight.current = null;
+        };
         return true;
       }
       const grown = growing.current;
@@ -53,7 +74,7 @@ export function usePast(find: number | null, chat: number) {
       el.scrollTo({ top: el.scrollTop + el.scrollHeight - grown.height, behavior: 'instant' });
       return true;
     },
-    [find, jump],
+    [find, jump, part],
   );
   return { from: past?.from ?? null, more: past?.more ?? 0, earlier, place };
 }

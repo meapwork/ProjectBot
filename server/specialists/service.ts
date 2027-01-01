@@ -13,14 +13,18 @@ import type {
   SpecialistTarget,
   SpecialistView,
 } from '../../shared/specialists.js';
-import { SPECIALIST_TASK_MAX } from '../../shared/specialists.js';
+import { SPECIALIST_PROVIDERS, SPECIALIST_TASK_MAX } from '../../shared/specialists.js';
+import { sameTargets } from '../../shared/team.js';
+import { globalDefaults, projectDefaults } from '../team/newBots.js';
 import type { OrchestratorFailoverKind } from '../../shared/orchestrator.js';
 import { diffSince, snapshotTree } from '../agents/gitChanges.js';
 import type { Db } from '../db.js';
 import { OWN_LOGIN } from '../../shared/team.js';
+import { resetsIn } from '../agents/limitSaid.js';
 import { classifyFailoverError } from '../orchestrator/failoverGate.js';
 import { type RunTools, type SubagentTools, toolWords } from '../toolServers/subagents.js';
-import { capText, runAttempt, type SpawnFn } from './runner.js';
+import { isLeftover } from './leftover.js';
+import { capText, killTree, runAttempt, type SpawnFn } from './runner.js';
 
 export const MAX_RUNS_PER_PROJECT = 3;
 export const MAX_RUNS = 6;
@@ -32,8 +36,11 @@ export interface SpecialistOptions {
   dataDir: string;
   projectPath(projectId: number): string | null;
   accountEnv(accountId: string): Record<string, string>;
+  prepareModels?(targets: SpecialistTarget[]): Promise<void>;
   /** Per-tool environment variables (PM-1770). */
   providerEnv?(providerId: string): Promise<Record<string, string>>;
+  /** The model a short name stands for. */
+  fullModel?(providerId: string, model: string, accountId: string | null): Promise<string>;
   /** The folder of an added login. */
   accountHome?(accountId: string): string;
   /** The environment with the key of a login that is one. */
@@ -46,7 +53,11 @@ export interface SpecialistOptions {
   /** Whether so little of a limit is left that another model should go first. */
   low?(target: SpecialistTarget, percentLeft: number): boolean;
   /** The logins a tool may use in turn, for a target that names none; null is this computer's own. */
-  logins?(providerId: string): (string | null)[];
+  logins?(
+    providerId: string,
+    model: string | null,
+    reasoningEffort: string | null,
+  ): (string | null)[];
   onFinished?(run: SpecialistRun): void;
   /** Connected servers, for the subagents the owner gave some of their tools. */
   tools?: Pick<SubagentTools, 'forRun'>;
@@ -71,6 +82,7 @@ interface SpecialistRow {
   access: Specialist['access'];
   timeout_minutes: number;
   targets: string;
+  inherit_models: number;
   rotation: Specialist['rotation'];
   switch_at_percent: number | null;
   created_at: string;
@@ -79,6 +91,8 @@ interface SpecialistRow {
 
 interface RunRow {
   id: number;
+  pid: number | null;
+  pid_at: string | null;
   tools_bot: number | null;
   specialist_id: number | null;
   definition: string;
@@ -106,6 +120,7 @@ const toSpecialist = (r: SpecialistRow): Specialist => ({
   access: r.access,
   timeoutMinutes: r.timeout_minutes,
   targets: JSON.parse(r.targets) as SpecialistTarget[],
+  inheritModels: !!r.inherit_models,
   rotation: r.rotation,
   switchAtPercent: r.switch_at_percent,
   createdAt: r.created_at,
@@ -145,7 +160,7 @@ export function resetTime(error: string, from = Date.now()): string | undefined 
   const epoch = /limit reached\|(\d{10})\b/i.exec(error)?.[1];
   if (epoch) return new Date(Number(epoch) * 1000).toISOString();
   const wait = /try again in ((?:\d+ (?:day|hour|minute)s?[ ,]*(?:and )?)+)/i.exec(error)?.[1];
-  if (!wait) return undefined;
+  if (!wait) return resetsIn(error, from) ?? undefined;
   const unit = { day: 86_400_000, hour: 3_600_000, minute: 60_000 };
   let ms = 0;
   for (const [, n, u] of wait.matchAll(/(\d+) (day|hour|minute)/gi))
@@ -209,6 +224,8 @@ export class SpecialistService {
   /** Which login each run is on now: the next run takes another one if it can. */
   private using = new Map<number, string>();
   private closed = false;
+  /** Nothing new starts beside what the last app left. */
+  private ending: boolean;
 
   constructor(
     private db: Db,
@@ -217,19 +234,33 @@ export class SpecialistService {
     const lost = this.db
       .prepare(`SELECT * FROM specialist_runs WHERE status = 'running'`)
       .all() as unknown as RunRow[];
+    this.ending = lost.length > 0;
     // After the caller has finished wiring itself up (onFinished and the holds may need it).
     queueMicrotask(() => {
-      if (this.closed) return;
-      for (const row of lost) {
-        const attempts = (JSON.parse(row.attempts) as SpecialistAttempt[]).map((a) =>
-          a.outcome === 'running'
-            ? { ...a, outcome: 'failed' as const, endedAt: now(), reason: STOPPED }
-            : a,
-        );
-        this.finish(row.id, 'failed', { error: STOPPED, attempts });
-      }
-      this.pump();
+      void this.endLeftovers(lost).then(() => {
+        if (this.closed) return;
+        this.ending = false;
+        this.settleLost(lost);
+        this.pump();
+      });
     });
+  }
+
+  /** The app was stopped hard, and the processes of these runs may still be at work. */
+  private async endLeftovers(lost: RunRow[]): Promise<void> {
+    for (const { pid, pid_at } of lost)
+      if (pid && pid_at && (await isLeftover(pid, pid_at))) killTree(pid);
+  }
+
+  private settleLost(lost: RunRow[]): void {
+    for (const row of lost) {
+      const attempts = (JSON.parse(row.attempts) as SpecialistAttempt[]).map((a) =>
+        a.outcome === 'running'
+          ? { ...a, outcome: 'failed' as const, endedAt: now(), reason: STOPPED }
+          : a,
+      );
+      this.finish(row.id, 'failed', { error: STOPPED, attempts });
+    }
   }
 
   /** Kills what is running. Queued runs stay queued for the next start. */
@@ -274,28 +305,57 @@ export class SpecialistService {
     };
   }
 
-  create(input: SpecialistInput): Specialist {
+  private withModels(input: SpecialistInput, installed: readonly string[]) {
+    if (!input.inheritModels) return input;
+    const shared =
+      input.projectId === null
+        ? globalDefaults(this.db, installed)
+        : projectDefaults(this.db, input.projectId, installed);
+    const plan = shared.subagentPlan;
+    if (!plan) throw new SpecialistError(400, 'Install an AI tool before using shared models.');
+    return {
+      ...input,
+      ...plan,
+      targets: plan.targets.map((t): SpecialistTarget => ({
+        ...t,
+        providerId: t.providerId as SpecialistTarget['providerId'],
+        accountId: null,
+      })),
+    };
+  }
+
+  create(input: SpecialistInput, installed: readonly string[] = SPECIALIST_PROVIDERS): Specialist {
+    input = this.withModels(input, installed);
     const at = now();
     const id = this.write(() =>
       this.db
         .prepare(
           `INSERT INTO specialists (project_id, name, purpose, instructions, access,
-             timeout_minutes, targets, rotation, switch_at_percent, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             timeout_minutes, targets, rotation, switch_at_percent, inherit_models, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(...this.columns(input), at, at),
     ).lastInsertRowid;
     return this.get(Number(id));
   }
 
-  update(id: number, patch: Partial<SpecialistInput>): Specialist {
-    const next = { ...this.get(id), ...patch };
+  update(
+    id: number,
+    patch: Partial<SpecialistInput>,
+    installed: readonly string[] = SPECIALIST_PROVIDERS,
+  ): Specialist {
+    const previous = this.get(id);
+    const changed =
+      (patch.targets && !sameTargets(patch.targets, previous.targets)) ||
+      (patch.switchAtPercent !== undefined && patch.switchAtPercent !== previous.switchAtPercent);
+    const inheritModels = patch.inheritModels ?? (!!previous.inheritModels && !changed);
+    const next = this.withModels({ ...previous, ...patch, inheritModels }, installed);
     this.write(() =>
       this.db
         .prepare(
           `UPDATE specialists SET project_id = ?, name = ?, purpose = ?, instructions = ?,
              access = ?, timeout_minutes = ?, targets = ?, rotation = ?,
-             switch_at_percent = ?, updated_at = ?
+             switch_at_percent = ?, inherit_models = ?, updated_at = ?
            WHERE id = ?`,
         )
         .run(...this.columns(next), now(), id),
@@ -325,6 +385,7 @@ export class SpecialistService {
       JSON.stringify(input.targets),
       input.rotation,
       input.switchAtPercent,
+      Number(!!input.inheritModels),
     ] as const;
   }
 
@@ -535,7 +596,7 @@ export class SpecialistService {
   }
 
   private pump(): void {
-    if (this.closed) return;
+    if (this.closed || this.ending) return;
     const queued = this.db
       .prepare(`SELECT * FROM specialist_runs WHERE status = 'queued' ORDER BY id`)
       .all() as unknown as RunRow[];
@@ -571,7 +632,9 @@ export class SpecialistService {
   private loginsOf(target: SpecialistTarget): SpecialistTarget[] {
     if (target.accountId === OWN) return [{ ...target, accountId: null }];
     if (target.accountId !== null || !this.options.logins) return [target];
-    return this.options.logins(target.providerId).map((accountId) => ({ ...target, accountId }));
+    return this.options
+      .logins(target.providerId, target.model, target.reasoningEffort)
+      .map((accountId) => ({ ...target, accountId }));
   }
 
   /** Held only when every login it may use is; then until the first one is back. */
@@ -680,6 +743,8 @@ export class SpecialistService {
 
     const tried = new Set<string>();
     let cutOff: CutOff | null = null;
+    if (this.options.prepareModels) await this.options.prepareModels(definition.targets);
+    if (signal.aborted || this.closed) return;
     for (let next = choose(); next; next = choose()) {
       const { target } = next;
       if (signal.aborted || this.closed) return;
@@ -717,11 +782,17 @@ export class SpecialistService {
       const provEnv = this.options.providerEnv
         ? await this.options.providerEnv(target.providerId)
         : {};
+      // Read only is plan mode there, which would swap a short name for a bigger model.
+      const full =
+        (definition.access === 'read' &&
+          target.model &&
+          (await this.options.fullModel?.(target.providerId, target.model, target.accountId))) ||
+        target.model;
       const tools = await this.toolsOf(row);
       if (signal.aborted || this.closed) return tools?.end();
       const result = await runAttempt({
         tools,
-        target,
+        target: { ...target, model: full },
         access: definition.access,
         prompt: buildPrompt(definition, row.task, cutOff, toolWords(tools)),
         cwd,
@@ -736,6 +807,11 @@ export class SpecialistService {
         timeoutMs: definition.timeoutMinutes * 60_000,
         signal,
         spawn: this.options.spawn,
+        started: (pid) =>
+          !this.closed &&
+          void this.db
+            .prepare('UPDATE specialist_runs SET pid = ?, pid_at = ? WHERE id = ?')
+            .run(pid, now(), row.id),
       }).finally(() => tools?.end());
       if (!this.closed && result.outcome !== 'unstarted' && (result.tokens || result.toolRan))
         noteTurn(this.db, {

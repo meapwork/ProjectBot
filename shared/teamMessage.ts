@@ -37,7 +37,8 @@ export function messageHead(head: MessageHead): string {
 const PASTED = /^\s*<pasted_content\b[^>]*>\s*([\s\S]*?)\s*(?:<\/pasted_content>\s*)?$/;
 
 const HEAD = new RegExp(
-  String.raw`^\s*\[${TAG} #(\d+)\] (?:From the owner|(Request|Update|Answer) from (.{1,80}?)(?: to your message #(\d+))?)\. ?`,
+  // Match the notice too. A bot or project name can contain periods of its own.
+  String.raw`^\s*\[${TAG} #(\d+)\] (?:From the owner\. ?|(Request|Update|Answer) from (.{1,80}?)(?: to your message #(\d+))?\. ?${NOT_OWNER.replaceAll('.', '\\.')})`,
 );
 
 const ROUTINE = new RegExp(
@@ -58,12 +59,7 @@ export function parseMessage(text: string): (MessageHead & { body: string }) | n
     };
   const m = HEAD.exec(typed);
   if (!m) return null;
-  let rest = typed.slice(m[0].length);
-  if (m[2]) {
-    // Without the notice it was typed by hand, or by something that is not us.
-    if (!rest.startsWith(NOT_OWNER)) return null;
-    rest = rest.slice(NOT_OWNER.length);
-  }
+  const rest = typed.slice(m[0].length);
   return {
     id: Number(m[1]),
     kind: m[2] === 'Answer' ? 'result' : m[2] === 'Update' ? 'update' : 'request',

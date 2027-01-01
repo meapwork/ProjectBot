@@ -13,10 +13,6 @@ const WINDOWS: [name: string, label: string, minutes: number][] = [
   ['monthly', 'Monthly', 43_200],
 ];
 
-/** OpenCode runs models of many providers, and the Go plan is only about its own. */
-export const planCounts = (providerId: string, model: string | null | undefined): boolean =>
-  providerId !== 'opencode' || !!model?.startsWith('opencode-go/');
-
 /** `refused` only when the provider said no to the key itself. */
 export type GoAnswer = { windows: UsageWindow[] } | { error: string; refused?: true };
 

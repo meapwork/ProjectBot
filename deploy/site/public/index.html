@@ -8,8 +8,8 @@
       name="description"
       content="A team of AI bots for your project folders, running on your own computer."
     />
-    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#0f0f0f" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f7f8fa" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#101012" media="(prefers-color-scheme: dark)" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="stylesheet" href="/site.css" />
@@ -110,6 +110,7 @@
         <a href="#reach">From your phone</a>
         <a href="#google">Google apps</a>
         <a href="/privacy">Privacy</a>
+        <a href="/terms">Terms</a>
         <a class="go" href="/app">Sign in</a>
       </nav>
     </header>
@@ -273,7 +274,30 @@
 
       <section>
         <div class="in split">
-          <h2 id="does">A team that gets on with it</h2>
+          <div class="side">
+            <h2 id="does">A team that gets on with it</h2>
+            <!-- The picture stands in the left column under the heading, so the part uses both sides of the window (PB-118).
+                 Pressing it (a checkbox, no script) opens it larger over the page (PB-127). -->
+            <input class="pick" type="checkbox" id="shot-big" />
+            <figure class="shot">
+              <img
+                src="/shot-bots.png"
+                width="1280"
+                height="800"
+                loading="lazy"
+                alt="ProjectBot in a browser. On the left a chat with a bot called Atlas, which says what it changed in two files. On the right the web page that Atlas has open in its own browser."
+              />
+              <figcaption>
+                The app itself. Atlas, a bot, fixed the total of a shopping cart in the project's
+                folder. Then it looked something up in a browser of its own, which you can watch or
+                take over.
+              </figcaption>
+              <label for="shot-big" class="zoom">
+                <span class="zoom-open">See it larger</span>
+                <span class="zoom-close">Close</span>
+              </label>
+            </figure>
+          </div>
           <div>
             <dl class="does">
               <div>
@@ -282,8 +306,9 @@
                   You write, it works
                 </dt>
                 <dd>
-                  You write to a bot as you would to a colleague. It works in the project's folder
-                  and answers in a chat.
+                  You write to a bot as you would to a colleague. While it thinks, you see a short
+                  preview of its plan; running commands stay tucked away until you open them. Each
+                  bot keeps its own model picker, backup models and account pool.
                 </dd>
               </div>
               <div>
@@ -292,8 +317,9 @@
                   Work that carries on
                 </dt>
                 <dd>
-                  Bots can keep a board of cards, work by the clock, hand work to each other and use
-                  a web browser.
+                  Bots keep a board of cards, run multi-step routines with branching, browse the web
+                  and hand work to each other. Scoped approvals and local Full access apply right
+                  away, even mid-turn.
                 </dd>
               </div>
               <div>
@@ -317,20 +343,6 @@
                 </dd>
               </div>
             </dl>
-            <figure class="shot">
-              <img
-                src="/shot-bots.png"
-                width="1280"
-                height="800"
-                loading="lazy"
-                alt="ProjectBot in a browser. On the left a chat with a bot called Atlas, which says what it changed in two files. On the right the web page that Atlas has open in its own browser."
-              />
-              <figcaption>
-                The app itself. Atlas, a bot, fixed the total of a shopping cart in the project's
-                folder. Then it looked something up in a browser of its own, which you can watch or
-                take over.
-              </figcaption>
-            </figure>
           </div>
         </div>
       </section>
@@ -404,17 +416,18 @@
             </p>
             <ol class="steps">
               <li>
-                <b>Sign in from the app.</b> In ProjectBot, under Settings, Access, press Sign in. A
-                tab opens here, and you sign in with Google or a code sent to your address.
+                <b>Sign in from the app.</b> In ProjectBot, under Settings, Access, click Sign in. A
+                tab opens at <code>projectbot.me/app</code> so you can sign in with Google or email.
               </li>
               <li>
-                <b>Say yes.</b> Here, that the computer is yours. On the computer, that the account
-                is yours.
+                <b>Confirm the computer.</b> Click Add computer on your account page. There are no
+                pairing codes to copy or type.
               </li>
               <li>
-                <b>Open it.</b> From any browser you are signed in with. A new one shows on the
-                computer, where you can sign it out. What the two say to each other passes this site
-                sealed, with a key the site does not have.
+                <b>Open it from anywhere.</b> Your computer appears in your list at
+                <code>projectbot.me/app</code> ready to open. A new browser shows on the computer,
+                where you can sign it out. What the two say to each other passes this site sealed,
+                with a key the site does not have.
               </li>
             </ol>
             <p class="ways">

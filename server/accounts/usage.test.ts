@@ -1,10 +1,21 @@
 import { expect, it, vi } from 'vitest';
 import type { UsageWindow } from '../../shared/limits.js';
 import { grokWindows, PROBES } from './probe.js';
-import { FRESH_MS, RESET_GRACE_MS, UsageBook } from './usage.js';
+import { FRESH_MS, GOOGLE_VERIFICATION, RESET_GRACE_MS, UsageBook, usedUp } from './usage.js';
 
 const START = Date.parse('2026-12-27T10:00:00Z');
 const HOUR = 3_600_000;
+
+it('keeps a login with remaining credits available to new sessions', () => {
+  const limits = {
+    providerId: 'codex',
+    asOf: new Date(START).toISOString(),
+    source: 'test',
+    windows: [window(100, START + HOUR)],
+  };
+  expect(usedUp(limits, START)).toBe(true);
+  expect(usedUp({ ...limits, creditsAvailable: true }, START)).toBe(false);
+});
 const window = (usedPercent: number, resetsAt: number | null): UsageWindow => ({
   label: '5-hour',
   windowMinutes: 300,
@@ -101,6 +112,7 @@ it('never signs in to Grok to ask, and stops Antigravity when it wants a sign-in
   expect(sent).toMatchObject([{ method: '_x.ai/billing' }]);
   const agy = PROBES.antigravity!;
   expect(agy.stop!('Authentication required. Open https://example.com')).toBe('Not logged in');
+  expect(agy.stop!('Your account is not eligible for Antigravity.')).toBe(GOOGLE_VERIFICATION);
   expect(agy.stop!('{"status":')).toBeNull();
   const bucket = {
     window: '5h',
@@ -113,4 +125,119 @@ it('never signs in to Grok to ask, and stops Antigravity when it wants a sign-in
     agy.whole!(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data } })),
   ).toMatchObject({ windows: [{ label: '5-hour', usedPercent: 37 }] });
   expect(agy.whole!('nothing')).toMatchObject({ error: expect.any(String) });
+});
+
+it('keeps a Google refusal through a timeout, separately for each login, until it answers', async () => {
+  let clock = START;
+  const ask = vi
+    .fn()
+    .mockResolvedValueOnce({ windows: [window(25, null)] })
+    .mockResolvedValueOnce({ error: GOOGLE_VERIFICATION })
+    .mockResolvedValueOnce({ error: 'Timed out', soon: true })
+    .mockResolvedValueOnce({ windows: [window(0, null)] });
+  const b = new UsageBook(ask, { load: () => ({}), save: () => undefined }, () => clock);
+  const read = () => b.refresh('antigravity', 2);
+  const first = read();
+  expect(b.pending('antigravity', 2)).toBe(true);
+  await first;
+  expect(b.pending('antigravity', 2)).toBe(false);
+  clock += 60_000;
+  expect((await read()).limits).toBeNull();
+  expect(b.needsVerification('antigravity', null)).toBe(false);
+  expect(b.needsVerification('antigravity', 2)).toBe(true);
+  await read();
+  expect(ask).toHaveBeenCalledTimes(2);
+  clock += 60_000;
+  await read();
+  expect(b.needsVerification('antigravity', 2)).toBe(true);
+  clock += 120_000;
+  expect((await read()).limits?.windows[0]?.usedPercent).toBe(0);
+  expect(b.needsVerification('antigravity', 2)).toBe(false);
+});
+
+it('ignores stale in-flight reads after reset and keeps failure backoff on manual refresh', async () => {
+  let resolveAsk!: (v: { windows: UsageWindow[] }) => void;
+  const clock = { now: START };
+  let fail = false;
+  const ask = vi.fn(
+    () =>
+      new Promise<{ windows: UsageWindow[] } | { error: string }>((resolve) => {
+        if (fail) resolve({ error: 'rate limited' });
+        else resolveAsk = resolve;
+      }),
+  );
+  const b = new UsageBook(ask, { load: () => ({}), save: () => undefined }, () => clock.now);
+  b.start();
+  b.get('claude', 1);
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+  b.reset('claude', 1);
+  resolveAsk({ windows: [window(99, START + HOUR)] });
+  await new Promise((r) => setTimeout(r, 20));
+  expect(b.get('claude', 1)).toBeNull();
+
+  // Manual refresh does not bypass backoff after a failure.
+  fail = true;
+  clock.now += FRESH_MS;
+  await b.refresh('claude', 2);
+  expect(b.note('claude', 2).failures).toBe(1);
+  const callsAfterFail = ask.mock.calls.length;
+  await b.refresh('claude', 2);
+  expect(ask.mock.calls.length).toBe(callsAfterFail);
+});
+
+it('decodes Codex creditsAvailable from rateLimits', () => {
+  const sent: object[] = [];
+  const codex = PROBES.codex!;
+  expect(codex.read({ id: 1, result: {} }, (m) => sent.push(m))).toBeNull();
+  const ans = codex.read(
+    {
+      id: 2,
+      result: {
+        rateLimits: {
+          planType: 'free',
+          primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: 1800000000 },
+          credits: { hasCredits: true, unlimited: false, balance: 5 },
+        },
+      },
+    },
+    (m) => sent.push(m),
+  );
+  expect(ans).toMatchObject({
+    accountPlan: 'Free',
+    creditsAvailable: true,
+    windows: [{ usedPercent: 100 }],
+  });
+});
+
+it('drops stale #0 keys loaded from saved usage notes', () => {
+  const b = new UsageBook(
+    async () => ({ windows: [] }),
+    {
+      load: () => ({
+        'codex#0': {
+          limits: null,
+          error: 'Account not found.',
+          failures: 1,
+          triedAt: 1,
+          nextAt: 2,
+        },
+        'codex#': {
+          limits: {
+            providerId: 'codex',
+            asOf: new Date(START).toISOString(),
+            source: 'test',
+            windows: [window(25, START + HOUR)],
+          },
+          error: null,
+          failures: 0,
+          triedAt: START,
+          nextAt: START + FRESH_MS,
+        },
+      }),
+      save: () => undefined,
+    },
+    () => START,
+  );
+  expect(b.note('codex', 0).error).toBeNull();
+  expect(b.get('codex', null)?.windows[0]?.usedPercent).toBe(25);
 });

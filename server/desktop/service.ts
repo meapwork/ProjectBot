@@ -15,12 +15,30 @@ import {
   type Startable,
 } from './apps.js';
 import { Refused, type Hands } from './helper.js';
-import { appCalled, type Plain } from './plain.js';
+import { appCalled, controlCalled, type Plain } from './plain.js';
 
 // A bot in the apps of this computer (docs/DESKTOP.md). Every rule is checked here right before an action, and what can
 // change in between is checked once more by the helper.
 
 export class DesktopError extends Error {}
+
+/** An action the fast loop must never repeat on its own. */
+export class UnconfirmedAction extends DesktopError {}
+
+/** One tool call in Fast control. Only the desktop fills these in, never the model or the app's text. */
+export interface DesktopProgress {
+  readonly finish: boolean;
+  completed: number;
+  reading?: string;
+}
+
+export type PlainOutcome = string | { did: string; say: string };
+
+type DesktopRules = Pick<BotRules, 'desktop' | 'serious'> & Partial<Pick<BotRules, 'work'>>;
+
+/** The robot follows the same read-only rule as the desktop tools in a bot's chat. */
+export const desktopAccess = (rules: DesktopRules) =>
+  rules.work === 'read' ? 'off' : rules.desktop;
 
 interface Thing {
   n: number;
@@ -289,8 +307,20 @@ export class BotDesktops {
   /** When an app was started that has no window yet, by its key. */
   private readonly started = new Map<string, number>();
   private startable: { at: number; list: Promise<Startable[]> } | null = null;
+  private operation = 0;
+  private scanning?: {
+    desk: Desk;
+    window: number;
+    pid: number;
+    next: number;
+    needed?: boolean;
+    skipped?: boolean;
+    page?: Page;
+  };
   private queue: Promise<unknown> = Promise.resolve();
   private holder: { thread: number; at: number } | null = null;
+  /** A request at the robot can own the screen without a CLI turn, including between calls. */
+  private direct: { thread: number; stop(): void } | null = null;
   private watching = false;
   /** When the helper was last needed; null while it is not running. */
   private neededAt: number | null = null;
@@ -305,7 +335,7 @@ export class BotDesktops {
   constructor(
     private readonly options: {
       hands: Hands;
-      rules: (threadId: number) => Pick<BotRules, 'desktop' | 'serious'>;
+      rules: (threadId: number) => DesktopRules;
       /** The message its bot is working on. */
       turn: (threadId: number) => number | null;
       /** Tells the bot what the owner answered. */
@@ -328,6 +358,7 @@ export class BotDesktops {
   /** The thread the owner should see from anywhere: one that asks, or the one at work in an app. */
   front(): number | null {
     for (const [id, desk] of this.desks) if (desk.asked) return id;
+    if (this.direct) return this.direct.thread;
     const thread = this.holder?.thread;
     if (thread === undefined || this.options.turn(thread) === null) return null;
     return this.desks.get(thread)?.allowed.size ? thread : null;
@@ -376,7 +407,7 @@ export class BotDesktops {
 
   /** The owner writes to a bot that may use apps: the helper starts and learns what is installed meanwhile. */
   getReady(threadId: number): void {
-    if (!this.available || this.options.rules(threadId).desktop === 'off') return;
+    if (!this.available || desktopAccess(this.options.rules(threadId)) === 'off') return;
     void this.known().catch(() => undefined);
     // The list may still be known, and the helper gone.
     this.neededAt = Date.now();
@@ -391,6 +422,50 @@ export class BotDesktops {
     return this.firsts.get(threadId);
   }
 
+  driving(threadId: number): boolean {
+    return this.direct?.thread === threadId;
+  }
+
+  /** Reserve the screen while the model answers, even when the first call needs no new reading. */
+  async directly<T>(
+    threadId: number,
+    control: { signal: AbortSignal; stop(): void },
+    work: () => Promise<T>,
+  ): Promise<T | null> {
+    if (control.signal.aborted || !this.canActAlone(threadId) || this.front() !== null) return null;
+    const run = { thread: threadId, stop: control.stop };
+    this.direct = run;
+    this.begins(threadId);
+    const release = () => {
+      if (this.direct !== run) return;
+      this.direct = null;
+      if (control.signal.aborted) {
+        // Retire the exact desk used by queued steps. A correction can start on a fresh one at once.
+        this.desks.delete(threadId);
+        if (this.holder?.thread === threadId) this.options.hands.stop();
+      }
+      this.options.changed?.();
+    };
+    control.signal.addEventListener('abort', release, { once: true });
+    try {
+      this.options.changed?.();
+      await this.watch();
+      if (control.signal.aborted) return null;
+      return await work();
+    } finally {
+      control.signal.removeEventListener('abort', release);
+      release();
+    }
+  }
+
+  stopDirect(): void {
+    this.direct?.stop();
+  }
+
+  refreshPermissions(): void {
+    if (this.direct && !this.everything(this.direct.thread)) this.stopDirect();
+  }
+
   /** Every call to the helper, so that it is known when nobody needs it. */
   private async hand<T>(what: string, args?: Record<string, unknown>): Promise<T> {
     this.busy++;
@@ -403,6 +478,17 @@ export class BotDesktops {
         what,
         args && this.free ? { ...args, free: true } : args,
       );
+    } catch (e) {
+      // A lost reply says nothing about delivery. Sending the same input to a bot could do it twice.
+      if (ACTS.has(what) && (!(e instanceof Refused) || e.message === 'slow')) {
+        throw new UnconfirmedAction(
+          e instanceof Refused
+            ? 'Windows took too long to answer. Check the screen before trying again.'
+            : 'Windows did not confirm the action. Check the screen before trying again.',
+          { cause: e },
+        );
+      }
+      throw e;
     } finally {
       this.busy--;
       this.neededAt = Date.now();
@@ -424,6 +510,7 @@ export class BotDesktops {
 
   /** A message of the owner. A new task needs a new yes; one that comes while it works belongs to that work. */
   ownerWrote(threadId: number): void {
+    if (this.driving(threadId)) this.stopDirect();
     const desk = this.desks.get(threadId);
     if (!desk || this.resuming) return;
     desk.asked = null;
@@ -446,15 +533,20 @@ export class BotDesktops {
   }
 
   /** Stop: nothing more happens in this turn, and what was allowed is over. */
-  halt(threadId: number): void {
+  halt(threadId: number): boolean {
+    if (this.driving(threadId)) {
+      this.stopDirect();
+      return true;
+    }
     const desk = this.desks.get(threadId);
-    if (!desk) return;
+    if (!desk) return false;
     const turn = this.options.turn(threadId);
     desk.halted = { turn, until: turn === null ? Date.now() + STOP_MS : Infinity };
     desk.doing = null;
     this.forget(desk);
     if (this.holder?.thread === threadId) this.options.hands.stop();
     this.options.changed?.();
+    return false;
   }
 
   closeThread(threadId: number): void {
@@ -464,6 +556,7 @@ export class BotDesktops {
 
   /** Esc twice, seen by the helper wherever the owner is. */
   stopPressed(): void {
+    if (this.direct) return this.stopDirect();
     const thread = this.holder?.thread;
     if (thread === undefined || this.options.turn(thread) === null) return;
     this.halt(thread);
@@ -488,6 +581,7 @@ export class BotDesktops {
   }
 
   close(): void {
+    this.stopDirect();
     clearInterval(this.timer);
     this.options.hands.close();
   }
@@ -498,7 +592,11 @@ export class BotDesktops {
       if (desk.allowed.size && now - desk.usedAt > REST_MS && this.options.turn(id) === null)
         this.forget(desk);
     // Esc is looked at only while a bot is at work in an app.
-    if (this.watching && (!this.holder || this.options.turn(this.holder.thread) === null)) {
+    if (
+      this.watching &&
+      !this.direct &&
+      (!this.holder || this.options.turn(this.holder.thread) === null)
+    ) {
       this.watching = false;
       void this.hand('watch', { on: false }).catch(() => undefined);
     }
@@ -522,19 +620,32 @@ export class BotDesktops {
     return e instanceof Error ? e.message : String(e);
   }
 
+  private async watch(): Promise<void> {
+    if (this.watching) return;
+    this.watching = true;
+    try {
+      await this.hand('watch', { on: true });
+    } catch (e) {
+      this.watching = false;
+      throw e;
+    }
+  }
+
   /** One at a time: there is one screen, one mouse and one keyboard. */
   private during<T>(threadId: number, doing: string, work: (desk: Desk) => Promise<T>): Promise<T> {
     const called = Date.now();
     const counts = this.firsts.get(threadId);
+    const desk = this.desk(threadId);
     const run = this.queue.then(async () => {
-      const desk = this.desk(threadId);
+      this.operation++;
       this.still(threadId, desk);
       const { holder } = this;
       if (
-        holder &&
-        holder.thread !== threadId &&
-        Date.now() - holder.at < HOLD_MS &&
-        this.options.turn(holder.thread) !== null
+        (this.direct && !this.driving(threadId)) ||
+        (holder &&
+          holder.thread !== threadId &&
+          Date.now() - holder.at < HOLD_MS &&
+          this.options.turn(holder.thread) !== null)
       )
         throw new DesktopError(
           'Another bot is working in the apps of this computer. Try again when it is done.',
@@ -546,11 +657,11 @@ export class BotDesktops {
       if (first) first.looked ??= Date.now();
       desk.everything = this.free = this.everything(threadId);
       this.options.changed?.();
-      if (!this.watching) {
-        this.watching = true;
-        await this.hand('watch', { on: true });
-      }
       try {
+        if (!this.watching) {
+          await this.watch();
+          this.still(threadId, desk);
+        }
         return await work(desk);
       } catch (e) {
         if (e instanceof Refused) throw new DesktopError(this.words(e));
@@ -571,7 +682,13 @@ export class BotDesktops {
   }
 
   private still(threadId: number, desk: Desk): void {
-    if (this.options.rules(threadId).desktop === 'off')
+    if (this.desks.get(threadId) !== desk) throw new DesktopError(REFUSED.stopped);
+    const access = desktopAccess(this.options.rules(threadId));
+    if (this.driving(threadId) && (access !== 'on' || this.options.turn(threadId) !== null)) {
+      this.stopDirect();
+      throw new DesktopError(REFUSED.stopped);
+    }
+    if (access === 'off')
       throw new DesktopError('The owner has not let you use the apps of this computer.');
     const { halted } = desk;
     if (halted && halted.turn === this.options.turn(threadId) && Date.now() < halted.until)
@@ -589,7 +706,16 @@ export class BotDesktops {
   }
 
   private everything(threadId: number): boolean {
-    return this.options.rules(threadId).desktop === 'on';
+    return desktopAccess(this.options.rules(threadId)) === 'on';
+  }
+
+  private canActAlone(threadId: number): boolean {
+    return (
+      !this.direct &&
+      this.available &&
+      this.options.turn(threadId) === null &&
+      this.everything(threadId)
+    );
   }
 
   async prepare(): Promise<void> {
@@ -687,8 +813,17 @@ export class BotDesktops {
 
   // ---- reading -------------------------------------------------------------------------------
 
-  private async page(at: { window: number; pid: number }, patience = 0): Promise<Page> {
-    const page = await this.hand<Page>('read', { window: at.window, pid: at.pid, patience });
+  private async page(
+    at: { window: number; pid: number },
+    patience = 0,
+    glance?: number,
+  ): Promise<Page> {
+    const page = await this.hand<Page>('read', {
+      window: at.window,
+      pid: at.pid,
+      patience,
+      ...(glance !== undefined && { glance }),
+    });
     if (this.free)
       for (const t of page.list)
         // Windows never says what is in one. It can be filled in.
@@ -725,23 +860,39 @@ export class BotDesktops {
   }
 
   /** What an action led to: only what is different, when it knows the rest. */
-  private async after(threadId: number, desk: Desk, keys = false): Promise<string> {
+  private async after(
+    threadId: number,
+    desk: Desk,
+    keys = false,
+    progress?: DesktopProgress,
+  ): Promise<string> {
     const before = desk.lines;
     const settle = this.options.waits?.settle ?? 120;
-    await new Promise((r) => setTimeout(r, settle));
+    // Fast control reads the window at once: the read itself takes about as long as the app needs, and the wait
+    // below still runs when nothing changed yet.
+    if (!progress) await new Promise((r) => setTimeout(r, settle));
+    this.still(threadId, desk);
     // A key such as Alt+Tab, or Enter in the Start menu, leads to another window. It goes on there.
     if (keys && desk.everything && (await this.toFront(desk))) desk.screen = false;
     if (desk.screen) {
       // Such as the Start menu, which is no window of an app.
+      if (progress) await new Promise((r) => setTimeout(r, settle));
       if (keys) desk.facing = await this.facingNow(desk);
       return 'Done. See with desktop_look what it led to.';
     }
     const at = await this.here(desk).catch((e: Error) => e);
     if (at instanceof Error) return this.words(at);
+    this.still(threadId, desk);
     let page = await this.page(at);
     if (page.list.map(line).join('\n') === before.join('\n')) {
       await new Promise((r) => setTimeout(r, settle * 2));
+      this.still(threadId, desk);
       page = await this.page(at);
+    }
+    // Each fast decision starts with a new prompt. Give it this reading, including unchanged controls.
+    if (progress) {
+      progress.reading = this.whole(threadId, desk, page);
+      return progress.reading;
     }
     const told =
       desk.toldIn !== null &&
@@ -771,10 +922,12 @@ export class BotDesktops {
     threadId: number,
     suggest?: (names: string[]) => void,
     title?: (text: string) => void,
+    signal?: AbortSignal,
   ): Promise<string | null> {
-    if (!this.available || !this.everything(threadId)) return null;
+    if (signal?.aborted || this.direct || !this.available || !this.everything(threadId))
+      return null;
     const open = await this.windows({ everything: true });
-    if (!this.everything(threadId)) return null;
+    if (signal?.aborted || this.direct || !this.everything(threadId)) return null;
     const front = this.foreground(open);
     if (front) title?.(front.text);
     let text = front?.text ?? null;
@@ -782,19 +935,42 @@ export class BotDesktops {
     if (front && this.options.turn(threadId) === null) {
       const { top } = front;
       text = await this.during(threadId, 'Looking at the window', async (desk) => {
-        if (!desk.everything || !this.everything(threadId) || this.options.turn(threadId) !== null)
+        if (
+          signal?.aborted ||
+          !desk.everything ||
+          !this.everything(threadId) ||
+          this.options.turn(threadId) !== null
+        )
           return front.text;
         // Read the same window we named, even if focus moved while we waited. The helper checks its PID.
-        const page = await this.page(top.w);
-        this.still(threadId, desk);
-        if (!this.everything(threadId) || this.options.turn(threadId) !== null) return front.text;
-        this.useFront(desk, top);
-        if (suggest)
-          controls = page.list.filter((t) => t.usable && t.enabled).map((t) => clean(t.name));
-        return this.carried(threadId, desk, page, front.text);
+        // Only a press already waiting when this read finishes may take its result.
+        const scan: NonNullable<typeof this.scanning> = {
+          desk,
+          window: top.w.window,
+          pid: top.w.pid,
+          next: this.operation + 1,
+        };
+        this.scanning = scan;
+        const expire = () => this.skipGlance(threadId);
+        signal?.addEventListener('abort', expire);
+        try {
+          const page = await this.page(top.w, 0, scan.next);
+          this.still(threadId, desk);
+          if (scan.skipped || !this.everything(threadId) || this.options.turn(threadId) !== null)
+            return front.text;
+          this.useFront(desk, top);
+          if (suggest)
+            controls = page.list.filter((t) => t.usable && t.enabled).map((t) => clean(t.name));
+          const text = this.carried(threadId, desk, page, front.text);
+          scan.page = page;
+          return text;
+        } finally {
+          signal?.removeEventListener('abort', expire);
+          this.scanning = undefined;
+        }
       }).catch(() => front.text);
     }
-    if (!this.everything(threadId)) return null;
+    if (signal?.aborted || !this.everything(threadId)) return null;
     if (suggest) suggest(this.hints(open, await this.known(), controls));
     return text;
   }
@@ -844,36 +1020,76 @@ export class BotDesktops {
     );
   }
 
+  /** A key, scroll or switch needs a fresh foreground check, but no controls from the start of speech. */
+  private skipGlance(threadId: number): void {
+    const scan = this.scanning;
+    if (
+      !scan ||
+      scan.needed ||
+      scan.skipped ||
+      scan.desk !== this.desks.get(threadId) ||
+      this.options.turn(threadId) !== null
+    )
+      return;
+    scan.skipped = true;
+    void this.hand('skipGlance', { glance: scan.next }).catch(() => undefined);
+  }
+
   /** Opens an app while the owner still speaks. What is in it goes along with the message. */
-  async openEarly(threadId: number, wanted: string): Promise<string | null> {
-    if (!this.available || !this.everything(threadId) || this.options.turn(threadId) !== null)
-      return null;
+  async openEarly(
+    threadId: number,
+    wanted: string,
+    shown?: (info: string) => void,
+  ): Promise<string | null> {
+    if (!this.canActAlone(threadId)) return null;
+    this.skipGlance(threadId);
     const name = await this.appName({ everything: true }, wanted);
-    if (!name) return null;
-    return this.opening(threadId, name, async (desk, patience) => {
-      const page = await this.page(await this.here(desk), patience);
-      this.still(threadId, desk);
-      const said = `ProjectBot has opened ${name} for them already.`;
-      return this.carried(threadId, desk, page, said);
-    });
+    if (!name || !this.canActAlone(threadId)) return null;
+    return this.opening(
+      threadId,
+      name,
+      async (desk, patience) => {
+        const at = await this.here(desk);
+        this.still(threadId, desk);
+        const said = `ProjectBot has opened ${name} for them already.`;
+        shown?.(said);
+        // A missing control list does not undo a confirmed switch.
+        const page = await this.page(at, patience).catch((e: Error) => {
+          if (!(e instanceof Refused))
+            console.error('[screen use] reading the new window:', e.message);
+          return null;
+        });
+        this.still(threadId, desk);
+        return page ? this.carried(threadId, desk, page, said) : said;
+      },
+      'robot',
+    );
   }
 
   /** Does a request that needs no bot. Null: it is not as plain as it sounded, nothing was done, and the bot gets it. */
-  async plainly(threadId: number, request: Plain): Promise<string | null> {
-    if (!this.available || !this.everything(threadId)) return null;
+  async plainly(threadId: number, request: Plain): Promise<PlainOutcome | null> {
+    if (!this.canActAlone(threadId)) return null;
+    if (request.do !== 'press') this.skipGlance(threadId);
     if (request.do === 'open') {
       const name = await this.appName({ everything: true }, request.app);
-      if (!name) return null;
+      if (!name || !this.canActAlone(threadId)) return null;
       // The request ends here. A slow app need not describe every control just to come to the front.
-      return this.opening(threadId, name, async (desk) => {
-        await this.here(desk, true);
-        return `opened ${name}`;
-      });
+      return this.opening(
+        threadId,
+        name,
+        async (desk) => {
+          await this.here(desk, true);
+          return `opened ${name}`;
+        },
+        'robot',
+      );
     }
+    const scan = request.do === 'press' ? this.scanning : undefined;
+    if (scan && scan.desk === this.desks.get(threadId)) scan.needed = true;
     return this.during(threadId, 'Working', async (desk) => {
       const top = (await this.windows(desk)).find((x) => x.w.front && !x.never);
       this.still(threadId, desk);
-      if (!top || !desk.everything || !this.everything(threadId)) return null;
+      if (!top || !desk.everything || !this.canActAlone(threadId)) return null;
       this.useFront(desk, top);
       const at = { window: top.w.window, pid: top.w.pid };
       desk.picture = null;
@@ -890,18 +1106,35 @@ export class BotDesktops {
         });
         return `scrolled ${request.direction} in ${top.name}`;
       }
-      const page = await this.page(at);
+      const sameRead =
+        scan?.desk === desk &&
+        scan.next === this.operation &&
+        scan.window === at.window &&
+        scan.pid === at.pid;
+      const page = (sameRead && scan.page) || (await this.page(at));
       this.still(threadId, desk);
-      if (!this.everything(threadId)) return null;
-      const named = page.list.filter(
-        (t) => t.usable && t.enabled && clean(t.name).toLowerCase() === request.name,
+      if (!this.canActAlone(threadId)) return null;
+      const usable = page.list.filter((t) => t.usable && t.enabled);
+      const picked = controlCalled(
+        request.name,
+        usable.map((t) => clean(t.name)),
       );
+      const named = picked ? usable.filter((t) => clean(t.name) === picked) : [];
       if (named.length !== 1) return null;
       this.keep(desk, page);
       const how = await this.hand<string>('press', { ...at, n: named[0]!.n });
-      return how === 'unsure' || how === 'slow'
-        ? `pressed “${clean(named[0]!.name)}” in ${top.name}, which has not said whether it worked`
-        : `pressed “${clean(named[0]!.name)}” in ${top.name}`;
+      const label = clean(named[0]!.name);
+      if (how === 'unsure')
+        return {
+          did: `pressed “${label}” in ${top.name}, which has not said whether it worked`,
+          say: `Pressed “${label}” in ${top.name}, which has not said whether it worked.`,
+        };
+      if (how === 'slow')
+        return {
+          did: `tried to press “${label}” in ${top.name}, which took too long to answer`,
+          say: `“${label}” in ${top.name} took too long to answer. Nothing was pressed.`,
+        };
+      return `pressed “${label}” in ${top.name}`;
     });
   }
 
@@ -946,12 +1179,15 @@ export class BotDesktops {
     threadId: number,
     wanted: string,
     opened: (desk: Desk, patience: number) => Promise<T>,
-    batch?: { until: number },
+    source?: 'robot' | { until: number },
   ): Promise<T> {
     return this.during(threadId, 'Opening an app', async (desk) => {
       const open = await this.windows(desk);
       const startable = await this.known();
       this.still(threadId, desk);
+      if (source === 'robot' && !this.canActAlone(threadId))
+        throw new DesktopError(REFUSED.stopped);
+      const batch = source === 'robot' ? undefined : source;
       const candidates = [
         ...open.map(({ key, name, never }) => ({ key, name, never, start: null as string | null })),
         ...startable.map((s) => ({
@@ -997,7 +1233,13 @@ export class BotDesktops {
         desk.toldIn = null;
         desk.carries = 0;
         // They want to see it. When they are typing somewhere else, it stays where it is.
-        if (desk.everything && !w.front) await this.show(threadId, w);
+        if (desk.everything && !w.front) {
+          const shown = await this.show(threadId, w);
+          if (!shown && (source === 'robot' || this.driving(threadId)))
+            throw new UnconfirmedAction(
+              'Windows did not confirm the switch. Check the screen before trying again.',
+            );
+        }
         this.still(threadId, desk);
         return opened(desk, patience);
       };
@@ -1050,8 +1292,8 @@ export class BotDesktops {
         if (!again) {
           this.started.set(key, Date.now());
           await this.hand('start', { app: start }).catch((e: unknown) => {
-            // When only the answer took too long, the app may open all the same.
-            if (!(e instanceof Error && e.message === 'slow')) this.started.delete(key);
+            // Only a definite refusal makes it safe to try the launch again.
+            if (!(e instanceof UnconfirmedAction)) this.started.delete(key);
             throw e;
           });
         }
@@ -1077,7 +1319,7 @@ export class BotDesktops {
     });
   }
 
-  private async show(threadId: number, { window, pid }: DeskWindow): Promise<void> {
+  private async show(threadId: number, { window, pid }: DeskWindow): Promise<boolean> {
     // A switch can be the entire request. The other uses of front only check keyboard focus.
     const first = this.firsts.get(threadId);
     const started = Date.now();
@@ -1085,6 +1327,7 @@ export class BotDesktops {
       (e: Error) => console.error('[screen use] to the front:', e.message),
     );
     if (shown && first) first.acted ??= started;
+    return !!shown;
   }
 
   read(threadId: number, find?: string): Promise<string> {
@@ -1200,10 +1443,11 @@ export class BotDesktops {
     desk.picture = null;
     const how = await this.hand<string>('press', { ...at, n: t.n });
     if (how === 'unsure')
-      throw new DesktopError(
+      throw new UnconfirmedAction(
         `“${what}” was pressed, but the app has not said whether that worked. Read the window, and do not press it again before you know.`,
       );
-    if (how === 'slow') throw new Refused('slow');
+    if (how === 'slow')
+      throw new UnconfirmedAction(`“${what}” took too long to answer. Nothing was pressed.`);
   }
 
   /** Where keys go: the window it works in, or nothing for whatever has the keyboard on the screen. */
@@ -1261,6 +1505,7 @@ export class BotDesktops {
             });
             if (now.name !== focus.name || now.type !== focus.type)
               throw new DesktopError('something else has the keyboard now.');
+            this.still(threadId, desk);
             await this.hand('keys', { ...desk.at, keys });
           },
           `May it press ${key} on “${clean(focus.name).slice(0, 80) || focus.type}” in ${desk.allowed.get(at.key!)!.name}?`,
@@ -1312,10 +1557,25 @@ export class BotDesktops {
     if (enter) await this.key(threadId, desk, 'Enter');
   }
 
-  act(threadId: number, step: Step): Promise<string> {
+  /** Don't let a later decision use numbers or a picture from before the action. */
+  private forgetReading(desk: Desk): void {
+    desk.picture = null;
+    desk.list = [];
+    desk.lines = [];
+    desk.carries = 0;
+    desk.toldIn = null;
+    desk.facing = undefined;
+  }
+
+  act(threadId: number, step: Step, progress?: DesktopProgress): Promise<string> {
     return this.during(threadId, 'Working', async (desk) => {
       await this.step(threadId, desk, step);
-      return this.after(threadId, desk, step.do === 'key' || 'here' in step);
+      if (progress) progress.completed = 1;
+      if (progress?.finish) {
+        this.forgetReading(desk);
+        return 'Done.';
+      }
+      return this.after(threadId, desk, step.do === 'key' || 'here' in step, progress);
     });
   }
   private async step(threadId: number, desk: Desk, step: Step): Promise<void> {
@@ -1341,8 +1601,10 @@ export class BotDesktops {
     this.still(threadId, desk);
     if (picture!.at) return void (await this.hand('clickAt', place));
     const { fullWidth, fullHeight } = picture!;
+    const at = await this.here(desk, true);
+    this.still(threadId, desk);
     await this.hand('clickAt', {
-      ...(await this.here(desk, true)),
+      ...at,
       ...place,
       fullWidth,
       fullHeight,
@@ -1357,6 +1619,7 @@ export class BotDesktops {
   async steps(
     threadId: number,
     batch: BatchStep[],
+    progress?: DesktopProgress,
   ): Promise<string | { text: string; image: string }> {
     const app = batch[0]?.do === 'open' ? batch[0].app : undefined;
     if (!batch.length || batch.length > MAX_STEPS)
@@ -1364,13 +1627,21 @@ export class BotDesktops {
     const steps = batch.filter((step): step is Step => step.do !== 'open');
     if (steps.length !== batch.length - (app ? 1 : 0))
       throw new DesktopError('Only the first step may open an app. Nothing was done.');
-    if (app && !steps.length) return this.open(threadId, app);
+    if (app && !steps.length) {
+      const reading = await this.open(threadId, app);
+      if (progress) {
+        progress.completed = 1;
+        progress.reading = reading;
+      }
+      return reading;
+    }
     if (app && steps.some((step) => !('name' in step) || 'n' in step || !clean(step.name)))
       throw new DesktopError(
         'After open use only press or type with an exact name. Numbers and pictures belong to the previous window. Nothing was done.',
       );
     const until = Date.now() + STEPS_MS;
     const work = async (desk: Desk) => {
+      if (progress && app) progress.completed = 1;
       const before = desk.lines;
       const { picture } = desk;
       const draws = steps.some((s) => s.do === 'click');
@@ -1395,8 +1666,10 @@ export class BotDesktops {
           if (step.do === 'click') await this.clickIn(threadId, desk, step, picture);
           else await this.step(threadId, desk, step);
           done++;
-          if (draws) await new Promise((r) => setTimeout(r, 40));
-          else if (done < steps.length) fresh = await this.settled(desk);
+          if (progress) progress.completed++;
+          if (draws) {
+            if (done < steps.length || !progress) await new Promise((r) => setTimeout(r, 40));
+          } else if (done < steps.length) fresh = await this.settled(threadId, desk);
           if (
             step.do === 'key' &&
             desk.everything &&
@@ -1408,6 +1681,7 @@ export class BotDesktops {
           if (desk.screen && step.do !== 'type' && done < steps.length)
             desk.facing = await this.facingNow(desk);
         } catch (e) {
+          if (progress && e instanceof UnconfirmedAction) throw e;
           why = this.words(e);
           break;
         }
@@ -1417,22 +1691,24 @@ export class BotDesktops {
       const said = why
         ? `${count} of ${batch.length} steps were done. Then: ${why}`
         : `All ${count} steps were done.`;
+      if (progress?.finish && !why && count === batch.length) {
+        this.forgetReading(desk);
+        return said;
+      }
       if (
         desk.asked ||
+        this.desks.get(threadId) !== desk ||
         !desk.allowed.size ||
         Date.now() > until ||
-        this.options.rules(threadId).desktop === 'off'
+        desktopAccess(this.options.rules(threadId)) === 'off'
       )
         return said;
       if (draws && picture) {
-        await new Promise((r) => setTimeout(r, this.options.waits?.settle ?? 200));
-        const seen = await (picture.at
-          ? this.seeScreen(threadId, desk, { screen: picture.at.screen })
-          : this.see(threadId, desk));
-        return { ...seen, text: `${said} ${seen.text}` };
+        const seen = await this.afterClick(threadId, desk, picture, progress);
+        return seen ? { ...seen, text: `${said} ${seen.text}` } : said;
       }
       const last = steps[Math.max(0, done - 1)]!;
-      const now = await this.after(threadId, desk, last.do === 'key' || 'here' in last);
+      const now = await this.after(threadId, desk, last.do === 'key' || 'here' in last, progress);
       return now === why ? said : `${said}\n${now}`;
     };
     if (!app) return this.during(threadId, 'Working', work);
@@ -1453,7 +1729,7 @@ export class BotDesktops {
 
   /** An app that still works on the last press can lose the next one. So it goes on at the first sign of what the
    *  press did, or after a short while without any. */
-  private async settled(desk: Desk): Promise<Page | null> {
+  private async settled(threadId: number, desk: Desk): Promise<Page | null> {
     if (desk.screen) {
       await new Promise((r) => setTimeout(r, 200));
       return null;
@@ -1462,6 +1738,7 @@ export class BotDesktops {
     const until = Date.now() + (this.options.waits?.settle ?? 200);
     do {
       await new Promise((r) => setTimeout(r, 15));
+      this.still(threadId, desk);
       const page = desk.at && (await this.page(desk.at).catch(() => null));
       // Reuse only a changed page, for the very next step. The action still checks the window and control.
       if (!page || page.list.map(line).join('\n') !== before) return page;
@@ -1485,6 +1762,7 @@ export class BotDesktops {
         return this.seeScreen(threadId, desk, { screen: picture.at.screen });
       }
       const at = await this.here(desk, true);
+      this.still(threadId, desk);
       const box = n === undefined ? null : this.thing(desk, { n });
       const all = desk.list;
       const right = Math.max(200, ...all.map((t) => t.x + t.w));
@@ -1502,6 +1780,7 @@ export class BotDesktops {
 
   private async see(threadId: number, desk: Desk): Promise<{ text: string; image: string }> {
     const at = await this.here(desk);
+    this.still(threadId, desk);
     const picture = await this.hand<Picture>('picture', { ...at, most: PICTURE });
     desk.picture = { ...picture, turn: this.options.turn(threadId) };
     return {
@@ -1514,6 +1793,7 @@ export class BotDesktops {
     desk: Desk,
     where: Record<string, number>,
   ): Promise<{ text: string; image: string }> {
+    this.still(threadId, desk);
     this.wholeScreen(desk);
     const p = await this.hand<
       Picture & { left: number; top: number; screen: number; screens: number }
@@ -1570,13 +1850,45 @@ export class BotDesktops {
     };
   }
 
+  private async afterClick(
+    threadId: number,
+    desk: Desk,
+    picture: NonNullable<Desk['picture']>,
+    progress?: DesktopProgress,
+  ): Promise<{ text: string; image: string } | null> {
+    if (progress) {
+      // Fast control reads the window at once, and only waits longer while it shows no change yet.
+      const before = desk.lines;
+      const settle = this.options.waits?.settle ?? 200;
+      this.forgetReading(desk);
+      this.still(threadId, desk);
+      const at = await this.here(desk).catch((e: Error) => e);
+      if (at instanceof Error) return null;
+      this.still(threadId, desk);
+      let page = await this.page(at);
+      if (page.list.map(line).join('\n') === before.join('\n')) {
+        await new Promise((r) => setTimeout(r, settle));
+        this.still(threadId, desk);
+        page = await this.page(at);
+      }
+      progress.reading = this.whole(threadId, desk, page);
+      return null;
+    }
+    await new Promise((r) => setTimeout(r, this.options.waits?.settle ?? 200));
+    this.still(threadId, desk);
+    return picture.at
+      ? this.seeScreen(threadId, desk, { screen: picture.at.screen })
+      : this.see(threadId, desk);
+  }
+
   clickAt(
     threadId: number,
     x: number,
     y: number,
     how: Click = 'click',
     to?: Spot,
-  ): Promise<{ text: string; image: string }> {
+    progress?: DesktopProgress,
+  ): Promise<{ text: string; image?: string }> {
     return this.during(threadId, to ? 'Dragging' : 'Clicking', async (desk) => {
       const old = desk.picture;
       if (desk.everything && (!old || old.turn !== this.options.turn(threadId))) {
@@ -1594,14 +1906,20 @@ export class BotDesktops {
         throw new DesktopError('Only a plain click is possible here.');
       const end = to && this.spot(threadId, desk.picture, to).real;
       const place = { ...real, how, ...(end ? { toX: end.x, toY: end.y } : {}) };
-      const settle = () => new Promise((r) => setTimeout(r, this.options.waits?.settle ?? 200));
+      const clicked = async () => {
+        if (progress) progress.completed = 1;
+        if (progress?.finish) {
+          this.forgetReading(desk);
+          return { text: 'Done.' };
+        }
+        return (await this.afterClick(threadId, desk, picture, progress)) ?? { text: 'Done.' };
+      };
       if (picture.at) {
         this.wholeScreen(desk);
         this.still(threadId, desk);
         desk.picture = null;
         await this.hand('clickAt', place);
-        await settle();
-        return this.seeScreen(threadId, desk, { screen: picture.at.screen });
+        return clicked();
       }
       const at = await this.here(desk, true);
       const click = async () => {
@@ -1643,8 +1961,7 @@ export class BotDesktops {
           );
       }
       await click();
-      await settle();
-      return this.see(threadId, desk);
+      return clicked();
     });
   }
 }

@@ -1,5 +1,6 @@
-import type { Tokens, UsageReport, UsedEntry } from '../../shared/usage.js';
+import type { UsageReport, UsedEntry } from '../../shared/usage.js';
 import type { Db } from '../db.js';
+import { type Counted, listedModel } from './tokens.js';
 
 export interface UsedTurn {
   at: string;
@@ -10,7 +11,7 @@ export interface UsedTurn {
   providerId: string;
   model: string | null;
   accountId: number | null;
-  tokens: Tokens | null;
+  tokens: Counted | null;
 }
 
 export function noteTurn(db: Db, t: UsedTurn): void {
@@ -26,7 +27,7 @@ export function noteTurn(db: Db, t: UsedTurn): void {
     t.who,
     t.agentId ?? null,
     t.providerId,
-    t.model,
+    listedModel(t.model, t.tokens?.ran),
     t.accountId,
     t.tokens?.input ?? null,
     t.tokens?.cached ?? null,

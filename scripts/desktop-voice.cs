@@ -3,7 +3,7 @@
 // never kept. The microphone is open only from "open" to "done" or "close".
 // The model takes seconds to load, so this program stays: it waits, without a microphone, for the next time.
 //
-//   desktop-voice.exe <folder with the library, the model and silero_vad.int8.onnx> [a .wav file instead of the microphone]
+//   desktop-voice.exe <folder with the library, the model and silero_vad.int8.onnx> [--vi|--multi] [a .wav file instead of the microphone]
 //   it hears: names <a/b/c> (what is on the screen, so that these are understood) | open <n> | skip (never mind this sentence) | done (write down what was said, and close) | close (now)
 //             the end of its input (end)
 //   it says:  <n> and then: listening | for each sentence: speaks | part <words so far> | pause <words so far> | text <the sentence> or none
@@ -20,9 +20,11 @@ using System.Threading;
 
 static class Voice {
     const int Rate = 16000, Window = 512;
+    static bool vietnamese;
+    static bool multi;   // Whisper: hears the language itself, with punctuation, and takes no hotwords
     // So long a pause ends the sentence, after the .1 seconds in which it is noticed: when it sounds complete, when nobody
     // can tell, and when more must come ("open the"). Of 200 recorded requests 8 in 100 had a pause of .6 seconds inside.
-    const float Whole = .45f, Perhaps = .65f, Halfway = 1f;
+    const float Whole = .45f, Quick = .3f, Perhaps = .65f, Halfway = 1f;
     const float Breath = .1f;          // after so long the words are worked out, so that they are there when it ends
     const int Longest = 45;            // seconds in one sentence
 
@@ -109,18 +111,33 @@ static class Voice {
         IntPtr c = Empty(1024);
         Marshal.WriteInt32(c, 0, Rate); Marshal.WriteInt32(c, 4, 80);
         Marshal.WriteIntPtr(c, 104, Text(dir + "\\tokens.txt")); Marshal.WriteInt32(c, 112, Math.Max(1, Math.Min(4, Environment.ProcessorCount / 2)));
-        Marshal.WriteIntPtr(c, 120, Text("cpu")); Marshal.WriteIntPtr(c, 128, Text("nemo_transducer"));
-        Marshal.WriteIntPtr(c, 8, Text(dir + "\\encoder.int8.onnx")); Marshal.WriteIntPtr(c, 16, Text(dir + "\\decoder.int8.onnx")); Marshal.WriteIntPtr(c, 24, Text(dir + "\\joiner.int8.onnx"));
+        Marshal.WriteIntPtr(c, 120, Text("cpu"));
+        if (multi) {
+            // Whisper sits after the transducer, paraformer and NeMo settings in version 2.0.4 (PB-117).
+            // An empty language is worked out from the sound itself.
+            Marshal.WriteIntPtr(c, 48, Text(dir + "\\encoder.int8.onnx"));
+            Marshal.WriteIntPtr(c, 56, Text(dir + "\\decoder.int8.onnx"));
+            Marshal.WriteIntPtr(c, 64, Text(""));
+            Marshal.WriteIntPtr(c, 72, Text("transcribe"));
+            Marshal.WriteInt32(c, 80, 300);
+            return SherpaOnnxCreateOfflineRecognizer(c);
+        }
+        // The Vietnamese Zipformer identifies itself and uses a full precision decoder.
+        if (!vietnamese) Marshal.WriteIntPtr(c, 128, Text("nemo_transducer"));
+        Marshal.WriteIntPtr(c, 8, Text(dir + "\\encoder.int8.onnx"));
+        Marshal.WriteIntPtr(c, 16, Text(dir + (vietnamese ? "\\decoder.onnx" : "\\decoder.int8.onnx")));
+        Marshal.WriteIntPtr(c, 24, Text(dir + "\\joiner.int8.onnx"));
         // Names are looked for in pieces of words. The library wants these with a weight, in a file of their own.
         string pieces = dir + "\\pieces.vocab"; if (!File.Exists(pieces)) { int n = 0; var all = new StringBuilder(); foreach (string line in File.ReadAllLines(dir + "\\tokens.txt")) { int space = line.LastIndexOf(' '); if (space > 0) all.Append(line.Substring(0, space)).Append('\t').Append(-n++).Append('\n'); } string half = pieces + System.Diagnostics.Process.GetCurrentProcess().Id; File.WriteAllText(half, all.ToString(), new UTF8Encoding(false)); try { File.Move(half, pieces); } catch (IOException) { File.Delete(half); } }
         Marshal.WriteIntPtr(c, 136, Text("bpe")); Marshal.WriteIntPtr(c, 144, Text(pieces));
-        // 2.5: names are understood more often, and other sentences hardly worse. From 3 on they suffer (docs/DESKTOP.md).
-        Marshal.WriteIntPtr(c, 544, Text("modified_beam_search")); Marshal.WriteInt32(c, 552, 4); Number(c, 568, 2.5f);
+        // Each model has its own vocabulary and hint strength (docs/DESKTOP.md).
+        Marshal.WriteIntPtr(c, 544, Text("modified_beam_search")); Marshal.WriteInt32(c, 552, 4); Number(c, 568, vietnamese ? 3.5f : 2.5f);
         return SherpaOnnxCreateOfflineRecognizer(c);
     }
     static IntPtr Detector(string dir) {
         IntPtr c = Empty(256);
-        Marshal.WriteIntPtr(c, 0, Text(dir + "\\silero_vad.int8.onnx")); Number(c, 8, .5f); Number(c, 12, .1f); Number(c, 16, .2f); Marshal.WriteInt32(c, 20, Window); Number(c, 24, Longest);
+        // A single Vietnamese syllable such as "dừng" can be shorter than 200 ms.
+        Marshal.WriteIntPtr(c, 0, Text(dir + "\\silero_vad.int8.onnx")); Number(c, 8, .5f); Number(c, 12, .1f); Number(c, 16, vietnamese || multi ? .16f : .2f); Marshal.WriteInt32(c, 20, Window); Number(c, 24, Longest);
         Marshal.WriteInt32(c, 32, Rate); Marshal.WriteInt32(c, 36, 1); Marshal.WriteIntPtr(c, 40, Text("cpu"));
         return SherpaOnnxCreateVoiceActivityDetector(c, Longest + 5);
     }
@@ -130,23 +147,58 @@ static class Voice {
     }
     static string Words(IntPtr r, float[] part) {
         IntPtr s = IntPtr.Zero; string known = names;
-        if (known != "") { IntPtr list = Text(known); s = SherpaOnnxCreateOfflineStreamWithHotwords(r, list); Marshal.FreeHGlobal(list); }
+        // Whisper takes no hotwords. Parakeet needs silence after the last word; it costs time and loses words with the others.
+        if (!multi && known != "") { IntPtr list = Text(known); s = SherpaOnnxCreateOfflineStreamWithHotwords(r, list); Marshal.FreeHGlobal(list); }
         if (s == IntPtr.Zero) s = SherpaOnnxCreateOfflineStream(r);
-        // With silence after it the last word is understood better.
-        Array.Resize(ref part, part.Length + Rate);
+        if (!vietnamese && !multi) Array.Resize(ref part, part.Length + Rate);
         SherpaOnnxAcceptWaveformOffline(s, Rate, part, part.Length); SherpaOnnxDecodeOfflineStream(r, s);
         IntPtr result = SherpaOnnxGetOfflineStreamResult(s); IntPtr text = result == IntPtr.Zero ? IntPtr.Zero : Marshal.ReadIntPtr(result); int n = 0;
         if (text != IntPtr.Zero) while (Marshal.ReadByte(text, n) != 0) n++;
         var b = new byte[n]; if (n > 0) Marshal.Copy(text, b, 0, n);
         if (result != IntPtr.Zero) SherpaOnnxDestroyOfflineRecognizerResult(result); SherpaOnnxDestroyOfflineStream(s);
-        return Encoding.UTF8.GetString(b).Trim();
+        string textOut = Encoding.UTF8.GetString(b).Trim();
+        return vietnamese ? textOut.Normalize().ToLowerInvariant() : textOut;
     }
 
     // After one of these there is more to come.
     static readonly HashSet<string> More = new HashSet<string>("a an the to and or but of in on for with my your his her their its is are was as at by from into onto about than then that if when because so also um uh er plus minus times divided".Split(' '));
+    static readonly HashSet<string> MoreVi = new HashSet<string>("và rồi hoặc nhưng để nếu thì khi của cho với vì là mở bấm nhấn nút phím chọn nhập tìm cuộn kéo đừng chưa".Split(' '));
+    // Complete short commands that the plain router knows. They end sooner than a whole sentence (PB-117).
+    static readonly HashSet<string> WholeEn = new HashSet<string> {
+        "copy", "copy that", "copy this", "copy it", "cut", "cut that", "cut this", "cut it",
+        "paste", "paste that", "paste this", "paste it", "paste here", "paste there", "undo", "undo that",
+        "redo", "select all", "select everything", "save", "save it", "save this", "save that",
+        "save the file", "save the document", "scroll to the top", "go to the top", "scroll to the bottom",
+        "go to the bottom", "page down", "page up", "show desktop", "show the desktop", "show me desktop",
+        "go to desktop", "maximize", "maximize it", "maximize the window", "minimize", "minimize it",
+        "minimize the window", "snap left", "snap right", "snap it left", "snap it right", "switch window",
+        "previous window", "last window", "find", "find on page", "find on this page", "zoom in", "zoom out",
+        "reset zoom", "actual size", "new tab", "open new tab", "open a new tab", "new window",
+        "open new window", "open a new window", "close tab", "close this tab", "close the tab",
+        "reopen tab", "reopen last tab", "reopen closed tab", "next tab", "go to next tab", "previous tab",
+        "last tab", "go to previous tab", "address bar", "focus address bar", "go to address bar",
+        "full screen", "fullscreen", "toggle full screen", "refresh", "refresh page", "refresh this page",
+        "reload", "reload page", "reload this page", "go back", "back", "go forward", "forward",
+        "scroll down", "scroll up", "scroll page down", "scroll page up", "scroll the page down",
+        "scroll the page up"
+    };
+    // Zipformer gives us no punctuation. Only these whole phrases get a shorter wait.
+    static readonly HashSet<string> WholeVi = new HashSet<string> {
+        "cuộn xuống", "cuộn lên", "kéo xuống", "kéo lên", "cuộn trang xuống", "cuộn trang lên",
+        "cuộn lên đầu trang", "cuộn xuống cuối trang", "chọn tất cả", "sao chép", "dán vào đây",
+        "hoàn tác", "lưu lại", "lưu tệp", "chuyển cửa sổ", "mở thẻ mới", "mở một thẻ mới",
+        "quay lại", "tải lại trang", "chuyển sang thẻ tiếp theo", "được rồi", "cảm ơn"
+    };
+    static readonly HashSet<string> Stop = new HashSet<string> {
+        "stop", "stop it", "stop that", "cancel", "cancel that", "never mind",
+        "dừng", "dừng lại", "dừng ngay", "dừng đi", "thôi dừng lại", "hủy bỏ", "huỷ bỏ"
+    };
     static float Pause(string said) {
         string plain = said.TrimEnd(' ', '.', ',', '!', '?', '…', '-').ToLowerInvariant(); if (plain == "") return Perhaps;
-        if (More.Contains(plain.Substring(plain.LastIndexOf(' ') + 1)) || said.EndsWith(",")) return Halfway;
+        if (!said.EndsWith(",") && Stop.Contains(plain)) return .2f;
+        if (!said.EndsWith(",") && WholeEn.Contains(plain)) return Quick;
+        if (vietnamese && WholeVi.Contains(plain)) return .4f;
+        if ((vietnamese ? MoreVi : More).Contains(plain.Substring(plain.LastIndexOf(' ') + 1)) || said.EndsWith(",")) return Halfway;
         return said.EndsWith(".") || said.EndsWith("!") || said.EndsWith("?") ? Whole : Perhaps;
     }
     /// Sentence after sentence, time after time. What was said is dropped as soon as it is written down.
@@ -187,7 +239,7 @@ static class Voice {
                 Drop(at); at = last = 0; began = read = -1; early = 0; said = ""; skip = false; SherpaOnnxVoiceActivityDetectorReset(v); SherpaOnnxVoiceActivityDetectorClear(v); continue;
             }
             // How a sentence begins can already say which app to open. Only its first seconds, as this takes the processor.
-            if (began >= 0 && !skip && r != IntPtr.Zero && at - last < Window * 2 && at - began > Rate && at - began < Rate * 6 && at - early > Rate * .7f) { early = at; string so = Words(ref r, load, began, at); if (so != "") Say(time, "part", so); }
+            if (!vietnamese && !multi && began >= 0 && !skip && r != IntPtr.Zero && at - last < Window * 2 && at - began > Rate && at - began < Rate * 6 && at - early > Rate * .7f) { early = at; string so = Words(ref r, load, began, at); if (so != "") Say(time, "part", so); }
             // In a quiet room only the last second is kept: a sentence can begin a little before it is noticed.
             if (began < 0 && at > Rate * 5) { Drop(at - Rate); at = Rate; SherpaOnnxVoiceActivityDetectorClear(v); }
         }
@@ -198,7 +250,10 @@ static class Voice {
         try { System.Diagnostics.Process.GetCurrentProcess().PriorityClass = System.Diagnostics.ProcessPriorityClass.AboveNormal; } catch (Exception) { }
         to = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
         new Thread(Hear, 256 * 1024) { IsBackground = true }.Start();
-        try { SetDllDirectoryW(a[0]); Listen(a[0], a.Length > 1 ? a[1] : null); } catch (Exception e) { Say(wanted, "problem", e.Message); Thread.Sleep(60); }
+        vietnamese = a.Length > 1 && a[1] == "--vi";
+        multi = a.Length > 1 && a[1] == "--multi";
+        int file = vietnamese || multi ? 2 : 1;
+        try { SetDllDirectoryW(a[0]); Listen(a[0], a.Length > file ? a[file] : null); } catch (Exception e) { Say(wanted, "problem", e.Message); Thread.Sleep(60); }
         Environment.Exit(0);
     }
 }

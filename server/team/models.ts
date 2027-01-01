@@ -1,7 +1,7 @@
 import type { OrchestratorFailoverKind } from '../../shared/orchestrator.js';
-import type { ModelTarget } from '../../shared/team.js';
+import { OWN_LOGIN, type ModelTarget } from '../../shared/team.js';
 import type { ProviderLimits } from '../../shared/limits.js';
-import { planCounts } from '../accounts/openCodeKey.js';
+import { planCounts } from '../../shared/accounts.js';
 import { RESET_GRACE_MS } from '../accounts/usage.js';
 import { classifyFailoverError, OrchestratorFailoverGate } from '../orchestrator/failoverGate.js';
 
@@ -15,13 +15,18 @@ import { classifyFailoverError, OrchestratorFailoverGate } from '../orchestrator
 export const targetKey = (t: ModelTarget): string =>
   JSON.stringify([t.providerId, t.accountId, t.model, t.reasoningEffort]);
 
-/** Holds are kept per login: another account of the same CLI has its own quota. */
-const gateTarget = (t: ModelTarget) => ({
-  providerId: t.accountId === null ? t.providerId : `${t.providerId}#${t.accountId}`,
-  ...(t.model ? { model: t.model } : {}),
-});
+const actualAccount = (id: number | null): number | null => (id === OWN_LOGIN ? null : id);
 
-const loginOf = (t: ModelTarget): string => `${t.providerId}#${t.accountId ?? ''}`;
+/** Holds are kept per login: another account of the same CLI has its own quota. */
+const gateTarget = (t: ModelTarget) => {
+  const accountId = actualAccount(t.accountId);
+  return {
+    providerId: accountId === null ? t.providerId : `${t.providerId}#${accountId}`,
+    ...(t.model ? { model: t.model } : {}),
+  };
+};
+
+const loginOf = (t: ModelTarget): string => `${t.providerId}#${actualAccount(t.accountId) ?? ''}`;
 
 const UNSTATED_MS = 10 * 60_000;
 const UNSTATED_MAX_MS = 4 * 60 * 60_000;
@@ -60,7 +65,9 @@ export class ModelChooser {
   ) {}
 
   private usage(t: ModelTarget): ProviderLimits | null {
-    return planCounts(t.providerId, t.model) ? this.read(t.providerId, t.accountId) : null;
+    return planCounts(t.providerId, t.model)
+      ? this.read(t.providerId, actualAccount(t.accountId))
+      : null;
   }
 
   /** Why a target cannot run now, and until when if that is known. */
@@ -78,9 +85,9 @@ export class ModelChooser {
     const since = this.unstated.get(loginOf(target));
     if (!since) return false;
     const limits = this.usage(target);
-    if (!limits?.windows.length || Date.parse(limits.asOf) < since.at + PROOF_AFTER_MS)
-      return false;
-    if (limits.windows.some((w) => w.usedPercent >= 100)) return false;
+    if (!limits || Date.parse(limits.asOf) < since.at + PROOF_AFTER_MS) return false;
+    if (!limits.creditsAvailable && !limits.windows.length) return false;
+    if (this.windows(target).some((w) => w.usedPercent >= 100)) return false;
     this.gate.clear(gateTarget(target));
     return true;
   }
@@ -92,13 +99,18 @@ export class ModelChooser {
     if (!limits) return false;
     const full = limits.windows.find(
       (w) =>
+        !w.resetSinceReport &&
         w.usedPercent >= 100 &&
         !!w.resetsAt &&
         Math.abs(Date.parse(w.resetsAt) - limit.until) <= SAME_WINDOW_MS,
     );
     if (full) limit.label = full.label;
     if (Date.parse(limits.asOf) < limit.at + PROOF_AFTER_MS) return false;
-    if (limits.windows.some((w) => w.usedPercent >= 100)) return false;
+    if (limits.creditsAvailable) {
+      this.clear(target);
+      return true;
+    }
+    if (this.windows(target).some((w) => w.usedPercent >= 100)) return false;
     if (!limits.windows.some((w) => w.label === limit.label)) return false;
     this.clear(target);
     return true;
@@ -132,11 +144,14 @@ export class ModelChooser {
   /** Only windows still running: one that has reset says nothing about now. */
   private windows(target: ModelTarget) {
     const limits = this.usage(target);
+    if (limits?.creditsAvailable) return [];
     const now = this.clock();
-    return (limits?.windows ?? []).filter((w) =>
-      w.resetsAt
-        ? Date.parse(w.resetsAt) + RESET_GRACE_MS > now
-        : Date.parse(limits!.asOf) + ENDLESS_MS > now,
+    return (limits?.windows ?? []).filter(
+      (w) =>
+        !w.resetSinceReport &&
+        (w.resetsAt
+          ? Date.parse(w.resetsAt) + RESET_GRACE_MS > now
+          : Date.parse(limits!.asOf) + ENDLESS_MS > now),
     );
   }
 
@@ -155,6 +170,8 @@ export class ModelChooser {
 
   /** What to tell the owner when nothing can run, with the earliest time something may. */
   blocked(order: ModelTarget[]): { reason: string; until: string | null } {
+    if (!order.length)
+      return { reason: 'No account in the pool is ready. Check Settings, AI tools.', until: null };
     const holds = order.map((t) => this.held(t)).filter((h) => h !== null);
     // One that is not held only failed this message, and can be tried again soon.
     const until = (holds.length < order.length ? [] : holds)
@@ -186,8 +203,20 @@ export class ModelChooser {
       ).toISOString();
       this.stated.delete(login);
     } else if (kind === 'usage_limit') {
+      const untilMs = Date.parse(until!);
+      const full = this.usage(target)?.windows.find(
+        (w) =>
+          !w.resetSinceReport &&
+          w.usedPercent >= 100 &&
+          !!w.resetsAt &&
+          Math.abs(Date.parse(w.resetsAt) - untilMs) <= SAME_WINDOW_MS,
+      );
       this.unstated.delete(login);
-      this.stated.set(login, { at: this.clock(), until: Date.parse(until!) });
+      this.stated.set(login, {
+        at: this.clock(),
+        until: untilMs,
+        ...(full ? { label: full.label } : {}),
+      });
     }
     this.gate.hold(gateTarget(target), kind, {
       resetsAt: until,
@@ -197,16 +226,18 @@ export class ModelChooser {
   }
 
   /** A login was renewed, or without one named every login of a tool: nothing said about the old one counts. */
-  renewed(providerId: string, accountId?: number): void {
-    const one = `${providerId}#${accountId}`;
+  renewed(providerId: string, accountId?: number | null): void {
+    const one = accountId === null ? providerId : `${providerId}#${accountId}`;
     const mine = (key: string) =>
       accountId === undefined
         ? key === providerId || key.startsWith(`${providerId}#`)
-        : key === one;
+        : key === one || (accountId === null && key === `${providerId}#`);
     for (const held of this.gate.snapshot(this.clock()))
       if (mine(held.providerId)) this.gate.clearProvider(held.providerId);
     for (const limits of [this.unstated, this.stated])
       for (const login of limits.keys()) if (mine(login)) limits.delete(login);
+    for (const window of this.wasLow.keys())
+      if (mine(window.slice(0, window.indexOf(' ')))) this.wasLow.delete(window);
   }
 
   /** The owner chose it, or a turn on it worked. */

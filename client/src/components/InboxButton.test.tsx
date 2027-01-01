@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
 vi.mock('../team/teamApi', () => ({
   teamApi: {
     waiting: vi.fn(async () => state.bots),
+    teams: vi.fn(async () => [{ agents: [{ id: 1, avatarImage: 'data:image/png;base64,AAAA' }] }]),
     hideFollowUp: vi.fn(async () => undefined),
     answerAsk: vi.fn(async () => ({})),
     markRead: vi.fn(async () => ({})),
@@ -49,6 +50,7 @@ beforeEach(() => {
   localStorage.clear();
   state.bots = { items: [], sessions: [] };
   vi.mocked(api.sendSessionInput).mockClear();
+  vi.mocked(teamApi.teams).mockClear();
 });
 afterEach(cleanup);
 
@@ -143,7 +145,14 @@ describe('InboxButton', () => {
       sessions: [7],
     };
     show();
-    fireEvent.click(await screen.findByRole('button', { name: 'Inbox, 3 waiting for you' }));
+    const bell = await screen.findByRole('button', { name: 'Inbox, 3 waiting for you' });
+    expect(teamApi.teams).not.toHaveBeenCalled();
+    fireEvent.click(bell);
+    await waitFor(() =>
+      expect(document.querySelector('.inbox-bot img.agent-avatar')?.getAttribute('src')).toBe(
+        'data:image/png;base64,AAAA',
+      ),
+    );
     expect(document.title).toBe('(3) ProjectBot');
     // Its session is not listed a second time, as a terminal.
     expect(screen.getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual([
@@ -331,6 +340,19 @@ describe('InboxButton', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Done: Matter 1' }));
     await waitFor(() => expect(screen.queryByText('Matter 1')).toBeNull());
     expect(hide).toHaveBeenCalledWith(7, 'note:1');
+    state.bots = { items: [], sessions: [] };
+  });
+
+  it('warns of a nearly full disk, which Mark seen quiets and does not hide', async () => {
+    state.list = [];
+    const disk = 'Drive C: has less than 2 GB free.';
+    state.bots = { items: [], sessions: [], disk } as typeof state.bots;
+    render(<InboxButton />, { wrapper: MemoryRouter });
+    fireEvent.click(await screen.findByRole('button', { name: 'Inbox, 1 waiting for you' }));
+    expect(screen.getByRole('region', { name: 'Disk space' }).textContent).toContain(disk);
+    fireEvent.click(screen.getByRole('button', { name: 'Mark seen' }));
+    expect(screen.getByRole('button', { name: 'Inbox, nothing new' })).toBeTruthy();
+    expect(screen.getByText(disk)).toBeTruthy();
     state.bots = { items: [], sessions: [] };
   });
 

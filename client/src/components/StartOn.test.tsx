@@ -20,7 +20,9 @@ it('offers models, and logins only when there are several', () => {
     <StartOn providerId="claude" choice={NO_CHOICE} onChange={onChange} />,
   );
   expect(screen.queryByRole('button', { name: /Login/ })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Model' }).textContent).toContain('Choose a model');
   fireEvent.click(screen.getByRole('button', { name: /Model/ }));
+  expect(screen.queryByRole('option', { name: /default/i })).toBeNull();
   fireEvent.click(screen.getByRole('option', { name: /Haiku/ }));
   expect(onChange).toHaveBeenCalledWith({ model: 'haiku', accountId: null });
   logins.list = [

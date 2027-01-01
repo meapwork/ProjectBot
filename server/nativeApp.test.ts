@@ -1,6 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { SHORTCUTS } from '../shared/screenUse.js';
+import { TOOL_ORDER } from '../shared/tools.js';
 import {
   BOARD_PRESETS,
   BOARD_PRESET_COLUMNS,
@@ -51,7 +52,8 @@ describe('the native app keeps up with the app in the browser', () => {
 
   it('knows the same columns, labels and boards', () => {
     const api = read('native/src/api.rs');
-    const pairs = [...api.matchAll(/\("([a-z_]+)", "([^"]+)"\),/g)].map((m) => [m[1], m[2]]);
+    const statuses = /pub const STATUSES: [^=]+= \[([\s\S]+?)\];/.exec(api)?.[1] ?? '';
+    const pairs = [...statuses.matchAll(/\("([a-z_]+)", "([^"]+)"\),/g)].map((m) => [m[1], m[2]]);
     expect(pairs).toEqual(CARD_STATUSES.map((s) => [s, CARD_STATUS_LABELS[s]]));
     for (const preset of BOARD_PRESETS) {
       const columns = BOARD_PRESET_COLUMNS[preset].map((s) => `"${s}"`).join(', ');
@@ -69,10 +71,25 @@ describe('the native app keeps up with the app in the browser', () => {
     expect(native).toEqual([...SHORTCUTS]);
   });
 
+  it("names the AI tools as the server does, in the owner's order", () => {
+    const found = /pub const TOOLS: \[\(&str, &str\); \d+\] = \[([\s\S]+?)\];/.exec(
+      read('native/src/api.rs'),
+    );
+    const native = [...(found?.[1] ?? '').matchAll(/\("([^"]+)", "([^"]+)"\)/g)].map((m) => [
+      m[1],
+      m[2],
+    ]);
+    expect(native.map(([id]) => id)).toEqual([...TOOL_ORDER]);
+    const providers = read('server/agents/providers.ts');
+    for (const [id, name] of native)
+      expect(providers, id).toMatch(new RegExp(`id: '${id}',\\s+name: '${name}'`));
+  });
+
   it('takes its colours from the stylesheet and keeps none of its own', () => {
     expect(read('native/build.rs')).toContain('"../client/src/styles.css"');
     // A colour written into the app's own code would drift from the tokens.
-    for (const file of ['main.rs', 'look.rs', 'screen_use.rs', 'chat.rs', 'host.rs'])
+    // Every file there is, so that a new one cannot be forgotten.
+    for (const file of readdirSync(new URL('../native/src/', import.meta.url)))
       expect(read(`native/src/${file}`), file).not.toMatch(/0x[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{6}\b/);
   });
 });

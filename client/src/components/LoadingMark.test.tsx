@@ -1,24 +1,15 @@
 // @vitest-environment jsdom
-import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { render } from '@testing-library/react';
+import { expect, it } from 'vitest';
 import { LoadingMark } from './LoadingMark';
 
-// The animated logo (PM-253): decorative, sized by the caller, three columns like the real logo.
-
-describe('LoadingMark', () => {
-  it('is decorative, so the caption beside it is what assistive tech announces', () => {
-    const html = renderToStaticMarkup(<LoadingMark />);
-    expect(html).toContain('aria-hidden="true"');
-    expect(html).toContain('focusable="false"');
-  });
-
-  it('draws the tile and the three board columns', () => {
-    const html = renderToStaticMarkup(<LoadingMark />);
-    expect(html.match(/loading-mark-tile/g)).toHaveLength(1);
-    expect(html.match(/loading-mark-bar/g)).toHaveLength(3);
-  });
-
-  it('takes its size from the caller', () => {
-    expect(renderToStaticMarkup(<LoadingMark size={40} />)).toContain('width:40px;height:40px');
-  });
+it('reuses the masthead robot and leaves the announcement to the status caption', () => {
+  const { container, rerender } = render(<LoadingMark />);
+  const logo = container.querySelector('img')!;
+  expect(logo.getAttribute('src')).toBe('/favicon.svg');
+  expect(logo.getAttribute('alt')).toBe('');
+  expect(logo.getAttribute('aria-hidden')).toBe('true');
+  expect([logo.width, logo.height]).toEqual([56, 56]);
+  rerender(<LoadingMark size={40} />);
+  expect([logo.width, logo.height]).toEqual([40, 40]);
 });

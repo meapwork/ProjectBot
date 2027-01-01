@@ -119,6 +119,13 @@ money and weeks. Dropping those three rights is the other way out: then Gmail an
 one's own again. What Google asks next is for the owner to answer. Do not switch the app between testing and
 production meanwhile: Google says that delays the review.
 
+Google's first mail, a checklist, came on 28 December 2026 and was answered on 29 December. The answer covers each
+right, the AI tools and what they do with data, and how to test the app. For that test there is a public copy of the
+code at https://github.com/meapwork/ProjectBot, without the owner's planning data. It is made by hand from this
+repository and does not follow it. A second film, also unlisted, shows the AI training tick at work and each result
+inside the Google product. Two things were told to Google openly: its consent page still shows the earlier blue logo,
+and the films show Contacts and Analytics without any data, because the test account has none.
+
 **Google data and AI training.** Google wants no data from its APIs to reach an AI that trains general models on it.
 People use their own AI plans here and the app cannot see that setting, so the owner ticks each AI login for which
 training is off (Tools and other apps, `server/toolServers/training.ts`). Until every login a bot may run on is ticked,

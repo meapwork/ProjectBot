@@ -1,8 +1,22 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import type { BotRules, BrowserProfile, TeamAgent } from '../../../shared/team';
+import type {
+  BotRules,
+  BrowserProfile,
+  ModelKind,
+  ModelPlan,
+  TeamDefaultsView,
+  TeamAgent,
+} from '../../../shared/team';
+import type { LinkChoices, ProjectLink } from '../../../shared/teamLinks';
+import { byName } from '../../../shared/names';
+import { LinkFields, readyLinks } from './LinkFields';
 import { Dropdown, type DropdownOption } from '../components/Dropdown';
-import { CloseIcon, ShieldIcon } from '../components/icons';
+import { ChevronRightIcon, CloseIcon, ShieldIcon } from '../components/icons';
+import { isRemoteClient } from '../remote';
+import { SharedModels } from '../components/SharedModels';
+import { planFor } from '../components/ModelFields';
 import { teamApi } from './teamApi';
+import './team-forms.css';
 
 const STEPS = [1, 2, 4, 8, 15, 30];
 const HOURLY = [5, 10, 30, 60, 100, 200];
@@ -15,7 +29,7 @@ const WORK: DropdownOption<BotRules['work']>[] = [
   {
     value: 'tool',
     label: 'As its AI tool is set up',
-    sub: 'That tool decides what it asks you first, which can be nothing. Codex may let a model of its own answer in your place',
+    sub: 'Follows what Settings sets for that AI tool. Codex may let a model of its own answer in your place',
   },
   {
     value: 'read',
@@ -27,6 +41,11 @@ const WORK: DropdownOption<BotRules['work']>[] = [
     value: 'auto',
     label: 'Decide by itself',
     sub: 'It works on while you are away. Claude Code can then write outside the project too. Only Claude Code and Codex can do this, others ask',
+  },
+  {
+    value: 'full',
+    label: 'Full access',
+    sub: 'Runs commands and changes files anywhere on this computer without asking, except for questions it puts to you',
   },
 ];
 const BROWSER: DropdownOption<BotRules['browser']>[] = [
@@ -63,7 +82,7 @@ function inWords(rules: BotRules): string {
     ...(rules.desktop === 'off'
       ? []
       : [`Screen Use: ${rules.desktop === 'on' ? 'on' : 'the apps you allow'}`]),
-    `May talk to: ${rules.talksTo === 'all' ? 'Every bot in the project' : 'No other bot'}`,
+    `May talk to: ${rules.talksTo === 'all' ? 'Every bot in the project' : 'No other bot in the project'}`,
   ].join('. ');
 }
 
@@ -92,6 +111,16 @@ export function RulesFields({
       here = false;
     };
   }, []);
+  const remote = isRemoteClient();
+  const workOptions = WORK.map((o) =>
+    o.value === 'full' && remote && rules.work !== 'full'
+      ? {
+          ...o,
+          disabled: true,
+          sub: 'Turn this on from the computer that runs ProjectBot',
+        }
+      : o,
+  );
   return (
     <div className="bot-rules">
       <div className="field">
@@ -99,7 +128,7 @@ export function RulesFields({
         <Dropdown
           label="The project's files"
           value={rules.work}
-          options={WORK}
+          options={workOptions}
           onChange={(work) => set({ work })}
         />
       </div>
@@ -154,7 +183,7 @@ export function RulesFields({
             { value: 'all', label: 'Every bot in the project' },
             others
               ? { value: 'some', label: 'Only the bots ticked here' }
-              : { value: 'none', label: 'No other bot' },
+              : { value: 'none', label: 'No other bot in the project' },
           ]}
           onChange={(value) => set({ talksTo: value === 'all' ? 'all' : [] })}
         />
@@ -181,69 +210,74 @@ export function RulesFields({
         )}
       </div>
       <details className="team-more">
-        <summary>More teamwork rules</summary>
-        <div className="field">
-          <label>What the other bot gets</label>
-          <Dropdown
-            label="What the other bot gets"
-            value={rules.context}
-            options={[
-              { value: 'message', label: 'Only the message' },
-              {
-                value: 'recent',
-                label: 'The message and the recent chat',
-                sub: 'Fewer misunderstandings, and it uses more of your plan',
-              },
-            ]}
-            onChange={(context) => set({ context })}
-          />
-        </div>
-        <label className="bot-rules-check">
-          <input
-            type="checkbox"
-            checked={rules.mayRead}
-            onChange={(e) => set({ mayRead: e.target.checked })}
-          />
-          <span>
-            May read the chats of those bots
-            <small>It looks them up itself when it needs to</small>
-          </span>
-        </label>
-        <label className="bot-rules-check">
-          <input
-            type="checkbox"
-            checked={rules.confirm}
-            onChange={(e) => set({ confirm: e.target.checked })}
-          />
-          <span>
-            Ask me before a message goes to another bot
-            <small>Answers to a question always go back</small>
-          </span>
-        </label>
-        <div className="bot-rules-limits">
+        <summary>
+          <ChevronRightIcon size={14} className="team-more-chevron" />
+          <span>More teamwork rules</span>
+        </summary>
+        <div className="team-more-body">
           <div className="field">
-            <label>Stop and tell me after</label>
+            <label>What the other bot gets</label>
             <Dropdown
-              label="Stop and tell me after"
-              value={rules.maxHops}
-              options={withValue(STEPS, rules.maxHops).map((n) => ({
-                value: n,
-                label: n === 1 ? '1 step without me' : `${n} steps without me`,
-              }))}
-              onChange={(maxHops) => set({ maxHops })}
+              label="What the other bot gets"
+              value={rules.context}
+              options={[
+                { value: 'message', label: 'Only the message' },
+                {
+                  value: 'recent',
+                  label: 'The message and the recent chat',
+                  sub: 'Fewer misunderstandings, and it uses more of your plan',
+                },
+              ]}
+              onChange={(context) => set({ context })}
             />
           </div>
-          <div className="field">
-            <label>At most</label>
-            <Dropdown
-              label="At most"
-              value={rules.perHour}
-              options={withValue(HOURLY, rules.perHour).map((n) => ({
-                value: n,
-                label: `${n} messages an hour`,
-              }))}
-              onChange={(perHour) => set({ perHour })}
+          <label className="bot-rules-check">
+            <input
+              type="checkbox"
+              checked={rules.mayRead}
+              onChange={(e) => set({ mayRead: e.target.checked })}
             />
+            <span>
+              May read the chats of those bots
+              <small>It looks them up itself when it needs to</small>
+            </span>
+          </label>
+          <label className="bot-rules-check">
+            <input
+              type="checkbox"
+              checked={rules.confirm}
+              onChange={(e) => set({ confirm: e.target.checked })}
+            />
+            <span>
+              Ask me before a message goes to another bot
+              <small>Answers return automatically while the bots are connected</small>
+            </span>
+          </label>
+          <div className="bot-rules-limits">
+            <div className="field">
+              <label>Stop and tell me after</label>
+              <Dropdown
+                label="Stop and tell me after"
+                value={rules.maxHops}
+                options={withValue(STEPS, rules.maxHops).map((n) => ({
+                  value: n,
+                  label: n === 1 ? '1 step without me' : `${n} steps without me`,
+                }))}
+                onChange={(maxHops) => set({ maxHops })}
+              />
+            </div>
+            <div className="field">
+              <label>At most</label>
+              <Dropdown
+                label="At most"
+                value={rules.perHour}
+                options={withValue(HOURLY, rules.perHour).map((n) => ({
+                  value: n,
+                  label: `${n} messages an hour`,
+                }))}
+                onChange={(perHour) => set({ perHour })}
+              />
+            </div>
           </div>
         </div>
       </details>
@@ -308,54 +342,87 @@ function Sites({ sites, onChange }: { sites: string[]; onChange: (sites: string[
 }
 
 /** Which bots it shares its browser with. A new profile is made right here. */
-function SignedIn({
+export function SignedIn({
   projectId,
   value,
   alone,
   onChange,
+  follow,
+  onAdding,
+  showSharing,
+  disabled,
 }: {
   projectId: number;
   value: BotRules['signIns'];
   /** These are the rules of one bot. */
   alone: boolean;
   onChange: (value: BotRules['signIns']) => void;
+  follow?: { active: boolean; choose: () => void };
+  onAdding?: (adding: boolean) => void;
+  showSharing?: string;
+  disabled?: boolean;
 }) {
-  const [browsers, setBrowsers] = useState<BrowserProfile[]>([]);
+  const [browsers, setBrowsers] = useState<BrowserProfile[] | null>(null);
   const [name, setName] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [adding, setAdding] = useState(false);
   const load = useCallback(
     () => teamApi.browsers(projectId).then(setBrowsers, (e: Error) => setError(e.message)),
     [projectId],
   );
   useEffect(() => void load(), [load]);
   const add = async () => {
-    if (!name?.trim()) return;
+    if (!name?.trim() || adding) return;
     setError('');
+    setAdding(true);
     try {
       const made = await teamApi.addBrowserProfile(projectId, name);
-      await load();
+      setBrowsers((rows) => byName([...(rows ?? []), made]));
       setName(null);
+      onAdding?.(false);
       onChange(made.id!);
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setAdding(false);
     }
   };
+  const shared = browsers?.find((b) => b.id === (value === 'project' ? null : value));
+  const selected = value === 'project' ? 'the project browser' : `“${shared?.name}”`;
   return (
     <div className="field">
       <label>Signed in to websites</label>
       <Dropdown
         label="Signed in to websites"
-        value={name === null ? String(value) : 'new'}
+        disabled={disabled || adding}
+        placeholder={browsers ? 'Choose a browser' : 'Loading browsers…'}
+        value={name !== null ? 'new' : follow?.active ? 'follow' : String(value)}
         options={[
-          { value: 'project', label: 'Together with the bots of this project' },
+          ...(follow
+            ? [
+                {
+                  value: 'follow',
+                  label: 'Follow project rules',
+                  sub: 'Use the project’s choice, even when it changes',
+                },
+              ]
+            : []),
+          {
+            value: 'project',
+            label: 'Together with the bots of this project',
+            sub: 'Share sign-ins in the project browser',
+          },
           {
             value: 'own',
             label: alone ? 'On its own' : 'Each bot on its own',
-            sub: alone
-              ? 'A browser for this bot alone, signed in nowhere at first'
-              : 'A browser for every bot, signed in nowhere at first',
+            sub: alone ? 'Keep sign-ins for this bot only' : 'Keep each bot’s sign-ins separate',
           },
-          ...browsers.flatMap((b) =>
+          {
+            value: 'temporary',
+            label: alone ? 'Temporary' : 'Each bot in a temporary browser',
+            sub: 'Forget sign-ins when the browser closes',
+          },
+          ...(browsers ?? []).flatMap((b) =>
             b.id === null
               ? []
               : [
@@ -369,15 +436,33 @@ function SignedIn({
           {
             value: 'new',
             label: 'A new profile…',
-            sub: 'A browser that only the bots you choose it for share',
+            sub: 'Share sign-ins with just the bots you choose',
           },
         ]}
         onChange={(to) => {
           setError('');
           setName(to === 'new' ? '' : null);
-          if (to !== 'new') onChange(to === 'project' || to === 'own' ? to : Number(to));
+          onAdding?.(to === 'new');
+          if (to === 'follow') return follow?.choose();
+          if (to !== 'new')
+            onChange(to === 'project' || to === 'own' || to === 'temporary' ? to : Number(to));
         }}
       />
+      {showSharing && name === null && (
+        <p className="muted bot-rules-words" role="status">
+          {!browsers
+            ? 'Loading browsers…'
+            : value === 'own'
+              ? `Only ${showSharing} can use these sign-ins, across all its chats.`
+              : value === 'temporary'
+                ? `Only ${showSharing} can use this session. Give it back and switch browsers to clear it now. Hiding the panel keeps it until the browser closes.`
+                : !shared
+                  ? 'That profile is unavailable. Choose another browser.'
+                  : shared.usedBy.length
+                    ? `${new Intl.ListFormat('en').format(shared.usedBy)} ${shared.usedBy.length === 1 ? 'uses' : 'use'} ${selected}. All bots using it share website sign-ins.`
+                    : `No bots use ${selected} yet. Bots you assign to it will share its website sign-ins.`}
+        </p>
+      )}
       {name !== null && (
         <div className="bot-rules-add">
           <input
@@ -385,6 +470,7 @@ function SignedIn({
             // Save must not pass over a name that was typed and not added.
             ref={(field) => field?.setCustomValidity('Add it first, or choose another browser')}
             aria-label="Name of the profile"
+            disabled={adding}
             placeholder="Shop account"
             maxLength={40}
             value={name}
@@ -396,7 +482,12 @@ function SignedIn({
               void add();
             }}
           />
-          <button type="button" className="btn" disabled={!name.trim()} onClick={() => void add()}>
+          <button
+            type="button"
+            className="btn"
+            disabled={adding || !name.trim()}
+            onClick={() => void add()}
+          >
             Add
           </button>
         </div>
@@ -416,16 +507,22 @@ export function OwnRules({
   others,
   rules,
   onChange,
+  browserOverride,
 }: {
   projectId: number;
   others: TeamAgent[];
   rules: BotRules | null;
   onChange: (rules: BotRules | null) => void;
+  browserOverride?: BotRules['signIns'];
 }) {
   const [error, setError] = useState('');
   const [shared, setShared] = useState<BotRules | null>(null);
   // Its own rules begin as a copy of the project's.
-  const own = () => teamApi.rules(projectId).then(onChange, (e: Error) => setError(e.message));
+  const own = () =>
+    teamApi.rules(projectId).then(
+      (defaults) => onChange({ ...defaults, signIns: browserOverride ?? defaults.signIns }),
+      (e: Error) => setError(e.message),
+    );
   return (
     // A field that keeps the form from being saved must be seen.
     <details
@@ -437,25 +534,36 @@ export function OwnRules({
         teamApi.rules(projectId).then(setShared, () => undefined);
       }}
     >
-      <summary>What it may do</summary>
-      <Dropdown
-        label="Rules"
-        value={rules ? 'own' : 'project'}
-        options={[
-          { value: 'project', label: 'Same as the project' },
-          { value: 'own', label: 'Its own rules' },
-        ]}
-        onChange={(value) => (value === 'own' ? void own() : onChange(null))}
-      />
-      {!rules && shared && <p className="muted bot-rules-words">{inWords(shared)}.</p>}
-      {error && (
-        <div className="error-banner" role="alert">
-          {error}
-        </div>
-      )}
-      {rules && (
-        <RulesFields projectId={projectId} rules={rules} others={others} onChange={onChange} />
-      )}
+      <summary>
+        <ChevronRightIcon size={14} className="team-more-chevron" />
+        <span>What it may do</span>
+        <span className="team-more-meta">{rules ? 'Custom' : 'Project rules'}</span>
+      </summary>
+      <div className="team-more-body">
+        <Dropdown
+          label="Rules"
+          value={rules ? 'own' : 'project'}
+          options={[
+            { value: 'project', label: 'Same as the project' },
+            { value: 'own', label: 'Its own rules' },
+          ]}
+          onChange={(value) => (value === 'own' ? void own() : onChange(null))}
+        />
+        {!rules && shared && <p className="muted bot-rules-words">{inWords(shared)}.</p>}
+        {!rules && browserOverride != null && (
+          <p className="muted bot-rules-words">
+            You chose a separate browser for this bot. Change it in the browser panel.
+          </p>
+        )}
+        {error && (
+          <div className="error-banner" role="alert">
+            {error}
+          </div>
+        )}
+        {rules && (
+          <RulesFields projectId={projectId} rules={rules} others={others} onChange={onChange} />
+        )}
+      </div>
     </details>
   );
 }
@@ -463,22 +571,55 @@ export function OwnRules({
 /** The rules every bot of the project follows, unless it has its own. */
 export function RulesDialog({ projectId, onClose }: { projectId: number; onClose: () => void }) {
   const [rules, setRules] = useState<BotRules | null>(null);
+  const [choices, setChoices] = useState<LinkChoices | null>(null);
+  const [links, setLinks] = useState<Partial<ProjectLink>[] | null>(null);
+  const rows = links ?? choices?.links ?? [];
+  const valid = readyLinks(rows);
+  const [saving, setSaving] = useState(false);
+  const [defaults, setDefaults] = useState<TeamDefaultsView | null>(null);
+  const [models, setModels] = useState<Partial<Record<ModelKind, ModelPlan | null>>>({});
   const [error, setError] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
   useEffect(() => {
     if (!dialog.current?.open) dialog.current?.showModal();
-    teamApi.rules(projectId).then(setRules, (e: Error) => setError(e.message));
+    const failed = (e: Error) => setError(e.message);
+    if (isRemoteClient()) teamApi.rules(projectId).then(setRules, failed);
+    else
+      teamApi.projectLinks(projectId).then((form) => {
+        setRules(form.rules);
+        setChoices(form);
+      }, failed);
+    teamApi.defaults().then(setDefaults, (e: Error) => setError(e.message));
   }, [projectId]);
   async function save(event: FormEvent) {
     event.preventDefault();
+    if (!rules || saving || !valid) return;
+    setSaving(true);
     try {
-      await teamApi.setRules(projectId, rules!);
+      if (choices) {
+        const updated = await teamApi.setProjectLinks(projectId, rules, {
+          revision: choices.revision,
+          links: rows,
+        });
+        setChoices(updated);
+        setLinks(null);
+      } else await teamApi.setRules(projectId, rules);
+      if (Object.keys(models).length) await teamApi.setProjectDefaults(projectId, models);
       dialog.current?.close();
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setSaving(false);
     }
   }
+  // Preview the parent immediately when either choice is reset. Only Save changes the project.
+  const project = defaults?.projects?.find((p) => p.projectId === projectId);
+  const ownBot = models.bot !== undefined ? models.bot : project?.bot && planFor(project, 'bot');
+  const ownSub =
+    models.subagent !== undefined
+      ? models.subagent
+      : project?.subagent && planFor(project, 'subagent');
   return (
     <dialog
       ref={dialog}
@@ -494,6 +635,28 @@ export function RulesDialog({ projectId, onClose }: { projectId: number; onClose
           </h2>
           <p>For every bot in this project. A bot can get its own rules when you edit it.</p>
           {rules && <RulesFields projectId={projectId} rules={rules} onChange={setRules} />}
+          {choices && (
+            <LinkFields projectId={projectId} choices={choices} rows={rows} onChange={setLinks} />
+          )}
+          {defaults?.effectiveBot && project && (
+            <section aria-label="Models and backups for this project">
+              <h3>Models &amp; backups</h3>
+              <SharedModels
+                draft
+                project={project.projectName}
+                view={{
+                  ...project,
+                  bot: ownBot?.targets[0] ?? null,
+                  subagent: ownSub?.targets[0] ?? null,
+                  botPlan: ownBot ?? planFor(defaults, 'bot'),
+                  subagentPlan: ownSub ?? ownBot ?? planFor(defaults, 'subagent'),
+                }}
+                onSave={async (kind, plan) =>
+                  setModels((current) => ({ ...current, [kind]: plan }))
+                }
+              />
+            </section>
+          )}
           {error && (
             <div className="error-banner" role="alert">
               {error}
@@ -504,7 +667,7 @@ export function RulesDialog({ projectId, onClose }: { projectId: number; onClose
           <button type="button" className="btn" onClick={() => dialog.current?.close()}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary" disabled={!rules}>
+          <button type="submit" className="btn btn-primary" disabled={!rules || saving || !valid}>
             Save
           </button>
         </div>

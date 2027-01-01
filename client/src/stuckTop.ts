@@ -15,7 +15,9 @@ export function useStuckTop() {
       // `.phone-tabs-only` heads render as display: contents and only their tab bar sticks.
       const stuck =
         getComputedStyle(head).display === 'contents' ? head.querySelector(':scope > .tabs') : head;
-      board.style.setProperty('--stuck-top', `${stuck?.getBoundingClientRect().height ?? 0}px`);
+      const rect = stuck?.getBoundingClientRect();
+      const beside = rect && rect.right <= board.getBoundingClientRect().left + 1;
+      board.style.setProperty('--stuck-top', `${beside ? 0 : (rect?.height ?? 0)}px`);
     };
     measure();
     const observer = new ResizeObserver(measure);

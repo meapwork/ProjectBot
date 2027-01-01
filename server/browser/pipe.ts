@@ -49,6 +49,8 @@ export class PipeSession {
   finish(): void {
     if (this.ended) return;
     this.ended = true;
+    this.listeners.clear();
+    if (this.id) this.pipe.detached(this.id);
     this.end();
   }
 }
@@ -58,10 +60,11 @@ export class BrowserPipe {
   private readonly sessions = new Map<string, PipeSession>();
   private readonly waiting = new Map<
     number,
-    { resolve: (result: Params) => void; reject: (e: Error) => void }
+    { sessionId: string | null; resolve: (result: Params) => void; reject: (e: Error) => void }
   >();
   private count = 0;
   private gone = false;
+  private closing?: Promise<void>;
 
   private constructor(
     readonly child: ChildProcess,
@@ -69,11 +72,17 @@ export class BrowserPipe {
     input: Readable,
   ) {
     this.browser = new PipeSession(this, null);
-    let rest = '';
+    // A large screenshot can span hundreds of reads. Join it only once.
+    const pending: string[] = [];
     input.setEncoding('utf8').on('data', (chunk: string) => {
-      const parts = (rest + chunk).split('\0');
-      rest = parts.pop()!;
-      for (const part of parts) this.receive(part);
+      let start = 0;
+      for (let end = chunk.indexOf('\0'); end !== -1; end = chunk.indexOf('\0', start)) {
+        pending.push(chunk.slice(start, end));
+        this.receive(pending.join(''));
+        pending.length = 0;
+        start = end + 1;
+      }
+      if (start < chunk.length) pending.push(chunk.slice(start));
     });
     const end = () => this.end();
     input.on('close', end).on('error', end);
@@ -94,7 +103,7 @@ export class BrowserPipe {
     if (this.gone) return Promise.reject(new Error('The browser has closed'));
     return new Promise((resolve, reject) => {
       const id = ++this.count;
-      this.waiting.set(id, { resolve, reject });
+      this.waiting.set(id, { sessionId, resolve, reject });
       this.out.write(
         `${JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) })}\0`,
       );
@@ -121,7 +130,6 @@ export class BrowserPipe {
     if (m.method === 'Target.detachedFromTarget') {
       const id = String(m.params?.sessionId);
       this.sessions.get(id)?.finish();
-      this.sessions.delete(id);
     }
     const to = m.sessionId ? this.sessions.get(m.sessionId) : this.browser;
     if (m.method) to?.emit(m.method, m.params ?? {});
@@ -131,6 +139,16 @@ export class BrowserPipe {
     let session = this.sessions.get(id);
     if (!session) this.sessions.set(id, (session = new PipeSession(this, id)));
     return session;
+  }
+
+  /** One tab closing must settle its own calls even if the other tabs keep the pipe open. */
+  detached(id: string): void {
+    this.sessions.delete(id);
+    for (const [number, call] of this.waiting) {
+      if (call.sessionId !== id) continue;
+      this.waiting.delete(number);
+      call.reject(new Error('The page has closed'));
+    }
   }
 
   private end(): void {
@@ -143,13 +161,19 @@ export class BrowserPipe {
   }
 
   /** Asks Chrome to close, so it saves its sign-ins, and ends it if it does not. */
-  async close(waitMs = 5000): Promise<void> {
-    if (this.gone) return;
-    const exited = new Promise<void>((resolve) => this.child.once('exit', () => resolve()));
-    this.browser.send('Browser.close').catch(() => undefined);
-    const timer = setTimeout(() => this.child.kill(), waitMs);
-    await exited;
-    clearTimeout(timer);
-    this.end();
+  close(waitMs = 5000): Promise<void> {
+    if (this.closing) return this.closing;
+    if (!this.child.pid || this.child.exitCode !== null || this.child.signalCode !== null)
+      return Promise.resolve();
+    this.closing = new Promise<void>((resolve) => {
+      const timer = setTimeout(() => this.child.kill(), waitMs);
+      this.child.once('exit', () => {
+        clearTimeout(timer);
+        this.end();
+        resolve();
+      });
+      void this.browser.send('Browser.close').catch(() => undefined);
+    });
+    return this.closing;
   }
 }

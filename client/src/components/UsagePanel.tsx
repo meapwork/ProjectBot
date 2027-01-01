@@ -1,12 +1,21 @@
-import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { TOOL_ORDER } from '../../../shared/tools';
+import type { AgentProviderStatus } from '../../../shared/types';
 import { USAGE_DAYS, type UsageReport } from '../../../shared/usage';
 import { api } from '../api';
+import { linksToUsage } from '../sectionMemory';
+import { useStuckTop } from '../stuckTop';
 import { ColumnChart } from './charts';
 import { Dropdown } from './Dropdown';
-import { ActivityIcon, PROVIDER_LABELS, ProviderIcon } from './icons';
-import { LoginLimits } from './LoginLimits';
+import {
+  ActivityIcon,
+  ChevronDownIcon,
+  PROVIDER_LABELS,
+  ProviderIcon,
+  TerminalIcon,
+} from './icons';
+import { ToolList } from './ToolList';
 import { formatNumber } from '../format';
 import { serialPoll } from '../lib/serialPoll';
 import { daysOf, fresh, groups, short, type By } from '../lib/usageFigures';
@@ -30,23 +39,74 @@ const wordsOf = (day: string) => dayWords.format(new Date(`${day}T00:00:00Z`));
 const colorOf = (providerId: string) =>
   `var(--series-${TOOL_ORDER.indexOf(providerId as never) + 1 || 6})`;
 
-/** Settings, Usage: what is left of every login, and what the bots used. */
-export function UsagePanel() {
-  const [params, setParams] = useSearchParams();
+/** Defaults and logins above the report can arrive late. Keep a direct link on its target
+ * until the reader moves away, without jumping back there on each report filter change. */
+function useReportLink(visit: string | null) {
+  const target = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const el = target.current;
+    if (!visit || !el) return;
+    el.focus({ preventScroll: true });
+    el.scrollIntoView?.({ block: 'start' });
+    const panel = el.closest('.tab-panel');
+    const main = el.closest('.app-main');
+    if (!panel || !main || typeof ResizeObserver === 'undefined') return;
+    let scrollTop = main.scrollTop;
+    const observer = new ResizeObserver(() => {
+      if (document.activeElement !== el || main.scrollTop !== scrollTop) {
+        observer.disconnect();
+        return;
+      }
+      el.scrollIntoView({ block: 'start' });
+      scrollTop = main.scrollTop;
+    });
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [visit]);
+  return target;
+}
+
+/** The selected period changes the report, never the live plan limits beside it. */
+export function UsagePanel({
+  tools,
+  latest,
+  installing,
+  children,
+}: {
+  tools: AgentProviderStatus[] | null;
+  latest: Record<string, string | null>;
+  installing: string[];
+  children?: ReactNode;
+}) {
+  const [params] = useSearchParams();
+  const location = useLocation();
+  const { hash } = location;
+  const navigate = useNavigate();
+  const stuckTop = useStuckTop();
   const days = USAGE_DAYS.find((d) => d === Number(params.get('days'))) ?? 7;
   const by = BY.find((b) => b.value === params.get('by'))?.value ?? 'who';
+  // Each drawer visit gets a new key, even if the address is unchanged. Filter edits keep
+  // the same visit so they leave focus and scroll with the control that changed.
+  const linked = linksToUsage(location);
+  const visit = (location.state as { reportVisit?: string } | null)?.reportVisit ?? location.key;
+  const target = useReportLink(linked && tools !== null ? visit : null);
+  const [grouping, setGrouping] = useState<By>('who');
+  const expanded = linked || params.has('by');
   const [report, setReport] = useState<(UsageReport & { days: number }) | null>(null);
-  const [error, setError] = useState('');
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [failure, setFailure] = useState<{ days: number; message: string } | null>(null);
   useEffect(() => {
     let active = true;
     const stop = serialPoll(
       async () => {
         try {
           const found = await api.usage(days);
-          if (active) setReport({ ...found, days });
-          if (active) setError('');
+          if (active) {
+            setReport({ ...found, days });
+            setFailure(null);
+          }
         } catch (e) {
-          if (active) setError((e as Error).message);
+          if (active) setFailure({ days, message: (e as Error).message });
         }
       },
       15_000,
@@ -56,24 +116,65 @@ export function UsagePanel() {
       active = false;
       stop();
     };
-  }, [days]);
-  const set = (key: string, value: string) =>
-    setParams(
-      (p) => {
-        p.set(key, value);
-        return p;
-      },
+  }, [days, refreshKey]);
+  function set(key: string, value: string) {
+    const search = new URLSearchParams(params);
+    search.set(key, value);
+    void navigate(
+      { search: search.toString(), hash },
+      { replace: true, state: linked ? { reportVisit: visit } : null },
+    );
+  }
+  function toggleBreakdown() {
+    if (!expanded) return set('by', grouping);
+    setGrouping(by);
+    const search = new URLSearchParams(params);
+    search.delete('by');
+    if (search.get('tab') === 'usage' || (!search.get('tab') && hash === '#usage'))
+      search.set('tab', 'agents');
+    void navigate(
+      { search: search.toString(), hash: hash === '#usage' ? '' : hash },
       { replace: true },
     );
+  }
   const shown = report?.days === days ? report : null;
+  const error = failure?.days === days ? failure.message : '';
+  const loading = !shown && !error;
   return (
-    <>
-      <LoginLimits next={report?.next ?? null} />
-      <section className="panel" aria-label="What your bots used">
+    <div ref={stuckTop} className="settings-overview">
+      <section className="panel tools-panel" aria-label="AI providers">
+        <div className="panel-header">
+          <h2>
+            <TerminalIcon size={16} className="panel-title-icon" />
+            <span>AI providers</span>
+          </h2>
+          {children}
+        </div>
+        {tools === null ? (
+          <div className="skeleton" style={{ height: 220 }} />
+        ) : (
+          <ToolList
+            tools={tools}
+            latest={latest}
+            installing={installing}
+            next={report?.next}
+            onRefreshed={() => setRefreshKey((n) => n + 1)}
+          />
+        )}
+      </section>
+      <section
+        ref={target}
+        id="settings-usage"
+        className="panel"
+        data-days={days}
+        aria-label="Usage"
+        aria-busy={loading || undefined}
+        tabIndex={-1}
+      >
         <div className="panel-header">
           <h2>
             <ActivityIcon size={16} className="panel-title-icon" />
-            <span>What your bots used</span>
+            <span>Usage</span>
           </h2>
           <Dropdown
             label="Period"
@@ -87,14 +188,35 @@ export function UsagePanel() {
             {error}
           </div>
         )}
-        {!shown && !error && <p className="muted">Loading…</p>}
-        {shown && <Used report={shown} by={by} onBy={(b) => set('by', b)} />}
+        {loading && <p className="muted">Loading…</p>}
+        {shown && <Used report={shown} />}
+        {!!shown?.entries.length && (
+          <>
+            <div className="usage-by">
+              <button
+                type="button"
+                className="settings-disclosure"
+                aria-expanded={expanded}
+                aria-controls="usage-breakdown"
+                onClick={toggleBreakdown}
+              >
+                <ChevronDownIcon size={14} /> {expanded ? 'Hide breakdown' : 'View breakdown'}
+              </button>
+              {expanded && (
+                <Dropdown label="Show" value={by} options={BY} onChange={(b) => set('by', b)} />
+              )}
+            </div>
+            <div id="usage-breakdown" hidden={!expanded}>
+              {expanded && <Breakdown report={shown} by={by} />}
+            </div>
+          </>
+        )}
       </section>
-    </>
+    </div>
   );
 }
 
-function Used({ report, by, onBy }: { report: UsageReport; by: By; onBy: (by: By) => void }) {
+function Used({ report }: { report: UsageReport }) {
   const { entries } = report;
   if (!entries.length)
     return (
@@ -104,40 +226,48 @@ function Used({ report, by, onBy }: { report: UsageReport; by: By; onBy: (by: By
           : 'Nothing has been counted yet. It begins with the next message to a bot.'}
       </p>
     );
-  const total = groups(
-    entries.map((e) => ({ ...e, projectId: 0 })),
-    'project',
-  ).reduce((a, b) => ({
-    ...a,
-    turns: a.turns + b.turns,
-    unknown: a.unknown + b.unknown,
-    input: a.input + b.input,
-    cached: a.cached + b.cached,
-    output: a.output + b.output,
-  }));
-  const tools = TOOL_ORDER.filter((id) => entries.some((e) => e.providerId === id));
+  const total = entries.reduce(
+    (a, b) => ({
+      turns: a.turns + b.turns,
+      unknown: a.unknown + b.unknown,
+      input: a.input + b.input,
+      cached: a.cached + b.cached,
+      output: a.output + b.output,
+    }),
+    { turns: 0, unknown: 0, input: 0, cached: 0, output: 0 },
+  );
+  const unknown = total.unknown === total.turns;
+  const tools = TOOL_ORDER.filter((id) => entries.some((e) => e.providerId === id && fresh(e) > 0));
   const days = daysOf(report);
-  const rows = groups(entries, by);
-  const most = Math.max(1, ...rows.map(fresh));
+  const chart = days.length > 1 && tools.length > 0;
   return (
     <>
-      <dl className="usage-totals">
+      <dl
+        className="usage-totals"
+        aria-label="Turns and tokens"
+        title={
+          report.since
+            ? `Counting began on ${new Date(report.since).toLocaleDateString()}`
+            : undefined
+        }
+      >
         <Total name="Turns" value={total.turns} />
-        <Total name="New input" value={total.input} />
-        <Total name="From cache" value={total.cached} />
-        <Total name="Written" value={total.output} />
+        <Total name="New input" value={unknown ? null : total.input} />
+        <Total name="From cache" value={unknown ? null : total.cached} />
+        <Total name="Written" value={unknown ? null : total.output} />
       </dl>
-      <p className="muted">
-        Tokens, as the AI tools report them. Counted since{' '}
-        {new Date(report.since!).toLocaleDateString()}.
-        {total.unknown > 0 &&
-          ` ${total.unknown === 1 ? '1 turn came' : `${total.unknown} turns came`} without a count and ${total.unknown === 1 ? 'is' : 'are'} missing from the sums.`}
-      </p>
-      {days.length > 1 && (
+      {total.unknown > 0 && (
+        <p className="muted usage-note">
+          {total.unknown === 1 ? '1 turn came' : `${total.unknown} turns came`} without a count and{' '}
+          {total.unknown === 1 ? 'is' : 'are'} missing from the sums.
+        </p>
+      )}
+      {chart && (
         <>
           <ColumnChart
-            yTitle="Tokens"
-            xTitle="New input and written, per day"
+            height={120}
+            yTitle="New input and written tokens per day"
+            xTitle=""
             format={short}
             columns={days.map((day) => {
               const parts = tools
@@ -160,7 +290,8 @@ function Used({ report, by, onBy }: { report: UsageReport; by: By; onBy: (by: By
                     </b>
                     {parts.map((s) => (
                       <span key={s.id}>
-                        <i className="swatch" style={{ background: s.color }} />{' '}
+                        <i className="swatch" style={{ background: s.color }} />
+                        <ProviderIcon id={s.id} size={12} />
                         {PROVIDER_LABELS[s.id]} {short(s.value)}
                       </span>
                     ))}
@@ -169,79 +300,94 @@ function Used({ report, by, onBy }: { report: UsageReport; by: By; onBy: (by: By
               };
             })}
           />
-          <ul className="stack-legend" aria-label="AI tools">
+          <ul className="stack-legend" aria-label="Tools in the chart">
             {tools.map((id) => (
               <li key={id}>
-                <i className="swatch" style={{ background: colorOf(id) }} />
+                <span className="stack-legend-mark">
+                  <i className="swatch" style={{ background: colorOf(id) }} />
+                  <ProviderIcon id={id} size={14} />
+                </span>
                 <span className="truncate">{PROVIDER_LABELS[id]}</span>
               </li>
             ))}
           </ul>
         </>
       )}
-      <div className="usage-by">
-        <Dropdown label="Show" value={by} options={BY} onChange={onBy} />
-      </div>
-      <div className="table-wrap">
-        <table className="table usage-table">
-          <thead>
-            <tr>
-              <th scope="col">{{ who: 'Bot', project: 'Project', model: 'Model' }[by]}</th>
-              <th scope="col" className="r">
-                Turns
-              </th>
-              <th scope="col" className="r">
-                New input
-              </th>
-              <th scope="col" className="r">
-                From cache
-              </th>
-              <th scope="col" className="r">
-                Written
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((g) => {
-              const unknown = g.unknown === g.turns;
-              const cell = (n: number) => (
-                <td className="r num" title={unknown ? 'The tool gave no count' : formatNumber(n)}>
-                  {unknown ? 'Unknown' : short(n)}
-                </td>
-              );
-              return (
-                <tr key={g.key}>
-                  <th scope="row">
-                    <span className="usage-who">
-                      {g.providers.map((id) => (
-                        <ProviderIcon key={id} id={id} size={16} />
-                      ))}
-                      <span className="truncate">{g.name}</span>
-                      {g.about && <span className="faint truncate">{g.about}</span>}
-                    </span>
-                    <span className="usage-share" aria-hidden="true">
-                      <span style={{ width: `${(fresh(g) / most) * 100}%` }} />
-                    </span>
-                  </th>
-                  <td className="r num">{formatNumber(g.turns)}</td>
-                  {cell(g.input)}
-                  {cell(g.cached)}
-                  {cell(g.output)}
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
     </>
   );
 }
 
-function Total({ name, value }: { name: string; value: number }) {
+function Breakdown({ report, by }: { report: UsageReport; by: By }) {
+  const rows = groups(report.entries, by);
+  const most = Math.max(1, ...rows.map(fresh));
+  return (
+    <div className="table-wrap">
+      <table className="table usage-table">
+        <thead>
+          <tr>
+            <th scope="col">{{ who: 'Bot', project: 'Project', model: 'Model' }[by]}</th>
+            <th scope="col" className="r">
+              Turns
+            </th>
+            <th scope="col" className="r">
+              New input
+            </th>
+            <th scope="col" className="r">
+              From cache
+            </th>
+            <th scope="col" className="r">
+              Written
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((g) => {
+            const unknown = g.unknown === g.turns;
+            const cell = (label: string, n: number) => (
+              <td
+                data-label={label}
+                className="r num"
+                title={unknown ? 'The tool gave no count' : formatNumber(n)}
+              >
+                {unknown ? 'Unknown' : short(n)}
+              </td>
+            );
+            return (
+              <tr key={g.key}>
+                <th scope="row">
+                  <span className="usage-who">
+                    {g.providers.map((id) => (
+                      <ProviderIcon key={id} id={id} size={16} />
+                    ))}
+                    <span className="truncate">{g.name}</span>
+                    {g.about && <span className="faint truncate">{g.about}</span>}
+                  </span>
+                  <span className="usage-share" aria-hidden="true">
+                    <span style={{ width: `${(fresh(g) / most) * 100}%` }} />
+                  </span>
+                </th>
+                <td data-label="Turns" className="r num">
+                  {formatNumber(g.turns)}
+                </td>
+                {cell('New input', g.input)}
+                {cell('From cache', g.cached)}
+                {cell('Written', g.output)}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Total({ name, value }: { name: string; value: number | null }) {
   return (
     <div>
       <dt>{name}</dt>
-      <dd title={formatNumber(value)}>{short(value)}</dd>
+      <dd title={value === null ? 'The tools gave no count' : formatNumber(value)}>
+        {value === null ? 'Unknown' : short(value)}
+      </dd>
     </div>
   );
 }

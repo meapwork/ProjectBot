@@ -1,6 +1,8 @@
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import {
   REALTIME_DEFAULT_MODELS,
+  REALTIME_PROVIDER_NAMES,
+  type RealtimeModels,
   type RealtimeProvider,
   type RealtimeStatus,
 } from '../../../shared/realtime';
@@ -42,6 +44,7 @@ function LocalRealtimePanel({ onError }: { onError: (message: string) => void })
   const [maxSteps, setMaxSteps] = useState(12);
   const [apiKey, setApiKey] = useState('');
   const [busy, setBusy] = useState(false);
+  const [offered, setOffered] = useState<RealtimeModels | null>(null);
   const id = useId();
 
   function sync(next: RealtimeStatus) {
@@ -62,6 +65,31 @@ function LocalRealtimePanel({ onError }: { onError: (message: string) => void })
     };
   }, [onError]);
 
+  // Asked again when another key was saved.
+  const saved = status?.configured ? `${status.provider} ${status.keyHint}` : '';
+  useEffect(() => {
+    if (!saved) return;
+    let active = true;
+    realtimeApi.models().then(
+      (m) => active && setOffered(m),
+      () => undefined,
+    );
+    return () => {
+      active = false;
+    };
+  }, [saved]);
+
+  // The saved key is for the saved provider only.
+  const keyFits = !!status?.configured && status.provider === provider;
+  const list = keyFits && offered?.provider === provider ? offered : null;
+  const usual = REALTIME_DEFAULT_MODELS[provider];
+  const known = new Map((list?.models ?? []).map((m) => [m.id, m.label]));
+  const models = [...new Set([usual, model, ...known.keys()])].map((id) => ({
+    value: id,
+    label: known.get(id) ?? id,
+    ...(id === usual && { hint: 'recommended' }),
+  }));
+
   async function act(run: () => Promise<RealtimeStatus>) {
     setBusy(true);
     try {
@@ -79,7 +107,7 @@ function LocalRealtimePanel({ onError }: { onError: (message: string) => void })
     void act(async () => {
       const next = await realtimeApi.configure({
         provider,
-        model: model.trim() || REALTIME_DEFAULT_MODELS[provider],
+        model,
         maxSteps,
         ...(trimmedKey ? { apiKey: trimmedKey } : {}),
       });
@@ -124,8 +152,8 @@ function LocalRealtimePanel({ onError }: { onError: (message: string) => void })
               label="Provider"
               value={provider}
               options={[
-                { value: 'gemini' as RealtimeProvider, label: 'Gemini' },
-                { value: 'openai' as RealtimeProvider, label: 'OpenAI' },
+                { value: 'gemini' as RealtimeProvider, label: REALTIME_PROVIDER_NAMES.gemini },
+                { value: 'openai' as RealtimeProvider, label: REALTIME_PROVIDER_NAMES.openai },
               ]}
               onChange={(next) => {
                 setProvider(next);
@@ -134,32 +162,36 @@ function LocalRealtimePanel({ onError }: { onError: (message: string) => void })
             />
           </div>
           <div className="field" style={{ flex: '2 1 220px', minWidth: 0 }}>
-            <label htmlFor={`${id}-model`}>Model</label>
-            <input
-              id={`${id}-model`}
-              className="input"
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-              placeholder={REALTIME_DEFAULT_MODELS[provider]}
-            />
+            <label>Model</label>
+            <Dropdown label="Model" value={model} options={models} onChange={setModel} />
           </div>
           <div className="field" style={{ flex: '0 1 120px', minWidth: 0 }}>
-            <label htmlFor={`${id}-steps`}>Max steps</label>
-            <input
-              id={`${id}-steps`}
-              className="input"
-              type="number"
-              min={1}
-              max={20}
-              value={maxSteps}
-              onChange={(e) => setMaxSteps(Math.min(20, Math.max(1, Number(e.target.value) || 1)))}
+            <label>Max steps</label>
+            <Dropdown
+              label="Max steps"
+              value={String(maxSteps)}
+              options={[...new Set([4, 8, 12, 16, 20, maxSteps])]
+                .sort((a, b) => a - b)
+                .map((n) => ({ value: String(n), label: String(n) }))}
+              onChange={(n) => setMaxSteps(Number(n))}
             />
           </div>
         </div>
+        {(!keyFits || list?.error) && (
+          <p className="faint" style={{ margin: 0, fontSize: 12.5 }}>
+            {!keyFits
+              ? 'Save a key to choose from all models of this provider.'
+              : `The list of models could not be read. ${list?.error}`}
+          </p>
+        )}
 
         <div className="field">
           <label htmlFor={`${id}-key`}>
-            {status?.configured ? `Replace API key (saved ${status.keyHint ?? 'key'})` : 'API key'}
+            {keyFits
+              ? `Replace API key (saved ${status.keyHint ?? 'key'})`
+              : status?.configured
+                ? `API key for ${REALTIME_PROVIDER_NAMES[provider]} (replaces the one for ${REALTIME_PROVIDER_NAMES[status.provider]})`
+                : 'API key'}
           </label>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
             <input
@@ -176,9 +208,9 @@ function LocalRealtimePanel({ onError }: { onError: (message: string) => void })
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={busy || (!status?.configured && !apiKey.trim())}
+              disabled={busy || (!keyFits && !apiKey.trim())}
             >
-              {status?.configured ? 'Save settings' : 'Save key'}
+              {keyFits ? 'Save settings' : 'Save key'}
             </button>
           </div>
         </div>

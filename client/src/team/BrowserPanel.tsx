@@ -1,19 +1,24 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
-  type ClipboardEvent,
+  type CSSProperties,
   type FormEvent,
-  type KeyboardEvent,
-  type PointerEvent,
   type ReactNode,
 } from 'react';
-import type { BrowserFrame, BrowserMark, BrowserState } from '../../../shared/browser';
+import {
+  BROWSER_MAX_TABS,
+  type BrowserChoice,
+  type BrowserFrame,
+  type BrowserMark,
+  type BrowserMove,
+  type BrowserState,
+} from '../../../shared/browser';
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
+  ChevronDownIcon,
   CloseIcon,
   GlobeIcon,
   HelpIcon,
@@ -22,22 +27,28 @@ import {
   PointerIcon,
   RefreshIcon,
   StopIcon,
+  TrashIcon,
 } from '../components/icons';
-import { frameUrl, InputQueue, modifiersOf, toStreamPoint } from '../components/PreviewStream';
+import { ConfirmDelete } from '../components/ConfirmDelete';
+import {
+  PreviewTabStrip,
+  type StripTab,
+  type TabCommand,
+  type TabMenuItem,
+} from '../components/PreviewTabStrip';
+import { frameUrl, useBrowserInput } from '../components/useBrowserInput';
+import { isRemoteClient } from '../remote';
+import { BrowserProfileDialog, browserLabel } from './BrowserProfileDialog';
 import { PageAnswer } from './PageAnswer';
-import { teamApi, type BrowserMove } from './teamApi';
+import { teamApi } from './teamApi';
 import { mergeSpoken, VoiceButton } from './VoiceInput';
 import { maySaveSignIn } from './words';
-
-const BUTTONS = ['left', 'middle', 'right'] as const;
-/** A finger that moves this far scrolls instead of tapping. */
-const TAP_PX = 8;
-const MOVE_EVERY_MS = 40;
 
 /** A bot's browser beside its chat: the owner watches, takes over, and gives it back. */
 export function BrowserPanel({
   threadId,
   name,
+  color,
   working,
   onSay,
   onVault,
@@ -46,10 +57,12 @@ export function BrowserPanel({
 }: {
   threadId: number;
   name: string;
+  /** The bot's own colour, used to tint its browser tabs like OpenBot colours tabs by profile. */
+  color?: string | null;
   /** The bot is at work, so it can be stopped. */
   working: boolean;
   /** Sends the bot a message. `now`: instead of what it is doing. */
-  onSay?: (text: string, now: boolean) => Promise<void>;
+  onSay?: (text: string, now: boolean, requestId: string) => Promise<void>;
   onVault: () => void;
   onSaveSignIn: (url: string) => void;
   onClose: () => void;
@@ -59,7 +72,12 @@ export function BrowserPanel({
   const [address, setAddress] = useState<string | null>(null);
   const [picture, setPicture] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
+  const [profile, setProfile] = useState<BrowserChoice | null>(null);
+  const [choosing, setChoosing] = useState(false);
+  const [clearing, setClearing] = useState<{ id: string; origin: string } | null>(null);
+  const [version, setVersion] = useState(0);
   const screen = useRef<HTMLDivElement>(null);
+  const addressBox = useRef<HTMLInputElement>(null);
   const mine = state?.control === 'owner';
   const escape = useRef(0);
 
@@ -75,11 +93,14 @@ export function BrowserPanel({
     };
     feed.onmessage = (event: MessageEvent<string>) => {
       const frame = JSON.parse(event.data) as BrowserFrame;
+      if (frame.profile) setProfile(frame.profile);
       setState(frame.state);
-      const active = frame.state.tabs.find((tab) => tab.active)?.id;
+      const tab = frame.state.tabs.find((item) => item.active);
+      const active = tab && frame.state.inputId;
       if (active !== page) {
         page = active;
         newest = frame.v - 1;
+        setAddress(null);
         clearPicture();
       }
       if (!frame.image) return;
@@ -91,7 +112,13 @@ export function BrowserPanel({
       const show = (decoded: boolean) => {
         if (received !== connection) return;
         // Decoding can end out of order.
-        if (decoded && active && frame.v > newest && feed.readyState !== EventSource.CLOSED) {
+        if (
+          decoded &&
+          active &&
+          page === active &&
+          frame.v > newest &&
+          feed.readyState !== EventSource.CLOSED
+        ) {
           newest = frame.v;
           screen.current?.replaceChildren(image);
           setPicture(true);
@@ -110,6 +137,9 @@ export function BrowserPanel({
     feed.onerror = () => {
       connection++;
       clearPicture();
+      setState(null);
+      setProfile(null);
+      setAddress(null);
       if (feed.readyState !== EventSource.CLOSED)
         return setError('No connection to the browser. Trying again…');
       // It was refused, and only a plain request says why.
@@ -122,9 +152,10 @@ export function BrowserPanel({
     };
     return () => {
       connection++;
+      feed.onmessage = feed.onopen = feed.onerror = null;
       feed.close();
     };
-  }, [threadId]);
+  }, [threadId, version]);
 
   // What came of it arrives through the feed.
   const run = async (what: () => Promise<unknown>) => {
@@ -135,7 +166,14 @@ export function BrowserPanel({
       setError((e as Error).message);
     }
   };
-  const go = (move: BrowserMove) => void run(() => teamApi.browserGo(threadId, move));
+  const go = (move: BrowserMove) =>
+    void run(async () => {
+      await teamApi.browserGo(threadId, move);
+      if (move.action === 'new') {
+        addressBox.current?.focus();
+        setAddress('');
+      }
+    });
   const give = (control: 'bot' | 'owner') =>
     void run(() => {
       // In the owner's hands the page gets the size it is shown at, so it can be read and touched.
@@ -160,16 +198,78 @@ export function BrowserPanel({
     (document.activeElement as HTMLElement | null)?.blur();
   };
   const tabs = state?.tabs ?? [];
+  const activeTabId = tabs.find((t) => t.active)?.id ?? '';
+  const stripTabs: StripTab[] = tabs.map((t) => ({
+    id: t.id,
+    title: t.title || shortUrl(t.url) || 'New page',
+    pinned: t.pinned,
+    loading: t.active && !!state?.loading,
+    blank: t.url === 'about:blank' && !t.title,
+    address: t.url === 'about:blank' ? null : t.url,
+  }));
+  const tabTitle = (tab: StripTab) => {
+    const raw = tabs.find((t) => t.id === tab.id);
+    const page = raw?.title || raw?.url || 'New page';
+    const label = profile ? `${page}\n${browserLabel(profile, name)}` : page;
+    return label + (mine && tabs.length > 1 ? '\nAlt+Left or Alt+Right moves this tab' : '');
+  };
+  const tabMenu = (tab: StripTab, standard: TabMenuItem[]): TabMenuItem[] => [
+    ...standard.filter(({ command }) =>
+      ['reload', 'pin', 'copy', 'move-left', 'move-right', 'close'].includes(command),
+    ),
+    {
+      command: 'clear',
+      label: 'Clear site data',
+      icon: <TrashIcon />,
+      divider: true,
+      disabled: !siteOrigin(tab.address ?? ''),
+    },
+  ];
+  const tabCommand = (command: TabCommand, id: string) => {
+    const tab = tabs.find((t) => t.id === id);
+    if (!mine || !tab) return;
+    if (command === 'reload') go({ action: 'reload', tab: id });
+    else if (command === 'copy')
+      void navigator.clipboard?.writeText(tab.url).catch(() => undefined);
+    else if (command === 'pin') go({ action: 'pin', tab: id, pinned: !tab.pinned });
+    else if (command === 'close') go({ action: 'close', tab: id });
+    else if (command === 'clear' && siteOrigin(tab.url))
+      setClearing({ id, origin: siteOrigin(tab.url) });
+  };
   const question = mine ? null : (state?.signIn?.id ?? state?.press ?? null);
   const doing = working && !mine ? state?.doing : null;
   // A paused bot may have ended its turn and still go on by itself.
   const stoppable = !mine && (working || !!state?.goesOn);
+  const enabled = profile?.enabled !== false;
+  const sites = profile?.signInPages ?? [];
+  const busy =
+    mine || state?.yielded
+      ? `Give ${name} the browser back before switching.`
+      : state?.asked
+        ? `Answer ${name} before switching browsers.`
+        : working
+          ? `Wait for ${name} to finish or stop it before switching browsers.`
+          : '';
+  const hasTabs = tabs.length > 1 || (mine && tabs.length >= 1);
+  const newPage =
+    mine &&
+    state?.url === 'about:blank' &&
+    !state.loading &&
+    (!state.title || state.title === 'about:blank');
+  const googleRefused =
+    mine &&
+    /^https:\/\/accounts\.google\.com\/(?:v\d+\/)?signin\/rejected(?:[/?#]|$)/.test(
+      state?.url ?? '',
+    );
+  const origin = mine && state?.url ? siteOrigin(state.url) : '';
 
   return (
     <aside
       className="bot-browser"
+      style={color ? ({ '--browser-tab-color': color } as CSSProperties) : undefined}
       aria-label={`Browser of ${name}`}
       onKeyDown={(e) => {
+        if (choosing) return;
         if (e.key === 'Escape' && showHelp) {
           e.preventDefault();
           e.stopPropagation();
@@ -213,9 +313,11 @@ export function BrowserPanel({
         </button>
         <form onSubmit={submit}>
           <input
+            ref={addressBox}
             className="input"
             aria-label="Address"
             inputMode="url"
+            autoComplete="off"
             autoCapitalize="none"
             spellCheck={false}
             readOnly={!mine}
@@ -226,21 +328,27 @@ export function BrowserPanel({
               if (!mine) return;
               setAddress(shortUrl(state?.url ?? '', true));
               const input = e.currentTarget;
-              requestAnimationFrame(() => input.select());
+              // A fast submit can blur the field before the next frame. select() would
+              // focus it again and cover the new site's address with the previous one.
+              requestAnimationFrame(() => {
+                if (document.activeElement === input) input.select();
+              });
             }}
             onChange={(e) => setAddress(e.target.value)}
             onBlur={() => setAddress(null)}
           />
         </form>
-        <button
-          type="button"
-          className="icon-round"
-          aria-label="Vault: saved sign-ins"
-          title={`Vault: sign-ins ${name} can use without seeing the password`}
-          onClick={onVault}
-        >
-          <KeyIcon />
-        </button>
+        {!isRemoteClient() && (
+          <button
+            type="button"
+            className="icon-round"
+            aria-label="Vault: saved sign-ins"
+            title={`Vault: sign-ins ${name} can use without seeing the password`}
+            onClick={onVault}
+          >
+            <KeyIcon />
+          </button>
+        )}
         <button
           type="button"
           className="icon-round"
@@ -299,28 +407,97 @@ export function BrowserPanel({
             <li>
               <KeyIcon size={16} />
               <div>
-                <strong>Sign-ins stay saved</strong>
-                <span>Logins you finish here stay signed in for future turns.</span>
+                <strong>Website sign-ins</strong>
+                <span>
+                  Choose who shares sign-ins before you log in. A temporary browser forgets them
+                  when it closes.
+                </span>
+                <span>
+                  For a passkey, try another method the site offers. If Google refuses this browser,
+                  stop and use the site’s other sign-in options.
+                </span>
               </div>
             </li>
           </ul>
         </div>
       )}
-      {tabs.length > 1 && (
-        <nav className="thread-tabs bot-browser-tabs" aria-label="Pages">
-          {tabs.map((t) => (
+      {(profile || hasTabs) && (
+        <div className="bot-browser-pages">
+          {profile && (
             <button
-              key={t.id}
               type="button"
-              aria-current={t.active ? 'page' : undefined}
-              disabled={!mine && !t.active}
-              title={t.title || t.url}
-              onClick={() => go({ action: 'show', tab: t.id })}
+              className="btn bot-browser-profile"
+              aria-haspopup="dialog"
+              aria-label={`Browser for ${name}, ${browserLabel(profile, name)}`}
+              title="Choose who shares website sign-ins"
+              onClick={() => {
+                setShowHelp(false);
+                setChoosing(true);
+              }}
             >
-              <span className="truncate">{t.title || shortUrl(t.url) || 'New page'}</span>
+              <GlobeIcon size={16} />
+              <span className="truncate">{browserLabel(profile, name)}</span>
+              <ChevronDownIcon size={14} />
             </button>
-          ))}
-        </nav>
+          )}
+          {hasTabs && (
+            <PreviewTabStrip
+              className="bot-browser-tabs"
+              label="Pages"
+              tabs={stripTabs}
+              activeId={activeTabId}
+              canReopen={false}
+              atCap={tabs.length >= BROWSER_MAX_TABS}
+              readOnly={!mine}
+              tabTitle={tabTitle}
+              menuItems={tabMenu}
+              icon={() => (
+                <span className="bot-browser-tab-icon" aria-hidden="true">
+                  <GlobeIcon size={13} />
+                  {color && <span className="bot-browser-tab-dot" />}
+                </span>
+              )}
+              onActivate={(id) => go({ action: 'show', tab: id })}
+              onNew={() => go({ action: 'new' })}
+              onMove={(id, to) => go({ action: 'move', tab: id, to })}
+              onCommand={tabCommand}
+            />
+          )}
+        </div>
+      )}
+      {choosing && (
+        <BrowserProfileDialog
+          threadId={threadId}
+          name={name}
+          busy={busy}
+          onClose={() => setChoosing(false)}
+          onSaved={(saved) => {
+            setChoosing(false);
+            setProfile(saved);
+            setAddress(null);
+            if (saved.current !== profile?.current) {
+              screen.current?.replaceChildren();
+              setPicture(false);
+              setState(null);
+            }
+            setVersion((v) => v + 1);
+          }}
+        />
+      )}
+      {clearing && (
+        <ConfirmDelete
+          hideTrigger
+          open
+          label="Clear site data"
+          heading={`Clear site data for ${clearing.origin}?`}
+          message={`This removes this website’s cookies and site data from ${profile ? browserLabel(profile, name) : 'the browser'} and closes its tabs. Other websites stay signed in.`}
+          confirmLabel="Clear site data"
+          onDismiss={() => setClearing(null)}
+          onConfirm={async () => {
+            await teamApi.browserGo(threadId, { action: 'clear', tab: clearing.id });
+            setClearing(null);
+          }}
+        />
       )}
       {state?.loading && (
         <div className="bot-browser-loading" role="progressbar" aria-label="Loading" />
@@ -329,11 +506,15 @@ export function BrowserPanel({
         threadId={threadId}
         state={state}
         mine={mine}
-        open={picture}
+        open={picture && !newPage}
         escStops={stoppable}
         name={name}
       >
-        <div ref={screen} className="bot-browser-picture" />
+        <div
+          ref={screen}
+          className="bot-browser-picture"
+          style={{ visibility: newPage ? 'hidden' : undefined }}
+        />
         {(working || state?.press) && !mine && picture && state?.pointer && (
           <PointerIcon
             className={`bot-browser-pointer${doing ? ' is-busy' : ''}`}
@@ -344,17 +525,47 @@ export function BrowserPanel({
           />
         )}
         {picture && state?.mark && <PageMark mark={state.mark} size={state} />}
-        {!picture && (
+        {(!picture || newPage) && (
           <div className="bot-browser-empty">
             <GlobeIcon width={32} height={32} />
-            <p>
-              {tabs.length
-                ? 'Loading the picture…'
-                : `No page is open. Ask ${name} to look something up, or take over and sign in to a website for it.`}
-            </p>
+            {!enabled ? (
+              <p>The browser is off for {name}. You can turn it on in the bot’s rules.</p>
+            ) : tabs.length && !newPage ? (
+              <p>Loading the picture…</p>
+            ) : mine && sites.length ? (
+              <>
+                <p>Type an address above or choose a site to sign in.</p>
+                <div
+                  className="bot-browser-sites"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onPointerUp={(e) => e.stopPropagation()}
+                >
+                  {sites.map(({ name, url }) => (
+                    <button
+                      type="button"
+                      className="btn"
+                      key={url}
+                      onClick={() => go({ action: 'go', url })}
+                    >
+                      {name}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : mine ? (
+              <p>Type a website address above.</p>
+            ) : (
+              <p>Ask {name} to open a website, or take over to sign in yourself.</p>
+            )}
           </div>
         )}
       </Screen>
+      {googleRefused && (
+        <div className="error-banner" role="alert">
+          Google declined this browser. Use another sign-in method the site offers.
+          {!isRemoteClient() && ' For Gmail or Drive, connect the app in Tools and other apps.'}
+        </div>
+      )}
       {error && (
         <div className="error-banner" role="alert">
           {error}
@@ -368,12 +579,23 @@ export function BrowserPanel({
         <p role={doing && !state?.yielded ? undefined : 'status'}>
           {state?.yielded && !mine ? (
             `${name} paused because you used the page. It looks again after a short quiet, or when you press Go on. Take over for longer, such as signing in.`
+          ) : mine ? (
+            <>
+              {origin ? (
+                <>
+                  You’re on <strong dir="ltr">{origin}</strong>.{' '}
+                </>
+              ) : (
+                'You have it. '
+              )}
+              {name} cannot see or use this page until you give it back.
+            </>
           ) : state?.asked ? (
             <>
               <strong>{name} asks:</strong> {state.asked}
             </>
-          ) : mine ? (
-            `You have it. ${name} cannot see or do anything here until you give it back.`
+          ) : !enabled ? (
+            `Website access is off for ${name}.`
           ) : doing ? (
             doing
           ) : working ? (
@@ -412,6 +634,7 @@ export function BrowserPanel({
           <button
             type="button"
             className={`btn${state?.asked && !question ? ' btn-primary' : ''}`}
+            disabled={!state || !enabled}
             onClick={() => give('owner')}
           >
             Take over
@@ -433,12 +656,13 @@ function Say({
   hidden: boolean;
   name: string;
   working: boolean;
-  onSay: (text: string, now: boolean) => Promise<void>;
+  onSay: (text: string, now: boolean, requestId: string) => Promise<void>;
 }) {
   const [text, setText] = useState('');
   const [interim, setInterim] = useState('');
   const [sending, setSending] = useState(false);
   const edits = useRef(0);
+  const pending = useRef<{ edit: number; now: boolean; id: string } | null>(null);
   const [error, setError] = useState('');
   const displayed = interim ? mergeSpoken(text, interim) : text;
   const send = async (now: boolean) => {
@@ -447,7 +671,10 @@ function Say({
     setError('');
     try {
       const submitted = edits.current;
-      await onSay(text, now);
+      if (pending.current?.edit !== submitted || pending.current.now !== now)
+        pending.current = { edit: submitted, now, id: crypto.randomUUID() };
+      await onSay(text, now, pending.current.id);
+      pending.current = null;
       if (edits.current === submitted) setText('');
     } catch (e) {
       setError((e as Error).message);
@@ -550,10 +777,21 @@ function PageMark({ mark, size }: { mark: BrowserMark; size: { width: number; he
   );
 }
 
+/** Show the actual site even when the narrow address field cuts it short or is being edited. */
+function siteOrigin(url: string): string {
+  try {
+    const site = new URL(url);
+    return site.protocol === 'https:' || site.protocol === 'http:' ? site.origin : '';
+  } catch {
+    return '';
+  }
+}
+
 /** Without what every address has; whole when it is about to be edited. */
 function shortUrl(url: string, whole = false): string {
   if (url === 'about:blank') return '';
-  return whole ? url : url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '');
+  // Keep plain HTTP visible, especially when a page is asking the owner to sign in.
+  return whole ? url : url.replace(/^https:\/\//, '').replace(/\/$/, '');
 }
 
 /** The picture of the page. In the owner's hands it takes the mouse, the finger and the keyboard. */
@@ -577,176 +815,23 @@ function Screen({
   children: ReactNode;
 }) {
   const box = useRef<HTMLDivElement>(null);
-  const keys = useRef<HTMLTextAreaElement>(null);
-  const [offerKeys, setOfferKeys] = useState(false);
-  const touch = useRef<{ x: number; y: number; lastX: number; lastY: number; moved: boolean }>(
-    null,
-  );
-  const press = useRef({ at: 0, x: 0, y: 0, count: 0 });
-  const moved = useRef(0);
-  // A new queue when the page changes hands, so a click posts to the route for who has it.
-  const queue = useMemo(
-    () =>
-      new InputQueue(
-        () => String(threadId),
-        (editable) => {
-          if (!matchMedia('(pointer: coarse)').matches) return;
-          setOfferKeys(editable);
-        },
-        (_id, events) => (mine ? teamApi.browserInput : teamApi.browserYield)(threadId, events),
-        // The page answers in the order it was asked, so one post travels at a time.
-        1,
-      ),
-    [mine, threadId],
-  );
   const size = state ?? { width: 1280, height: 800 };
-
-  const point = (x: number, y: number) =>
-    toStreamPoint(x, y, box.current!.getBoundingClientRect(), size);
-
-  const mouse = useCallback(
-    (
-      kind: 'down' | 'up' | 'move',
-      at: { x: number; y: number },
-      e: { button: number; buttons: number; modifiers: number; count: number },
-    ) =>
-      queue.push({
-        type: 'mouse',
-        kind,
-        ...at,
-        button: kind === 'move' ? 'none' : (BUTTONS[e.button] ?? 'left'),
-        buttons: e.buttons,
-        clickCount: kind === 'move' ? 0 : e.count,
-        modifiers: e.modifiers,
-      }),
-    [queue],
-  );
-  const countPress = (x: number, y: number) => {
-    const now = performance.now();
-    const last = press.current;
-    const again = now - last.at < 400 && Math.hypot(x - last.x, y - last.y) < 4;
-    press.current = { at: now, x, y, count: again ? Math.min(3, last.count + 1) : 1 };
-    return press.current.count;
-  };
-
-  // A wheel listener of React's cannot keep the page around it still.
   const { width, height } = size;
-  useEffect(() => {
-    const el = box.current;
-    if (!el || !mine) return;
-    const wheel = (e: WheelEvent) => {
-      e.preventDefault();
-      const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? height : 1;
-      queue.push({
-        type: 'wheel',
-        ...toStreamPoint(e.clientX, e.clientY, el.getBoundingClientRect(), { width, height }),
-        deltaX: e.deltaX * unit,
-        deltaY: e.deltaY * unit,
-        modifiers: modifiersOf(e),
-      });
-    };
-    el.addEventListener('wheel', wheel, { passive: false });
-    return () => el.removeEventListener('wheel', wheel);
-  }, [mine, queue, width, height]);
-
-  const down = (e: PointerEvent) => {
-    // A click or a key pauses the bot. Moving the pointer and scrolling do not.
-    if (!mine && !open) return;
-    e.preventDefault();
-    if (e.pointerType !== 'mouse') {
-      touch.current = {
-        x: e.clientX,
-        y: e.clientY,
-        lastX: e.clientX,
-        lastY: e.clientY,
-        moved: false,
-      };
-      return;
-    }
-    keys.current?.focus({ preventScroll: true });
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    mouse('down', point(e.clientX, e.clientY), {
-      button: e.button,
-      buttons: e.buttons,
-      modifiers: modifiersOf(e),
-      count: countPress(e.clientX, e.clientY),
-    });
-  };
-  const move = (e: PointerEvent) => {
-    if (!mine) {
-      const t = touch.current;
-      if (!t || e.pointerType === 'mouse') return;
-      if (!t.moved && Math.hypot(e.clientX - t.x, e.clientY - t.y) < TAP_PX) return;
-      t.moved = true;
-      return;
-    }
-    if (e.pointerType === 'mouse') {
-      if (!e.buttons && performance.now() - moved.current < MOVE_EVERY_MS) return;
-      moved.current = performance.now();
-      mouse('move', point(e.clientX, e.clientY), {
-        button: 0,
-        buttons: e.buttons,
-        modifiers: modifiersOf(e),
-        count: 0,
-      });
-      return;
-    }
-    const t = touch.current;
-    if (!t || (!t.moved && Math.hypot(e.clientX - t.x, e.clientY - t.y) < TAP_PX)) return;
-    t.moved = true;
-    const scale = size.height / Math.max(1, box.current!.clientHeight);
-    queue.push({
-      type: 'wheel',
-      ...point(t.x, t.y),
-      deltaX: (t.lastX - e.clientX) * scale,
-      deltaY: (t.lastY - e.clientY) * scale,
-      modifiers: 0,
-    });
-    t.lastX = e.clientX;
-    t.lastY = e.clientY;
-  };
-  const up = (e: PointerEvent) => {
-    if (!mine && !open) return;
-    if (e.pointerType === 'mouse') {
-      mouse('up', point(e.clientX, e.clientY), {
-        button: e.button,
-        buttons: e.buttons,
-        modifiers: modifiersOf(e),
-        count: press.current.count || 1,
-      });
-      return;
-    }
-    const t = touch.current;
-    touch.current = null;
-    if (!t || t.moved) return;
-    const at = point(t.x, t.y);
-    const count = countPress(t.x, t.y);
-    mouse('move', at, { button: 0, buttons: 0, modifiers: 0, count: 0 });
-    mouse('down', at, { button: 0, buttons: 1, modifiers: 0, count });
-    mouse('up', at, { button: 0, buttons: 0, modifiers: 0, count });
-  };
-
-  const key = (kind: 'down' | 'up') => (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Escape' && escStops) return;
-    const command = (e.ctrlKey || e.metaKey) && !e.altKey;
-    // Letters come through the field's own input, which phones and other writing systems need.
-    if (e.key.length === 1 && !command) return;
-    if (['Unidentified', 'Process', 'Dead'].includes(e.key) || e.nativeEvent.isComposing) return;
-    if (command && e.key.toLowerCase() === 'v') return; // Its text comes as a paste.
-    if (kind === 'down') e.preventDefault();
-    e.stopPropagation();
-    queue.push({
-      type: 'key',
-      kind,
-      key: e.key,
-      code: e.code,
-      keyCode: e.keyCode,
-      modifiers: modifiersOf(e),
-    });
-  };
-  const type = (text: string) => {
-    if (text) queue.push({ type: 'text', text: text.slice(0, 10_000) });
-  };
+  const active = state?.tabs.find((item) => item.active);
+  const tab = active && state ? state.inputId : null;
+  const input = useBrowserInput({
+    box,
+    id: useCallback(() => tab, [tab]),
+    size: useCallback(() => ({ width, height }), [width, height]),
+    send: useCallback(
+      (page, events) =>
+        (mine ? teamApi.browserInput : teamApi.browserYield)(threadId, events, page),
+      [mine, threadId],
+    ),
+    mode: !open ? 'idle' : mine ? 'owner' : 'watch',
+    atOnce: 1,
+    escStops,
+  });
 
   return (
     <div className="bot-browser-stage">
@@ -754,49 +839,20 @@ function Screen({
         ref={box}
         className={`bot-browser-screen${mine ? ' is-mine' : open ? ' is-open' : ''}`}
         style={{ aspectRatio: `${size.width} / ${size.height}` }}
-        onPointerDown={down}
-        onPointerMove={move}
-        onPointerUp={up}
-        onPointerCancel={() => (touch.current = null)}
-        onContextMenu={(e) => (mine || open) && e.preventDefault()}
+        {...input.pointer}
       >
         {children}
-        {(mine || open) && (
+        {open && (
           <textarea
-            ref={keys}
+            key={tab}
             className="bot-browser-keys"
             aria-label={`Type into the page of ${name}`}
-            autoCapitalize="none"
-            autoCorrect="off"
-            autoComplete="off"
-            spellCheck={false}
-            onKeyDown={key('down')}
-            onKeyUp={key('up')}
-            onInput={(e) => {
-              if ((e.nativeEvent as InputEvent).isComposing) return;
-              type(e.currentTarget.value);
-              e.currentTarget.value = '';
-            }}
-            onCompositionEnd={(e) => {
-              type(e.currentTarget.value);
-              e.currentTarget.value = '';
-            }}
-            onPaste={(e: ClipboardEvent) => {
-              e.preventDefault();
-              type(e.clipboardData.getData('text/plain'));
-            }}
+            {...input.keys}
           />
         )}
       </div>
-      {(mine || open) && offerKeys && (
-        <button
-          type="button"
-          className="btn bot-browser-type"
-          onClick={() => {
-            keys.current?.focus({ preventScroll: true });
-            setOfferKeys(false);
-          }}
-        >
+      {input.offerKeys && (
+        <button type="button" className="btn bot-browser-type" onClick={input.showKeyboard}>
           Open the keyboard
         </button>
       )}

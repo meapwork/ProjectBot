@@ -25,12 +25,14 @@ export function StartOn({
   choice: StartChoice;
   onChange: (choice: StartChoice) => void;
 }) {
-  const models = useModels(providerId);
-  const logins = loginOptions(useAccounts(), providerId, choice.accountId);
+  const models = useModels(providerId, choice.accountId);
+  const accounts = useAccounts();
+  const logins = loginOptions(accounts, providerId, choice.accountId);
   return (
     <>
       <Dropdown
         label="Model"
+        placeholder="Choose a model"
         value={choice.model ?? ''}
         options={modelOptions(models, choice.model)}
         onChange={(model) => onChange({ ...choice, model: model || null })}
@@ -38,7 +40,12 @@ export function StartOn({
       {logins && (
         <Dropdown
           label="Login"
-          value={loginValue(choice.accountId)}
+          value={loginValue(
+            choice.accountId,
+            accounts.find((p) => p.providerId === providerId),
+            choice.model,
+          )}
+          placeholder="Choose an account"
           options={logins}
           onChange={(value) => onChange({ ...choice, accountId: loginFrom(value) })}
         />

@@ -48,7 +48,18 @@ async function waitFor<T>(
 describe('recipeFor', () => {
   it("only ever runs the app's own installer, into the app's own folder", () => {
     const root = path.resolve('some-data/tools');
-    for (const id of ['claude', 'codex', 'grok', 'opencode', 'antigravity']) {
+    for (const id of [
+      'claude',
+      'codex',
+      'grok',
+      'opencode',
+      'antigravity',
+      'muse',
+      'copilot',
+      'cline',
+      'devin',
+      'mistral',
+    ]) {
       for (const os of ['win32', 'darwin', 'linux']) {
         const { command } = recipeFor(getProvider(id)!, os, root)!;
         expect(command[0]).toBe(NODE);

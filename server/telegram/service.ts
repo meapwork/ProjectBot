@@ -8,6 +8,7 @@ import type { VaultKey } from '../vault/key.js';
 // Opt-in outbound HTTPS long-polling bridge to a single paired private Telegram chat (docs/TELEGRAM.md).
 // Nothing opens a listening port. Approvals stay in ProjectBot; Telegram only relays messages and replies.
 
+const WAITING_KEY = 'telegram_waiting';
 const SETTINGS_KEY = 'telegram_bridge';
 const TOKEN_ABOUT = 'telegram|token';
 const TOKEN_FORMAT = /^\d+:[A-Za-z0-9_-]{20,}$/;
@@ -59,6 +60,10 @@ interface PendingReply {
   botName: string;
   threadId: number;
   notifiedAsk: boolean;
+  /** Of the message: after an old backup was put back, its number may belong to another one. */
+  sentAt: string;
+  /** The chat was told of the stop when it asked for it. */
+  toldStop?: boolean;
 }
 
 interface BotOption {
@@ -100,7 +105,7 @@ export class TelegramBridge {
   private readonly clock: () => number;
   private readonly pollTimeoutSec: number;
   private pairing: { code: string; expiresAt: number; wrong: number } | null = null;
-  private readonly pending = new Map<number, PendingReply>();
+  private readonly pending: Map<number, PendingReply>;
   private error: string | null = null;
   private loopAbort: AbortController | null = null;
   private replyTimer: ReturnType<typeof setInterval> | null = null;
@@ -112,6 +117,7 @@ export class TelegramBridge {
     private readonly key: Pick<VaultKey, 'seal' | 'open'>,
     options: { fetchFn?: typeof fetch; clock?: () => number; pollTimeoutSec?: number } = {},
   ) {
+    this.pending = new Map(getSetting<[number, PendingReply][]>(db, WAITING_KEY) ?? []);
     this.fetchFn = options.fetchFn ?? fetch;
     this.clock = options.clock ?? Date.now;
     this.pollTimeoutSec = options.pollTimeoutSec ?? 25;
@@ -124,6 +130,11 @@ export class TelegramBridge {
 
   private save(next: StoredTelegram): void {
     setSetting(this.db, SETTINGS_KEY, next);
+  }
+
+  /** What the chat still waits for outlives a restart of the app. */
+  private keepPending(): void {
+    setSetting(this.db, WAITING_KEY, [...this.pending]);
   }
 
   private activePairing() {
@@ -217,6 +228,7 @@ export class TelegramBridge {
     this.save(next);
     if (tokenChanged) {
       this.pending.clear();
+      this.keepPending();
       this.pairing = { code: newCode(), expiresAt: this.clock() + PAIR_TTL_MS, wrong: 0 };
     }
     this.stop();
@@ -237,6 +249,7 @@ export class TelegramBridge {
     this.save({ ...s, chatId: null, userId: null, chatLabel: null, pairedAt: null });
     this.pairing = null;
     this.pending.clear();
+    this.keepPending();
     return this.status();
   }
 
@@ -244,6 +257,7 @@ export class TelegramBridge {
     this.stop();
     this.pairing = null;
     this.pending.clear();
+    this.keepPending();
     this.error = null;
     this.save({ ...EMPTY });
     return this.status();
@@ -291,18 +305,31 @@ export class TelegramBridge {
     const teams = this.team.teams();
     for (const [messageId, entry] of [...this.pending]) {
       const m = this.team.store.message(messageId);
-      if (!m) {
+      if (!m || m.created_at !== entry.sentAt) {
         this.pending.delete(messageId);
+        this.keepPending();
         continue;
       }
-      if (m.status === 'completed' || m.status === 'failed' || m.status === 'cancelled') {
+      // It goes on as a new message.
+      const again = m.again_id === null ? undefined : this.team.store.message(m.again_id);
+      if (again) {
         this.pending.delete(messageId);
+        this.pending.set(again.id, { ...entry, sentAt: again.created_at, toldStop: false });
+        this.keepPending();
+        continue;
+      }
+      if (['completed', 'failed', 'cancelled', 'interrupted'].includes(m.status)) {
+        this.pending.delete(messageId);
+        this.keepPending();
+        if (m.status === 'interrupted' && entry.toldStop) continue;
         const body =
           m.status === 'completed'
             ? m.answer?.trim() || '(No text reply)'
             : m.status === 'failed'
               ? `Could not finish: ${m.reason || 'error'}`
-              : 'Stopped.';
+              : m.status === 'interrupted' && m.reason
+                ? `Stopped: ${m.reason}`
+                : 'Stopped.';
         await this.sendText(token, entry.chatId, `${entry.botName}:\n${body}`).catch(
           () => undefined,
         );
@@ -315,6 +342,7 @@ export class TelegramBridge {
           .find((t) => t.id === entry.threadId);
         if (thread && (thread.asks.length > 0 || thread.browser?.asked || thread.desktop?.asked)) {
           entry.notifiedAsk = true;
+          this.keepPending();
           await this.sendText(
             token,
             entry.chatId,
@@ -424,6 +452,9 @@ export class TelegramBridge {
         return;
       }
       await this.team.stopTurn(active.mainThreadId).catch(() => undefined);
+      for (const entry of this.pending.values())
+        if (entry.threadId === active.mainThreadId) entry.toldStop = true;
+      this.keepPending();
       await this.sendText(token, chatId, `Stopped ${active.name}.`);
       return;
     }
@@ -461,7 +492,9 @@ export class TelegramBridge {
         botName: target.name,
         threadId: target.mainThreadId,
         notifiedAsk: false,
+        sentAt: sent.createdAt,
       });
+      this.keepPending();
       this.watchReplies();
     } catch (e) {
       await this.sendText(

@@ -51,35 +51,109 @@
 }
 
 /* AI tools: a row for each, and a page behind it. */
+.tools-panel {
+  container: tools / inline-size;
+}
 .tool-list,
 .accounts-list {
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.tool-list-title {
-  margin: 16px 0 4px;
+.limit-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: var(--text-sm);
+}
+.limit-controls .segmented button {
+  min-height: var(--control-h-sm);
+}
+.tools-panel:has(.login-limits) .limit-controls {
+  position: sticky;
+  top: var(--stuck-top, 0px);
+  z-index: 1;
+  margin: -4px -10px 2px;
+  padding: 4px 10px;
+  background: var(--surface);
+}
+.tools-panel:has(.login-limits) .tool-row {
+  scroll-margin-top: calc(var(--stuck-top, 0px) + 56px);
+}
+.limit-controls .segmented button[aria-pressed='true'] {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-card);
+}
+.limit-controls .segmented button[aria-pressed='false']:hover {
+  background: var(--fill);
+  color: var(--text);
+}
+.limit-controls .btn {
+  background: transparent;
   color: var(--text-2);
-  font-size: 13px;
-  font-weight: 600;
+}
+.limit-controls .btn:hover {
+  background: var(--fill);
+  color: var(--text);
 }
 .tool-row,
 .tool-setting {
   display: flex;
   align-items: center;
   gap: 12px;
-  min-height: 60px;
-  padding: 8px 0;
+  min-height: 48px;
+  padding: 6px 0;
 }
 .tool-row {
-  margin: 0 -8px;
-  padding: 8px;
+  margin: 0 -10px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
   border-radius: var(--radius);
   color: var(--text);
   text-decoration: none;
+  transition:
+    background var(--motion-fast),
+    border-color var(--motion-fast);
 }
-.tool-row:hover {
-  background: var(--surface-hover);
+.tool-meters {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 12px;
+  width: min(45%, 216px);
+}
+.tool-meters:has(> :only-child) {
+  /* A single limit can be named "On-demand" or "Monthly". Keep its bar below the label. */
+  width: min(48%, 144px);
+}
+.tool-meter {
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.tool-meter .plan-usage-line {
+  justify-content: space-between;
+  gap: 4px;
+}
+.tool-meter .num {
+  color: var(--text);
+}
+.login-unknown {
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.tool-list + .tool-list {
+  border-top: 1px solid var(--border);
+}
+.tool-row:hover,
+.tool-row:focus-visible {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  color: var(--text);
+  text-decoration: none;
 }
 .tool-row > svg,
 .tool-row > .badge,
@@ -88,12 +162,38 @@
 }
 .tool-chevron {
   color: var(--text-2);
+  transition:
+    color var(--motion-fast),
+    transform var(--motion-fast);
+}
+.tool-row:hover .tool-chevron,
+.tool-row:focus-visible .tool-chevron {
+  color: var(--text);
+  transform: translateX(2px);
 }
 .tool-list > li + li,
 .tool-setting + .tool-setting,
 .accounts-list > li,
 .tool-setting + .accounts-list {
   border-top: 1px solid var(--border);
+  transition: border-color var(--motion-fast);
+}
+.tool-list > li + li:has(> .tool-row:hover),
+.tool-list > li + li:has(> .tool-row:focus-visible),
+.tool-list > li:has(> .tool-row:hover) + li,
+.tool-list > li:has(> .tool-row:focus-visible) + li {
+  border-top-color: transparent;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tool-row,
+  .tool-chevron,
+  .tool-list > li + li {
+    transition: none;
+  }
+  .tool-row:hover .tool-chevron,
+  .tool-row:focus-visible .tool-chevron {
+    transform: none;
+  }
 }
 .tool-setting + .accounts-list > li:first-child,
 .accounts-note + .accounts-list > li:first-child {
@@ -106,11 +206,33 @@
   overflow-wrap: anywhere;
 }
 .tool-words > b {
-  font-weight: 600;
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+}
+.account-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.account-title > b {
+  font-weight: var(--weight-medium);
+}
+.account-title > .badge {
+  max-width: 100%;
+}
+.account-title > .badge.truncate {
+  display: inline;
+  height: auto;
+  border-radius: var(--radius);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 20px;
 }
 .tool-words > .muted {
-  font-size: 13px;
-  line-height: 19px;
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
 }
 .tool-words > :empty {
   display: none;
@@ -166,6 +288,27 @@
   border-radius: var(--radius-pill);
 }
 @media (max-width: 600px) {
+  .accounts-list .tool-setting {
+    flex-wrap: wrap;
+    gap: 6px 8px;
+  }
+  .accounts-list .tool-words {
+    flex-basis: min(170px, 100%);
+  }
+  .accounts-list .accounts-more {
+    margin-left: auto;
+  }
+  .accounts-list .tool-setting:has(> .account-verify) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .account-verify {
+    grid-column: 1;
+    justify-self: start;
+  }
+  .account-verify + .accounts-more {
+    grid-area: 1 / 2;
+  }
   /* The version needs its line more than its buttons do. */
   .tool-setting:has(> .tool-actions) {
     flex-wrap: wrap;
@@ -210,35 +353,99 @@ input[role='switch']:disabled {
 }
 
 /* The model menu of a chat, as a field that always says its choice. */
-.new-bots-model {
-  padding-block: 4px;
+.tool-search {
+  width: 100%;
+  margin-bottom: 12px;
 }
-.new-bots-model .tool-setting {
-  position: relative;
+.defaults-projects {
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+  padding: 6px 0 2px;
 }
-.new-bots-model .model-button {
-  max-width: 100%;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  color: var(--text);
+@media (max-width: 768px), (pointer: coarse) {
+  .limit-controls .segmented button,
+  .limit-controls .btn {
+    min-height: 40px;
+  }
 }
-.new-bots-model .model-name,
-.new-bots-model .model-effort {
-  display: inline;
-}
-@media (max-width: 600px) {
-  .new-bots-model .tool-setting {
+@container tools (width < 500px) {
+  .tool-row {
     flex-wrap: wrap;
+    gap: 8px;
+    margin-inline: -6px;
+    padding-inline: 6px;
   }
-  .new-bots-model .tool-words {
-    flex-basis: 100%;
+  .tool-meters {
+    gap: 8px;
   }
-  .new-bots-model .model-panel {
-    right: 0;
-    left: 0;
+  .tool-meter {
+    font-size: var(--text-xs);
   }
-  /* The effort below it stays above the tab bar. */
-  .new-bots-model .model-list {
-    max-height: 32dvh;
+  .tool-row > .badge ~ :is(.tool-meters, .login-unknown) {
+    order: 3;
+    width: calc(100% - 28px);
+    margin-left: 28px;
+  }
+  .limit-controls .segmented button {
+    padding-inline: 8px;
+  }
+}
+/* Phones also have a plan sheet that shows what is left. Keep "used" beside each
+   percentage here, even when the two windows have to share a narrow column. */
+@container tools (width < 400px) {
+  .tool-count {
+    display: none;
+  }
+  .tool-meters {
+    grid-auto-flow: row;
+    gap: 2px;
+  }
+  .tool-meter:not(:only-child) {
+    display: grid;
+    grid-template-columns: 24px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px;
+    line-height: 16px;
+  }
+  .tool-meter:not(:only-child) .plan-usage-line {
+    display: contents;
+  }
+  .tool-meter:not(:only-child) .plan-usage-bar {
+    grid-column: 2;
+    grid-row: 1;
+    margin-top: 0;
+  }
+}
+@container tools (width < 330px) {
+  .limit-controls .btn {
+    width: 40px;
+    padding: 0;
+  }
+  .limit-controls .btn span {
+    display: none;
+  }
+}
+.accounts-wait {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.accounts-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--border-2);
+  border-top-color: var(--text);
+  border-radius: 50%;
+  animation: accounts-spin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+@keyframes accounts-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .accounts-spinner {
+    animation: none;
   }
 }

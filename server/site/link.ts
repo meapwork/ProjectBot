@@ -1,20 +1,19 @@
 import { generateKeyPairSync } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
-import path from 'node:path';
 import { SITE_LINK_NAME_MAX, type SiteLinkStatus } from '../../shared/siteLink.js';
 import type { Db } from '../db.js';
 import { getSetting, setSetting } from '../store.js';
+import { appVersion } from '../version.js';
 import type { VaultKey } from '../vault/key.js';
 
-// This computer in the owner's account at projectbot.me (docs/WEB-APP.md). Linking starts here: this computer
-// shows a code, the owner types it on the site, and this computer asks once more before it belongs to the account.
+// This computer in the owner's account at projectbot.me (docs/WEB-APP.md). Signing in starts here, opens the
+// account page in the browser, and connects this computer automatically once confirmed there. No pairing codes.
 // Everything goes out from here. Nothing on this computer is opened to anybody by it.
 
 export const SITE_LINK_KEY = 'site_link';
 const ABOUT_KEY = 'site-link:key';
 const ABOUT_IDENTITY = 'site-link:identity';
-const POLL_MS = 3_000;
+const POLL_MS = 1_500;
 const PING_MS = 2 * 60_000;
 const ANSWER_MS = 15_000;
 
@@ -35,13 +34,15 @@ const EMPTY: Stored = {
   linkedAt: null,
 };
 interface Pending {
-  code: string;
+  token: string;
   poll: string;
   page: string;
   expiresAt: number;
-  /** Set once somebody signed in typed the code. */
+  /** Set once confirmed on the account page. */
   email: string | null;
   identity: string;
+  /** Whether to enable opening from the site automatically once signed in. */
+  open: boolean;
 }
 
 export class SiteLinkError extends Error {
@@ -62,22 +63,6 @@ export function siteAddress(wanted = process.env.PROJECTBOT_ACCOUNT_URL): string
   return url.protocol === 'https:' || (url.protocol === 'http:' && here) ? url.origin : fallback;
 }
 
-function appVersion(): string {
-  let dir = import.meta.dirname;
-  for (let i = 0; i < 4; i++) {
-    const file = path.join(dir, 'package.json');
-    if (existsSync(file)) {
-      try {
-        const pkg = JSON.parse(readFileSync(file, 'utf8')) as { name?: string; version?: string };
-        if (pkg.name === 'projectbot' && pkg.version) return pkg.version;
-      } catch {
-        // The next folder up.
-      }
-    }
-    dir = path.dirname(dir);
-  }
-  return '0';
-}
 const PLATFORMS: Record<string, string> = { win32: 'Windows', darwin: 'Mac', linux: 'Linux' };
 
 export class SiteLink {
@@ -87,9 +72,11 @@ export class SiteLink {
   private pollTimer?: ReturnType<typeof setTimeout>;
   private pingTimer?: ReturnType<typeof setInterval>;
   private stopped = false;
-  /** Set by what opens this computer from the site (open.ts): whether that is on, and a call when the link changes. */
+  /** Set by what opens this computer from the site (open.ts): whether that is on, and calls when the link changes. */
   opens: (() => boolean) | null = null;
   changed: (() => void) | null = null;
+  onLinked: ((open: boolean) => Promise<void> | void) | null = null;
+  private finishing = false;
   /** The site said that it passes webhooks on. */
   hooks = false;
   readonly site: string;
@@ -163,15 +150,14 @@ export class SiteLink {
     const s = this.load();
     if (this.pending && this.clock() > this.pending.expiresAt) {
       this.pending = null;
-      this.problem = 'The code ran out before it was used. Start again.';
+      this.problem = 'The sign-in request expired before it finished. Start again.';
     }
     const p = this.pending;
     const linked = !!s.keySealed;
     return {
       site: this.site,
       state: linked ? 'linked' : p ? (p.email ? 'approved' : 'waiting') : 'off',
-      code: !linked && p ? p.code : null,
-      page: !linked && p ? p.page : null,
+      connectUrl: !linked && p ? `${p.page}#connect=${p.token}` : null,
       expiresAt: !linked && p ? new Date(p.expiresAt).toISOString() : null,
       email: linked ? s.email : (p?.email ?? null),
       name: linked ? s.name : null,
@@ -181,10 +167,10 @@ export class SiteLink {
     };
   }
 
-  /** Shows a code for the site. `name` is what this computer is called in the account. */
-  async begin(name?: string): Promise<SiteLinkStatus> {
+  /** Starts account sign-in for this computer. `name` is what this computer is called in the account. */
+  async begin(name?: string, options?: { open?: boolean }): Promise<SiteLinkStatus> {
     if (this.load().keySealed)
-      throw new SiteLinkError(409, 'This computer is linked already. Unlink it first.');
+      throw new SiteLinkError(409, 'This computer is signed in already. Sign out first.');
     const called = (name?.trim() || os.hostname() || 'My computer').slice(0, SITE_LINK_NAME_MAX);
     // A key of this computer's own. The site gets the public half, for the connection that comes later.
     const pair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
@@ -196,7 +182,7 @@ export class SiteLink {
     });
     if (
       status !== 200 ||
-      typeof said.code !== 'string' ||
+      typeof said.token !== 'string' ||
       typeof said.poll !== 'string' ||
       typeof said.expiresAt !== 'number'
     )
@@ -204,41 +190,58 @@ export class SiteLink {
         502,
         status === 404 || status === 503
           ? 'Accounts are not open on the site yet. Try again later.'
-          : SiteLink.why(said, 'The site did not give a code'),
+          : SiteLink.why(said, 'The site could not start sign-in'),
       );
+    const page =
+      typeof said.page === 'string' && said.page.startsWith(`${this.site}/`)
+        ? said.page
+        : `${this.site}/app`;
     this.pending = {
-      code: said.code,
+      token: said.token,
       poll: said.poll,
-      page: `${this.site}/link`,
+      page,
       expiresAt: said.expiresAt,
       email: null,
       identity: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+      open: options?.open ?? true,
     };
     this.problem = null;
     this.watch();
     return this.status();
   }
 
-  /** Asks the site every few seconds whether somebody typed the code. */
+  /** Polls the site and connects automatically as soon as this computer is confirmed on the account page. */
   private watch(): void {
     clearTimeout(this.pollTimer);
     const p = this.pending;
-    if (!p || p.email || this.stopped) return;
+    if (!p || this.stopped) return;
     this.pollTimer = setTimeout(() => {
       void (async () => {
         if (this.pending !== p) return;
         try {
-          const { status, said } = await this.ask('POST', '/api/link/poll', { poll: p.poll });
-          if (this.pending !== p) return;
-          if (status === 410) {
-            this.pending = null;
-            this.problem = 'The code ran out before it was used. Start again.';
+          if (!p.email) {
+            const { status, said } = await this.ask('POST', '/api/link/poll', { poll: p.poll });
+            if (this.pending !== p) return;
+            if (status === 410) {
+              this.pending = null;
+              this.problem = 'The sign-in request expired before it finished. Start again.';
+              return;
+            }
+            if (status === 200 && said.state === 'approved' && typeof said.email === 'string')
+              p.email = said.email.slice(0, 254);
+          }
+          if (p.email && this.pending === p) {
+            await this.complete(p);
             return;
           }
-          if (status === 200 && said.state === 'approved' && typeof said.email === 'string')
-            p.email = said.email.slice(0, 254);
-        } catch {
-          // The next round asks again.
+        } catch (e) {
+          if (this.pending !== p) return;
+          if (e instanceof SiteLinkError && e.status === 409) {
+            this.pending = null;
+            this.problem = e.message;
+            return;
+          }
+          // Transient network/server error: try again on the next tick.
         }
         this.watch();
       })();
@@ -246,34 +249,54 @@ export class SiteLink {
     this.pollTimer.unref?.();
   }
 
-  /** The owner's yes on this computer, to the account whose address it shows. */
-  async confirm(): Promise<SiteLinkStatus> {
-    const p = this.pending;
-    if (!p?.email) throw new SiteLinkError(409, 'Nobody has typed the code on the site yet');
-    const { status, said } = await this.ask('POST', '/api/link/finish', { poll: p.poll });
-    if (status !== 200 || typeof said.key !== 'string') {
-      if (status === 410) this.pending = null;
-      throw new SiteLinkError(502, SiteLink.why(said, 'The site did not finish the link'));
+  private async complete(p: Pending): Promise<void> {
+    if (this.finishing) return;
+    this.finishing = true;
+    try {
+      const { status, said } = await this.ask('POST', '/api/link/finish', { poll: p.poll });
+      if (this.pending !== p) return;
+      if (status !== 200 || typeof said.key !== 'string') {
+        if (status === 409 || status === 410) this.pending = null;
+        throw new SiteLinkError(
+          status === 409 ? 409 : 502,
+          SiteLink.why(said, 'The site did not finish signing in'),
+        );
+      }
+      const stored: Stored = {
+        keySealed: (await this.key.seal(said.key, ABOUT_KEY)).toString('base64'),
+        identitySealed: (await this.key.seal(p.identity, ABOUT_IDENTITY)).toString('base64'),
+        email: typeof said.email === 'string' ? said.email : p.email,
+        name: typeof said.name === 'string' ? said.name : null,
+        linkedAt: new Date(this.clock()).toISOString(),
+      };
+      setSetting(this.db, SITE_LINK_KEY, stored);
+      this.pending = null;
+      this.problem = null;
+      this.lastSeen = this.clock();
+      try {
+        await this.onLinked?.(p.open);
+      } catch (e) {
+        console.warn('[site]', (e as Error).message);
+      }
+      this.beat();
+      this.changed?.();
+      // Tells what the site can do besides, such as passing webhooks on.
+      void this.ping();
+    } finally {
+      this.finishing = false;
     }
-    const stored: Stored = {
-      keySealed: (await this.key.seal(said.key, ABOUT_KEY)).toString('base64'),
-      identitySealed: (await this.key.seal(p.identity, ABOUT_IDENTITY)).toString('base64'),
-      email: typeof said.email === 'string' ? said.email : p.email,
-      name: typeof said.name === 'string' ? said.name : null,
-      linkedAt: new Date(this.clock()).toISOString(),
-    };
-    setSetting(this.db, SITE_LINK_KEY, stored);
-    this.pending = null;
-    this.problem = null;
-    this.lastSeen = this.clock();
-    this.beat();
-    this.changed?.();
-    // Tells what the site can do besides, such as passing webhooks on.
-    void this.ping();
+  }
+
+  /** Completes a confirmed sign-in immediately if not finished yet. */
+  async confirm(): Promise<SiteLinkStatus> {
+    if (this.load().keySealed) return this.status();
+    const p = this.pending;
+    if (!p?.email) throw new SiteLinkError(409, 'Finish signing in on the site first.');
+    await this.complete(p);
     return this.status();
   }
 
-  /** Takes the code back before it was used. */
+  /** Cancels a pending sign-in request. */
   cancel(): SiteLinkStatus {
     clearTimeout(this.pollTimer);
     this.pending = null;

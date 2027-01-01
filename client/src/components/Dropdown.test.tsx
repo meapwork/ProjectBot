@@ -4,6 +4,29 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Dropdown } from './Dropdown';
 afterEach(cleanup);
+it('can align with the end of a row and stops above the phone navigation', () => {
+  render(
+    <div className="app-main">
+      <Dropdown
+        label="Access"
+        align="end"
+        value="edit"
+        onChange={() => {}}
+        options={[{ value: 'edit', label: 'Edit files' }]}
+      />
+    </div>,
+  );
+  const trigger = screen.getByRole('button', { name: 'Access' });
+  const page = trigger.closest('.app-main')!;
+  vi.spyOn(page, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 52, 390, 592));
+  vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(new DOMRect(260, 308, 104, 40));
+  fireEvent.click(trigger);
+  const menu = screen.getByRole('listbox').parentElement!;
+  expect(menu.style.right).toBe('0px');
+  expect(menu.style.left).toBe('auto');
+  expect(menu.style.maxHeight).toBe('284px');
+});
+
 it('keeps multi-select open, toggles choices, summarizes and clears them', () => {
   function Filter() {
     const [values, setValues] = useState<string[]>([]);
@@ -199,4 +222,75 @@ it('leaves a dialog only when the dialog has no room for the list', () => {
   expect(list.style).toMatchObject({ position: 'fixed', top: '344px', minWidth: '380px' });
   for (const spy of [matches, height, rect]) spy.mockRestore();
   Reflect.deleteProperty(HTMLElement.prototype, 'showPopover');
+});
+
+it('returns focus after the login list closes so a disappearing option cannot take it back', () => {
+  render(
+    <dialog open>
+      <div className="model-panel">
+        <Dropdown
+          label="Login"
+          value={1}
+          onChange={() => {}}
+          options={[
+            { value: 1, label: 'Studio' },
+            { value: 2, label: 'Garden' },
+          ]}
+        />
+      </div>
+    </dialog>,
+  );
+  const trigger = screen.getByRole('button', { name: 'Login' });
+  fireEvent.click(trigger);
+  const option = screen.getByRole('button', { name: 'Garden' });
+  const expanded: (string | null)[] = [];
+  trigger.addEventListener('focus', () => expanded.push(trigger.getAttribute('aria-expanded')));
+  fireEvent.mouseMove(option);
+  fireEvent.click(option);
+  expect(expanded).toEqual(['false']);
+  expect(document.activeElement).toBe(trigger);
+});
+
+it('floats a nested list even with room in the outer dialog and tracks the scrolling picker', () => {
+  const show = vi.fn();
+  Object.assign(HTMLElement.prototype, { showPopover: show });
+  const real = HTMLElement.prototype.matches;
+  const matches = vi.spyOn(HTMLElement.prototype, 'matches').mockImplementation(function (
+    this: HTMLElement,
+    selector: string,
+  ) {
+    return selector !== ':popover-open' && real.call(this, selector);
+  });
+  try {
+    render(
+      <dialog open>
+        <div className="model-panel" role="dialog">
+          <Dropdown
+            label="Login"
+            value={1}
+            onChange={() => {}}
+            options={[{ value: 1, label: 'Studio' }]}
+          />
+        </div>
+      </dialog>,
+    );
+    const button = screen.getByRole('button', { name: 'Login' });
+    const bounds = vi.spyOn(button, 'getBoundingClientRect');
+    bounds.mockReturnValue(new DOMRect(800, 350, 170, 32));
+    fireEvent.click(button);
+    const list = screen.getByRole('listbox').parentElement!;
+    expect(show).toHaveBeenCalled();
+    expect(list.style).toMatchObject({ position: 'fixed', top: '386px' });
+    vi.spyOn(list, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 120));
+    bounds.mockReturnValue(new DOMRect(800, 300, 170, 32));
+    fireEvent.scroll(button.closest('.model-panel')!);
+    expect(list.style.top).toBe('336px');
+    expect(list.style.left).toBe(`${window.innerWidth - 8 - 360}px`);
+    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' });
+    expect(document.activeElement).toBe(button);
+    expect(screen.queryByRole('listbox')).toBeNull();
+  } finally {
+    matches.mockRestore();
+    Reflect.deleteProperty(HTMLElement.prototype, 'showPopover');
+  }
 });

@@ -11,6 +11,8 @@ static class Fixture {
         int added = 0;
         var said = new Label { Text = "Nothing yet", Name = "said", Left = 20, Top = 10, Width = 440 };
         Func<string, int, Button> button = (t, y) => { var b = new Button { Text = t, Left = 20, Top = y, Width = 200 }; f.Controls.Add(b); return b; };
+        var icon = new Button { Left = 240, Top = 260, Width = 30, TabStop = false, AccessibleDescription = "Details" };
+        f.Controls.Add(icon);
         button("Add", 40).Click += (s, e) => said.Text = "Added " + (++added);
         button("Delete all", 75).Click += (s, e) => said.Text = "Deleted";
         button("Ask", 110).Click += (s, e) => { var r = MessageBox.Show(f, "Send the report to everybody?", "Report", MessageBoxButtons.YesNo); said.Text = "Answered " + r; };

@@ -6,13 +6,17 @@ import { BOT_LISTINGS } from '../../../shared/marketplace';
 import type { SpecialistRun } from '../../../shared/specialists';
 import {
   DEFAULT_RULES,
+  OWN_LOGIN,
   type TeamAgent,
   type TeamDelivery,
   type TeamThread,
 } from '../../../shared/team';
+import { api } from '../api';
 import { maySaveSignIn } from './words';
+import { installShortcuts, useShortcutFallback } from '../shortcuts';
 import { TeamPanel } from './TeamPanel';
 import { forgetKept } from './useKept';
+import { teamApi } from './teamApi';
 
 const target = { providerId: 'claude', model: 'haiku', reasoningEffort: null, accountId: null };
 const thread = (id: number, agentId: number, over: Partial<TeamThread> = {}): TeamThread => ({
@@ -51,6 +55,7 @@ const agent = (id: number, name: string, threads: TeamThread[]): TeamAgent => ({
   createdAt: '2026-12-25T10:00:00Z',
   threads,
 });
+const at = (minute: number) => `2026-12-25T10:0${minute}:00Z`;
 const message = (id: number, over: Partial<TeamDelivery>): TeamDelivery => ({
   id,
   kind: 'request',
@@ -104,19 +109,36 @@ beforeEach(() => {
             ? MODELS
             : url.endsWith('/team/new-bot-model')
               ? { providerId: 'codex', model: null, reasoningEffort: null, accountId: null }
-              : url.includes('/agents/providers')
-                ? PROVIDERS
-                : url.endsWith('/team/rules')
-                  ? DEFAULT_RULES
-                  : url.includes('/specialists/runs')
-                    ? runs
-                    : method === 'GET'
-                      ? []
-                      : url.endsWith('/team/agents')
-                        ? agent(9, 'Forge', [thread(9, 9)])
-                        : url.endsWith('/threads')
-                          ? thread(1, 1)
-                          : { ok: true };
+              : url.endsWith('/team/defaults')
+                ? {
+                    bot: null,
+                    subagent: null,
+                    effectiveBot: {
+                      providerId: 'codex',
+                      model: null,
+                      reasoningEffort: null,
+                      accountId: null,
+                    },
+                    effectiveSubagent: {
+                      providerId: 'codex',
+                      model: null,
+                      reasoningEffort: null,
+                      accountId: null,
+                    },
+                  }
+                : url.includes('/agents/providers')
+                  ? PROVIDERS
+                  : url.endsWith('/team/rules')
+                    ? DEFAULT_RULES
+                    : url.includes('/specialists/runs')
+                      ? runs
+                      : method === 'GET'
+                        ? []
+                        : url.endsWith('/team/agents')
+                          ? agent(9, 'Forge', [thread(9, 9)])
+                          : url.endsWith('/threads')
+                            ? thread(1, 1)
+                            : { ok: true };
     return new Response(JSON.stringify(answer), { status: 200 });
   });
 });
@@ -126,6 +148,7 @@ afterEach(() => {
   sessionStorage.clear();
   localStorage.clear();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 const MODELS = {
   models: [
@@ -149,6 +172,234 @@ const show = (url = '/') =>
       <TeamPanel projectId={project++} visible />
     </MemoryRouter>,
   );
+
+it('opens the pinned half of a turn in its own thread and updates the highlight on a second jump', async () => {
+  team = [
+    agent(1, 'Atlas', [
+      thread(1, 1),
+      thread(2, 1, { title: 'Release', main: false, archived: true }),
+    ]),
+  ];
+  const turn = message(42, {
+    body: 'When do we ship?',
+    answer: 'On Friday.',
+    endedAt: at(5),
+    pinned: ['body', 'answer'],
+  });
+  messages[2] = [turn];
+  const item = { threadId: 2, threadTitle: 'Release', messageId: 42, at: at(5) };
+  const pins = vi.spyOn(teamApi, 'pins').mockResolvedValue({
+    items: [
+      { ...item, id: 2, part: 'answer', preview: 'On Friday.' },
+      { ...item, id: 1, part: 'body', preview: 'When do we ship?' },
+    ],
+    before: null,
+  });
+  show('/?tab=bots&chat=1');
+  const openPins = async () => {
+    fireEvent.click(await screen.findByRole('button', { name: 'More actions for Atlas' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Pinned messages' }));
+  };
+  await screen.findByRole('button', { name: 'More actions for Atlas' });
+  expect(pins).not.toHaveBeenCalled();
+  await openPins();
+  const reply = await screen.findByRole('link', { name: /On Friday/ });
+  expect(reply.getAttribute('href')).toBe('/?tab=bots&chat=2&message=42');
+  fireEvent.click(reply);
+  await waitFor(() =>
+    expect(document.querySelector('.team-answer.is-found')?.textContent).toContain('On Friday.'),
+  );
+  await openPins();
+  fireEvent.click(await screen.findByRole('link', { name: /When do we ship/ }));
+  await waitFor(() =>
+    expect(document.querySelector('.team-owner.is-found')?.textContent).toContain(
+      'When do we ship?',
+    ),
+  );
+  expect(document.querySelector('.team-answer.is-found')).toBeNull();
+  expect(calls.some((c) => c.url.includes('/archive'))).toBe(false);
+});
+
+it('retries a failed list request and keeps the pin until unpin succeeds', async () => {
+  team = [agent(1, 'Atlas', [thread(1, 1)])];
+  const item = {
+    threadId: 1,
+    threadTitle: 'Main',
+    messageId: 42,
+    at: at(5),
+    id: 1,
+    part: 'answer' as const,
+    preview: 'On Friday.',
+  };
+  vi.spyOn(teamApi, 'pins')
+    .mockRejectedValueOnce(new Error('Unavailable'))
+    .mockResolvedValue({ items: [item], before: null });
+  const save = vi
+    .spyOn(teamApi, 'setPin')
+    .mockRejectedValueOnce(new Error('Unable to save'))
+    .mockResolvedValue(undefined);
+  show('/?chat=1');
+  fireEvent.click(await screen.findByRole('button', { name: 'More actions for Atlas' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Pinned messages' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+  const unpin = await screen.findByRole('button', { name: 'Unpin answer in Main' });
+  fireEvent.click(unpin);
+  await screen.findByText('Unable to save');
+  expect(save).toHaveBeenCalledWith(1, 42, 'answer', false);
+  expect(screen.getByRole('link', { name: /On Friday/ })).toBeTruthy();
+  fireEvent.click(unpin);
+  await screen.findByText(/Open More beside/);
+  expect(screen.queryByText('Unable to save')).toBeNull();
+});
+
+it('pins the owner message during work and offers pinning the reply once it is finished', async () => {
+  team = [agent(1, 'Atlas', [thread(1, 1)])];
+  messages[1] = [message(7, { status: 'running', answer: 'Draft' })];
+  show('/?chat=1');
+  fireEvent.click(await screen.findByRole('button', { name: 'More actions for this message' }));
+  const pin = await screen.findByRole('menuitem', { name: 'Pin message' });
+  expect(screen.queryByRole('button', { name: 'More actions for this answer' })).toBeNull();
+  messages[1] = [message(7, { endedAt: at(5), answer: 'Final', pinned: ['body'] })];
+  fireEvent.click(pin);
+  expect(
+    (await screen.findByRole('button', { name: 'Unpin message' })).getAttribute('aria-pressed'),
+  ).toBe('true');
+  fireEvent.click(screen.getByRole('button', { name: 'More actions for this answer' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Pin answer' }));
+  await waitFor(() =>
+    expect(calls.filter((c) => c.url.endsWith('/pins')).map((c) => c.body)).toEqual([
+      { messageId: 7, part: 'body', pinned: true },
+      { messageId: 7, part: 'answer', pinned: true },
+    ]),
+  );
+});
+
+it('reacts to a specific update without talking to the bot and toggles that reaction off', async () => {
+  team = [agent(1, 'Atlas', [thread(1, 1)])];
+  const part = '7d2f9074-dfb9-4343-bd30-ffb02d4cee54';
+  const turn = message(12, {
+    replies: [{ id: part, at: at(2), text: 'First reply' }],
+    answer: 'Second reply',
+    endedAt: at(4),
+  });
+  messages[1] = [turn];
+  show();
+  const update = (await screen.findByText('First reply')).closest('article')!;
+  const react = within(update).getByRole('button', { name: 'React' });
+  fireEvent.click(react);
+  const like = await screen.findByRole('menuitem', { name: 'Like' });
+  fireEvent.keyDown(like, { key: 'ArrowRight' });
+  expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Love' }));
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  expect(document.activeElement).toBe(react);
+  fireEvent.click(react);
+  messages[1] = [{ ...turn, reactions: { [part]: 'like' } }];
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Like' }));
+  const remove = await within(update).findByRole('button', { name: 'Remove reaction: Like' });
+  expect(document.activeElement).toBe(react);
+  messages[1] = [turn];
+  fireEvent.click(remove);
+  await waitFor(() =>
+    expect(screen.queryByRole('button', { name: 'Remove reaction: Like' })).toBeNull(),
+  );
+  expect(document.activeElement).toBe(
+    within(update).getByRole('button', { name: 'More actions for this update' }),
+  );
+  expect(calls.filter((c) => c.url.endsWith('/reaction')).map((c) => c.body)).toEqual([
+    { messageId: 12, part, reaction: 'like' },
+    { messageId: 12, part, reaction: null },
+  ]);
+  expect(calls.filter((c) => c.method === 'POST' && c.url.endsWith('/messages'))).toEqual([]);
+});
+
+it('keeps a quoted draft in its thread across a switch and a reload, and sends only the reference', async () => {
+  team = [agent(1, 'Atlas', [thread(1, 1), thread(2, 1, { main: false, title: 'Notes' })])];
+  messages[1] = [message(5, { answer: 'First answer', endedAt: at(2) })];
+  show('/?chat=1');
+  const input = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message Atlas' });
+  const row = (await screen.findByText('First answer')).closest('article')!;
+  fireEvent.change(input(), { target: { value: 'More detail?' } });
+  fireEvent.click(within(row).getByRole('button', { name: 'More actions for this answer' }));
+  expect(screen.queryByRole('menuitem', { name: 'React' })).toBeNull();
+  expect(screen.queryByRole('menuitem', { name: 'Reply' })).toBeNull();
+  fireEvent.click(within(row).getByRole('button', { name: 'Reply' }));
+  expect(document.activeElement).toBe(input());
+  expect(input().value).toBe('More detail?');
+  expect(screen.getByText('Replying to Atlas')).toBeTruthy();
+  expect(localStorage.getItem('pb-team-quote-1')).not.toContain('First answer');
+  cleanup();
+  show('/?chat=2');
+  await screen.findByRole('textbox', { name: 'Message Atlas' });
+  expect(input().value).toBe('');
+  expect(screen.queryByText('Replying to Atlas')).toBeNull();
+  cleanup();
+  show('/?chat=1');
+  await screen.findByText('Replying to Atlas');
+  fireEvent.keyDown(input(), { key: 'Escape' });
+  expect(input().value).toBe('More detail?');
+  expect(screen.queryByText('Replying to Atlas')).toBeNull();
+  const owner = (await screen.findByText('What is the price?')).closest(
+    '.team-owner',
+  ) as HTMLElement;
+  fireEvent.click(within(owner).getByRole('button', { name: 'Reply' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(input().value).toBe(''));
+  expect(localStorage.getItem('pb-team-quote-1')).toBeNull();
+  expect(
+    calls.filter((c) => c.method === 'POST' && c.url.endsWith('/messages')).map((c) => c.body),
+  ).toEqual([
+    { text: 'More detail?', requestId: expect.any(String), quote: { messageId: 5, part: 'body' } },
+  ]);
+});
+
+it('keeps an explicit unread mark until the owner reopens the thread', async () => {
+  team = [agent(1, 'Atlas', [thread(1, 1)])];
+  messages[1] = [message(3, { answer: 'Check this later.', endedAt: at(2) })];
+  show('/?chat=1');
+  fireEvent.click(await screen.findByRole('button', { name: 'More actions for this answer' }));
+  team = [agent(1, 'Atlas', [thread(1, 1, { unread: 1 })])];
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Mark unread' }));
+  const row = await screen.findByRole('button', { name: /Atlas.*1 unread/ });
+  expect(calls.filter((c) => c.url.endsWith('/unread')).map((c) => c.body)).toEqual([
+    { messageId: 3 },
+  ]);
+  expect(calls.filter((c) => c.url.endsWith('/read'))).toHaveLength(0);
+  fireEvent.click(row);
+  await waitFor(() => expect(calls.filter((c) => c.url.endsWith('/read'))).toHaveLength(1));
+});
+
+it('offers reading only with a local voice and stops when the owner leaves', async () => {
+  team = [agent(1, 'Atlas', [thread(1, 1)])];
+  messages[1] = [message(8, { answer: 'Check this later.', endedAt: at(2) })];
+  const voices = [{ default: true, lang: 'en', localService: false }];
+  const speech = Object.assign(new EventTarget(), {
+    getVoices: () => voices,
+    speak: vi.fn(),
+    cancel: vi.fn(),
+  });
+  vi.stubGlobal('speechSynthesis', speech);
+  vi.stubGlobal(
+    'SpeechSynthesisUtterance',
+    class {
+      constructor(public text: string) {}
+    },
+  );
+  show();
+  fireEvent.click(await screen.findByRole('button', { name: 'More actions for this answer' }));
+  expect(screen.queryByRole('menuitem', { name: 'Read aloud' })).toBeNull();
+  voices.push({ default: false, lang: 'en', localService: true });
+  act(() => {
+    speech.dispatchEvent(new Event('voiceschanged'));
+  });
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Read aloud' }));
+  expect(speech.speak).toHaveBeenCalledWith(
+    expect.objectContaining({ voice: voices[1], text: 'Check this later.' }),
+  );
+  expect(screen.getByRole('button', { name: 'Stop reading' })).toBeTruthy();
+  speech.cancel.mockClear();
+  cleanup();
+  expect(speech.cancel).toHaveBeenCalledTimes(1);
+});
 
 it('shows who is unread, working or needs the owner, in words', async () => {
   team = [
@@ -203,7 +454,13 @@ it('has pinned bots on top and hidden ones put away, unless they want something'
   ];
   show();
   const list = await screen.findByRole('complementary', { name: 'Bots' });
-  const order = [...list.querySelectorAll('.team-row')].map((r) => r.textContent!);
+  const pins = within(list).getByRole('group', { name: 'Pinned bots' });
+  expect(
+    within(pins)
+      .getAllByRole('button')
+      .map((b) => b.textContent),
+  ).toEqual(['Forge']);
+  const order = [...list.querySelectorAll('button[data-bot-id]')].map((r) => r.textContent!);
   expect(order.map((t) => /Forge|Atlas|Nova|Quill/.exec(t)![0])).toEqual([
     'Forge',
     'Atlas',
@@ -214,6 +471,35 @@ it('has pinned bots on top and hidden ones put away, unless they want something'
   expect(away.open).toBe(false);
   expect(away.textContent).toContain('Quill');
   expect(away.textContent).not.toContain('Nova');
+});
+
+it('keeps every pin in the shortcut row, with keyboard switching, unread counts and Unpin', async () => {
+  installShortcuts();
+  team = [
+    agent(1, 'Quill', [thread(1, 1)]),
+    ...Array.from({ length: 9 }, (_, i) => ({
+      ...agent(i + 2, 'Pin ' + i, [thread(i + 2, i + 2, { unread: i })]),
+      place: 'pinned' as const,
+    })),
+  ];
+  show('/?chat=1');
+  const pins = await screen.findByRole('group', { name: 'Pinned bots' });
+  expect(within(pins).getAllByRole('button')).toHaveLength(9);
+  expect(within(pins).queryByText('Quill')).toBeNull();
+  const last = within(pins).getByRole('button', { name: 'Pin 8, 8 unread' });
+  fireEvent.keyDown(document.body, { key: 'ArrowUp', ctrlKey: true });
+  await screen.findByPlaceholderText('Message Pin 8');
+  expect(last.getAttribute('aria-current')).toBe('true');
+  fireEvent.contextMenu(last);
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Unpin' }));
+  await waitFor(() =>
+    expect(calls.find((c) => c.url === '/api/team/agents/10/place')?.body).toEqual({
+      place: null,
+    }),
+  );
+  fireEvent.click(screen.getByRole('button', { name: /Unread/ }));
+  expect(screen.queryByRole('group', { name: 'Pinned bots' })).toBeNull();
+  expect(screen.getAllByRole('button', { name: /Pin 7\s*pinned/ })).toHaveLength(1);
 });
 
 it('shows the exchange with a teammate between the question and the final answer', async () => {
@@ -252,7 +538,6 @@ it('opens what a bot wrote as a skill in a form of its own, not in that of the m
 
 it('shows a subagent in the turn that called it, with the backup that did the job', async () => {
   team = [agent(1, 'Atlas', [thread(1, 1)])];
-  const at = (minute: number) => `2026-12-25T10:0${minute}:00Z`;
   messages[1] = [
     message(1, { startedAt: at(0), answer: 'Here is the logo.' }),
     message(2, { body: 'Thanks', startedAt: at(5), answer: 'Any time.' }),
@@ -315,16 +600,121 @@ it('shows a subagent in the turn that called it, with the backup that did the jo
   );
 });
 
-it('offers a message once to be sent again', async () => {
+it('keeps the original message reachable from its pin after an empty retry', async () => {
   team = [agent(1, 'Atlas', [thread(1, 1)])];
   messages[1] = [
-    message(5, { status: 'interrupted', reason: 'You stopped it', again: true }),
-    message(6, { status: 'interrupted', reason: 'You stopped it' }),
+    message(5, {
+      body: 'Check the draft',
+      status: 'interrupted',
+      endedAt: at(1),
+      again: true,
+      pinned: ['body'],
+    }),
+    message(6, { body: 'Check the draft', answer: 'All done.', endedAt: at(2) }),
+  ];
+  show('/?chat=1&message=5');
+  const pin = await screen.findByRole('button', { name: 'Unpin message' });
+  expect(pin.closest('.is-found')?.getAttribute('data-message')).toBe('5');
+  expect(screen.getAllByText('Check the draft')).toHaveLength(2);
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+});
+
+it('shows a calm Stopped status with Retry and hides superseded empty retries', async () => {
+  team = [agent(1, 'Atlas', [thread(1, 1)])];
+  messages[1] = [
+    message(5, { body: 'First try', status: 'interrupted', reason: 'You stopped it', again: true }),
+    message(6, {
+      body: 'Had partial work',
+      answer: 'Partway done',
+      status: 'interrupted',
+      reason: 'You stopped it',
+      again: true,
+    }),
+    message(7, { body: 'Latest try', status: 'interrupted', reason: 'You stopped it' }),
   ];
   show();
-  expect(await screen.findByText('You stopped it. Sent again below')).toBeTruthy();
-  expect(screen.getByText('You stopped it')).toBeTruthy();
-  expect(screen.getAllByRole('button', { name: 'Send again' })).toHaveLength(1);
+  const stopped = await screen.findByText('Stopped');
+  expect(stopped.closest('.team-status')?.classList.contains('is-bad')).toBe(false);
+  expect(screen.queryByText('First try')).toBeNull();
+  expect(screen.getByText('Had partial work')).toBeTruthy();
+  expect(screen.getByText('Retried')).toBeTruthy();
+  expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+});
+
+it('offers one explicit resume after a restart, including on older saved turns', async () => {
+  team = [agent(1, 'Atlas', [thread(1, 1)])];
+  messages[1] = [
+    message(5, {
+      body: 'Check the draft',
+      status: 'interrupted',
+      reason: 'It was restarted before this was finished',
+      answer: 'I checked the first section.',
+    }),
+    ...[6, 7].map((id) =>
+      message(id, {
+        body: 'Part ' + id,
+        status: 'interrupted',
+        reason: 'The AI tool restarted before it confirmed the result.',
+        retryGroup: { lastId: 7, count: 2 },
+      }),
+    ),
+  ];
+  show();
+  const resume = await screen.findByRole('button', { name: 'Resume' });
+  expect(resume.closest('.team-status')?.classList.contains('is-bad')).toBe(false);
+  expect(screen.getByText('I checked the first section.')).toBeTruthy();
+  expect(screen.queryByText(/Stopped:|It was restarted/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  expect(calls.some((c) => c.url.endsWith('/retry'))).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Resume 2 messages' }));
+  await waitFor(() =>
+    expect(calls).toContainEqual({
+      method: 'POST',
+      url: '/api/team/messages/7/retry',
+      body: { together: 2 },
+    }),
+  );
+});
+
+it('shows one Stop result and one retry for the messages of the same turn', async () => {
+  team = [agent(1, 'Atlas', [thread(1, 1)])];
+  const retryGroup = { lastId: 7, count: 3 };
+  messages[1] = ['First part', 'Second part', 'One more thing'].map((body, i) =>
+    message(i + 5, { body, status: 'interrupted', reason: 'You stopped it', retryGroup }),
+  );
+  show();
+  const retry = await screen.findByRole('button', { name: 'Retry 3 messages' });
+  expect(screen.getAllByText('Stopped')).toHaveLength(1);
+  expect(screen.getAllByRole('button', { name: /Retry/ })).toHaveLength(1);
+  for (const m of messages[1]) expect(screen.getByText(m.body)).toBeTruthy();
+  fireEvent.click(retry);
+  await waitFor(() =>
+    expect(calls).toContainEqual({
+      method: 'POST',
+      url: '/api/team/messages/7/retry',
+      body: { together: 3 },
+    }),
+  );
+});
+
+it('summarizes waiting follow-ups once and keeps an icon and Cancel for each', async () => {
+  team = [agent(1, 'Atlas', [thread(1, 1)])];
+  messages[1] = [
+    message(5, { body: 'First message', status: 'running', endedAt: null }),
+    message(6, { body: 'Second message', status: 'queued', behind: true, endedAt: null }),
+    message(7, { body: 'Third message', status: 'queued', behind: true, endedAt: null }),
+  ];
+  show();
+  expect(await screen.findByText('2 follow-ups waiting')).toBeTruthy();
+  expect(screen.queryByText('Queued')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Do it now' })).toBeNull();
+  const cancels = screen.getAllByRole('button', { name: 'Cancel' });
+  expect(cancels).toHaveLength(2);
+  expect(cancels[0]!.querySelector('svg')).toBeTruthy();
+  fireEvent.click(cancels[0]!);
+  await waitFor(() =>
+    expect(calls.some((c) => c.url === '/api/team/messages/6/cancel')).toBe(true),
+  );
 });
 
 it('sends with Enter, keeps the text when that fails, and offers a failed message again', async () => {
@@ -340,12 +730,12 @@ it('sends with Enter, keeps the text when that fails, and offers a failed messag
     expect(calls).toContainEqual({
       method: 'POST',
       url: '/api/team/threads/1/messages',
-      body: { text: 'Hello' },
+      body: { text: 'Hello', requestId: expect.any(String) },
     }),
   );
   await waitFor(() => expect((box as HTMLTextAreaElement).value).toBe(''));
   expect(await screen.findByText('Failed: Its CLI stopped')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Send again' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
   await waitFor(() => expect(calls.some((c) => c.url === '/api/team/messages/5/retry')).toBe(true));
 
   vi.stubGlobal('fetch', async () => new Response('{"error":"Queue is full"}', { status: 409 }));
@@ -374,23 +764,23 @@ it('starts a team of three with one click, on a CLI that is installed', async ()
   });
 });
 
-it('creates an agent from a name alone, or with a backup model', async () => {
+it('adds a backup to the project model when creating a bot', async () => {
   team = [];
   show();
   fireEvent.click(await screen.findByRole('button', { name: 'or make your own bot' }));
   const dialog = document.querySelector('dialog.team-dialog') as HTMLElement;
   fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'Nova' } });
-  fireEvent.click(within(dialog).getByText('Add a backup'));
-  fireEvent.click(within(dialog).getByRole('button', { name: 'Model, backup 1' }));
+  fireEvent.click(await within(dialog).findByText('Add a backup'));
   fireEvent.click(await within(dialog).findByText('Haiku 9'));
   fireEvent.click(within(dialog).getByText('Create bot'));
   await waitFor(() => {
     const made = calls.find((c) => c.method === 'POST' && c.url.endsWith('/team/agents'));
     expect(made?.body).toMatchObject({
       name: 'Nova',
+      inheritModels: false,
       targets: [
-        { providerId: 'claude', model: null },
-        // The next tool in the owner's order.
+        // Only Codex is installed. Adding a backup must keep the project's first choice.
+        { providerId: 'codex', model: null },
         { providerId: 'codex', model: 'haiku' },
       ],
     });
@@ -481,11 +871,109 @@ it('answers a question with an option or own words', async () => {
   );
 });
 
+it('shows live model thinking and recent steps while working, toggles cleanly, and keeps Stop available', async () => {
+  localStorage.removeItem('pb.team.liveStepsOpen');
+  team = [
+    agent(1, 'Atlas', [
+      thread(1, 1, {
+        state: 'working',
+        live: 'Checking the tests.',
+        progress: {
+          count: 8,
+          recent: [
+            {
+              id: 't1',
+              kind: 'thinking',
+              action: 'Thinking',
+              detail: 'Inspecting the failing assertion first.',
+              status: 'completed',
+            },
+            {
+              id: 's1',
+              kind: 'tool',
+              action: 'Searching files',
+              detail: 'Grep progress',
+              status: 'failed',
+              error: 'ripgrep exited 2',
+            },
+            {
+              id: 's2',
+              kind: 'tool',
+              action: 'Running a command',
+              detail: 'npm test',
+              status: 'started',
+            },
+          ],
+        },
+      }),
+    ]),
+  ];
+  show();
+  const chat = await screen.findByRole('region', { name: 'Conversation with Atlas' });
+  const summary = within(chat).getByText('8 steps').closest('summary')!;
+  const list = screen.getByRole('complementary', { name: 'Bots' });
+  expect(within(list).getByText('Running a command')).toBeTruthy();
+  expect(within(list).getByText('8 steps')).toBeTruthy();
+  expect(list.textContent).not.toContain('npm test');
+  const details = summary.closest('details')!;
+  expect(details.open).toBe(false);
+  expect(summary.textContent).toContain('Running a command');
+  expect(summary.textContent).not.toContain('npm test');
+  expect(screen.getByText('Checking the tests.')).toBeTruthy();
+  expect(screen.queryByRole('list', { name: 'Recent steps' })).toBeNull();
+  details.open = true;
+  fireEvent(details, new Event('toggle'));
+  expect(screen.getByRole('list', { name: 'Recent steps' }).getAttribute('start')).toBe('6');
+  expect(screen.getByText('Inspecting the failing assertion first.')).toBeTruthy();
+  expect(screen.getByText('npm test')).toBeTruthy();
+  expect(screen.getByText('Failed')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Show error' }));
+  expect(screen.getByText('ripgrep exited 2')).toBeTruthy();
+  const stop = screen.getByRole('button', { name: 'Stop Atlas' });
+  expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+  expect(stop.querySelector(':scope > svg[aria-hidden="true"]:first-child rect')).toBeTruthy();
+  fireEvent.click(stop);
+  await waitFor(() => expect(calls.some((c) => c.url === '/api/team/threads/1/stop')).toBe(true));
+});
+
+it('draws public messages in place and keeps new replies after pending owner messages', async () => {
+  team = [
+    agent(1, 'Atlas', [thread(1, 1, { state: 'working', liveFor: 6, live: 'Earlier answer' })]),
+  ];
+  messages[1] = [
+    message(5, {
+      body: 'Check it',
+      status: 'running',
+      createdAt: at(1),
+      replies: [
+        { id: 'r1', text: 'Earlier answer', at: at(1) },
+        { id: 'r2', text: 'Follow-up update', at: at(5) },
+      ],
+    }),
+    message(6, {
+      body: 'And the price',
+      status: 'running',
+      createdAt: at(2),
+      writing: 'The price is',
+    }),
+    message(7, { body: 'Also check stock', status: 'queued', createdAt: at(3), behind: true }),
+  ];
+  show();
+  await screen.findByText('The price is');
+  const log = screen.getByRole('log', { name: 'Messages' });
+  expect(within(log).getAllByText('Earlier answer')).toHaveLength(1);
+  expect(log.querySelectorAll('.team-answer-bubble').length).toBeGreaterThanOrEqual(3);
+  expect(log.textContent).toMatch(
+    /Check it.*Earlier answer.*And the price.*Also check stock.*Follow-up update.*The price is/s,
+  );
+  expect(within(log).getByRole('button', { name: 'Cancel' })).toBeTruthy();
+});
+
 it('shows what a bot is writing, and stops it', async () => {
   team = [agent(1, 'Atlas', [thread(1, 1, { state: 'working', live: 'The price is' })])];
   show();
   expect(await screen.findByText('The price is')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Stop Atlas' }));
   await waitFor(() => expect(calls.some((c) => c.url === '/api/team/threads/1/stop')).toBe(true));
 });
 
@@ -622,7 +1110,8 @@ it('changes the model from the message box, with names and efforts from the tool
   show();
   fireEvent.click(await screen.findByRole('button', { name: 'Model: Claude Code, Haiku 9' }));
   const panel = screen.getByRole('dialog', { name: 'Model for Atlas' });
-  fireEvent.click(within(panel).getByRole('button', { name: 'Low' }));
+  fireEvent.click(within(panel).getByRole('button', { name: 'Effort' }));
+  fireEvent.click(await screen.findByRole('option', { name: 'Low' }));
   await waitFor(() =>
     expect(calls.find((c) => c.method === 'PATCH' || c.method === 'PUT')?.body).toMatchObject({
       name: 'Atlas',
@@ -643,6 +1132,26 @@ it('changes the model from the message box, with names and efforts from the tool
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model for Atlas' })).toBeNull());
 });
 
+it('keeps inheritance on a repeat pick and promotes a backup without duplicating it', async () => {
+  const backup = { ...target, providerId: 'codex' };
+  team = [{ ...agent(1, 'Atlas', [thread(1, 1)]), inheritModels: true, targets: [target, backup] }];
+  show();
+  const trigger = await screen.findByRole('button', { name: 'Model: Claude Code, Haiku 9' });
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole('button', { name: 'Haiku 9' }));
+  await waitFor(() => expect(trigger.getAttribute('aria-expanded')).toBe('false'));
+  expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Haiku 9' }));
+  await waitFor(() =>
+    expect(calls.find((c) => c.method === 'PUT')?.body).toMatchObject({
+      inheritModels: false,
+      targets: [backup, target],
+    }),
+  );
+});
+
 it('changes the model of one side thread alone', async () => {
   team = [agent(1, 'Atlas', [thread(1, 1), thread(2, 1, { main: false, title: 'Idea' })])];
   show('/projects/1?tab=bots&chat=2');
@@ -657,24 +1166,260 @@ it('changes the model of one side thread alone', async () => {
   );
 });
 
-it('keeps the first choice when a setting changes while a backup stands in', async () => {
-  const backup = { ...target, providerId: 'codex', model: 'spare' };
+it('ignores a poll that arrives after a newer model choice', async () => {
+  const original = agent(1, 'Atlas', [thread(1, 1)]);
+  const updated = { ...original, targets: [{ ...target, model: 'spare', accountId: 7 }] };
+  let release!: (agents: TeamAgent[]) => void;
+  const slow = new Promise<TeamAgent[]>((resolve) => {
+    release = resolve;
+  });
+  const read = vi.spyOn(teamApi, 'team').mockReturnValueOnce(slow).mockResolvedValue([updated]);
+  const projectId = project++;
+  const renderList = (visible: boolean) => (
+    <MemoryRouter>
+      <TeamPanel projectId={projectId} visible={visible} />
+    </MemoryRouter>
+  );
+  const { rerender } = render(renderList(true));
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  rerender(renderList(false));
+  rerender(renderList(true));
+  const button = await screen.findByRole('button', {
+    name: /Model: Claude Code, Spare 1, Selected login/,
+  });
+  await act(async () => release([original]));
+  expect(button.title).toContain('Spare 1, Selected login');
+  expect(button.isConnected).toBe(true);
+});
+
+it('edits the active backup in place without pinning its pool login or replacing the first choice', async () => {
+  const backup = { ...target, providerId: 'codex' };
+  const running = { ...backup, accountId: 7 };
+  const other = { ...backup, model: 'spare' };
   team = [
     {
       ...agent(1, 'Atlas', [
-        thread(1, 1, { target: backup, onBackup: { reason: 'Limit reached', until: null } }),
+        thread(1, 1, { target: running, onBackup: { reason: 'Limit reached', until: null } }),
+      ]),
+      targets: [target, other, backup],
+      switchAtPercent: 10,
+      inheritModels: true,
+    },
+  ];
+  show();
+  const button = await screen.findByRole('button', {
+    name: 'Model: Codex, Haiku 9, Selected login',
+  });
+  expect(document.querySelector('.team-notice')).toBeNull();
+  fireEvent.click(button);
+  expect(screen.queryByText(/Limit reached/)).toBeNull();
+  expect(screen.getByRole('button', { name: 'Codex', pressed: true })).toBeTruthy();
+  fireEvent.click(await screen.findByRole('button', { name: 'Haiku 9', pressed: true }));
+  await waitFor(() => expect(button.getAttribute('aria-expanded')).toBe('false'));
+  expect(calls.some((c) => c.method !== 'GET')).toBe(false);
+  fireEvent.click(button);
+  fireEvent.click(await screen.findByRole('button', { name: 'Effort' }));
+  fireEvent.click(await screen.findByRole('option', { name: 'Low' }));
+  await waitFor(() =>
+    expect(calls.find((c) => c.method === 'PUT')?.body).toMatchObject({
+      targets: [target, other, { ...backup, reasoningEffort: 'low' }],
+      switchAtPercent: 10,
+      inheritModels: false,
+    }),
+  );
+});
+
+it.each([7, null])(
+  'keeps the saved pin %s when the same provider is temporarily on another login',
+  async (accountId) => {
+    const first = { ...target, providerId: 'codex', accountId };
+    const backup = { ...first, model: 'spare', accountId: 8 };
+    team = [
+      {
+        ...agent(1, 'Atlas', [
+          thread(1, 1, {
+            target: backup,
+            onBackup: { reason: 'Limit reached', until: null },
+          }),
+        ]),
+        targets: [first, backup],
+      },
+    ];
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: /Model: Codex, Spare 1/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Haiku 9' }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'PUT')?.body).toMatchObject({
+        targets: [first, backup],
+      }),
+    );
+  },
+);
+
+it('uses the computer login catalog for a backup pinned to this computer', async () => {
+  const backup = { ...target, providerId: 'codex', accountId: OWN_LOGIN };
+  const models = vi.spyOn(api, 'models').mockResolvedValue(MODELS);
+  team = [
+    {
+      ...agent(1, 'Atlas', [
+        thread(1, 1, {
+          target: { ...backup, accountId: null },
+          onBackup: { reason: 'Limit reached', until: null },
+        }),
       ]),
       targets: [target, backup],
     },
   ];
   show();
-  fireEvent.click(await screen.findByRole('button', { name: 'Model: Claude Code, Haiku 9' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Low' }));
+  const trigger = await screen.findByRole('button', { name: /^Model: Codex, Haiku 9/ });
+  expect(models).toHaveBeenCalledWith('codex', false, OWN_LOGIN);
+  expect(trigger.textContent).toContain('Account 1');
+  fireEvent.click(trigger);
+  expect(screen.getByRole('button', { name: 'Login' }).title).toBe('Account 1');
+  fireEvent.click(screen.getByRole('button', { name: 'Effort' }));
+  fireEvent.click(await screen.findByRole('option', { name: 'Low' }));
   await waitFor(() =>
-    expect(calls.filter((c) => c.method !== 'GET').at(-1)?.body).toMatchObject({
-      targets: [{ ...target, reasoningEffort: 'low' }, backup],
+    expect(calls.find((c) => c.method === 'PUT')?.body).toMatchObject({
+      targets: [target, { ...backup, reasoningEffort: 'low' }],
     }),
   );
+});
+
+it('keeps a side thread’s own choice and the bot’s backups separate', async () => {
+  const ownModel = { ...target, providerId: 'grok' };
+  const backup = { ...target, providerId: 'codex', accountId: 7 };
+  team = [
+    {
+      ...agent(1, 'Atlas', [
+        thread(1, 1),
+        thread(2, 1, {
+          main: false,
+          ownModel,
+          target: backup,
+          onBackup: { reason: 'Limit reached', until: null },
+        }),
+      ]),
+      targets: [target, backup],
+    },
+  ];
+  show('/projects/1?tab=bots&chat=2');
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Model: Codex, Haiku 9, Selected login' }),
+  );
+  const panel = within(screen.getByRole('dialog', { name: 'Model for Atlas' }));
+  expect(panel.getByRole('button', { name: 'Haiku 9', pressed: true })).toBeTruthy();
+  expect(panel.getByRole<HTMLButtonElement>('button', { name: 'Effort' }).disabled).toBe(true);
+  expect(panel.getByRole<HTMLButtonElement>('button', { name: 'Login' }).disabled).toBe(true);
+  fireEvent.click(panel.getByRole('button', { name: 'Spare 1' }));
+  await waitFor(() =>
+    expect(calls.filter((c) => c.method !== 'GET')).toEqual([
+      {
+        method: 'PATCH',
+        url: '/api/team/threads/2',
+        body: { model: { ...target, providerId: 'codex', model: 'spare' } },
+      },
+    ]),
+  );
+});
+
+it('opens the thread matching a phone preview and keeps hidden or archived work out of shortcuts', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const last = (text: string, day: number) => ({ text, at: `2026-12-${day}T10:00:00Z` });
+  team = [
+    agent(1, 'Atlas', [
+      thread(1, 1, { last: last('Today', 29) }),
+      thread(4, 1, { title: 'Report', main: false, last: last('Yesterday', 28) }),
+      thread(5, 1, { main: false, archived: true, last: last('Old', 30) }),
+    ]),
+    { ...agent(2, 'Forge', [thread(2, 2)]), place: 'pinned' },
+    { ...agent(3, 'Scout', [thread(3, 3, { last: last('Hidden', 30) })]), place: 'hidden' },
+  ];
+  show();
+  const shortcuts = await screen.findByRole('group', { name: 'Pinned bots' });
+  expect(
+    within(shortcuts)
+      .getAllByRole('button')
+      .map((b) => b.textContent),
+  ).toEqual(['Forge']);
+  expect(screen.queryByRole('searchbox')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Filter bots' }));
+  const search = screen.getByRole('searchbox');
+  fireEvent.change(search, { target: { value: 'yesterday' } });
+  expect(calls.some((c) => c.url.endsWith('/read'))).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: /Atlas.*Yesterday/ }));
+  await waitFor(() =>
+    expect(calls.some((c) => c.url.startsWith('/api/team/threads/4/messages'))).toBe(true),
+  );
+});
+
+it('keeps phone search with the filters and returns focus after clearing and closing it', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  team = [agent(1, 'Atlas', [thread(1, 1)]), agent(2, 'Forge', [thread(2, 2, { unread: 1 })])];
+  show();
+  const filters = await screen.findByRole('group', { name: 'Filter bots' });
+  expect(screen.queryByRole('group', { name: 'Pinned bots' })).toBeNull();
+  const toggle = within(filters).getByRole('button', { name: 'Filter bots' });
+  expect(within(filters).getAllByRole('button').at(-1)).toBe(toggle);
+  expect(screen.getAllByRole('button', { name: 'Filter bots' })).toHaveLength(1);
+  fireEvent.click(toggle);
+  const search = screen.getByRole('searchbox');
+  expect(document.activeElement).toBe(search);
+  fireEvent.change(search, { target: { value: 'atlas' } });
+  expect(screen.queryByRole('button', { name: /^Forge/ })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+  expect(document.activeElement).toBe(search);
+  expect(screen.getByRole('button', { name: /^Forge/ })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Close search' }));
+  expect(screen.queryByRole('searchbox')).toBeNull();
+  expect(document.activeElement).toBe(toggle);
+});
+
+it('starts a fresh thread only on an explicit phone pick, even with the unread filter on', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  team = [agent(1, 'Atlas', [thread(1, 1)]), agent(2, 'Forge', [thread(2, 2)])];
+  show();
+  fireEvent.click(await screen.findByRole('button', { name: 'Filter bots' }));
+  const search = screen.getByRole('searchbox');
+  fireEvent.click(screen.getByRole('button', { name: 'Unread' }));
+  fireEvent.change(search, { target: { value: '@AT' } });
+  const creates = () => calls.filter((c) => c.method === 'POST' && c.url.endsWith('/threads'));
+  expect(creates()).toHaveLength(0);
+  const pick = screen.getByRole('button', { name: 'Atlas' });
+  fireEvent.click(pick);
+  fireEvent.click(pick);
+  await waitFor(() =>
+    expect(calls.some((c) => c.url.startsWith('/api/team/threads/1/messages'))).toBe(true),
+  );
+  expect(creates().map((c) => c.url)).toEqual(['/api/team/agents/1/threads']);
+  expect(screen.queryByRole('searchbox')).toBeNull();
+});
+
+it('keeps the current activity by the composer with Stop and an accessible phone thread menu', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const progress = {
+    count: 1,
+    recent: [{ action: 'Reading a file', status: 'started' as const }],
+    tasks: [{ text: 'Prepare release', state: 'active' as const }],
+    updates: [{ after: 0, text: 'The release is ready.' }],
+  };
+  team = [
+    agent(1, 'Atlas', [
+      thread(1, 1, { progress, live: 'The release is ready.', state: 'working' }),
+      thread(2, 1, { title: 'Release', main: false }),
+    ]),
+  ];
+  show('/?chat=1');
+  const chat = await screen.findByRole('region', { name: 'Conversation with Atlas' });
+  const activity = await within(chat).findByRole('button', { name: /Reading a file/ });
+  expect(activity.closest('.team-scroll')).toBeNull();
+  expect(screen.getAllByText('The release is ready.')).toHaveLength(1);
+  expect(screen.getByText('Prepare release')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Stop Atlas' }).querySelector('svg rect')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Atlas, 2 threads' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: /Release/ }));
+  expect(await screen.findByRole('button', { name: 'Atlas, Release, 2 threads' })).toBeTruthy();
+  expect(screen.queryByText('Prepare release')).toBeNull();
 });
 
 it('on a phone shows the way in without bots, and leaves messages behind the list unread', async () => {
@@ -726,6 +1471,7 @@ it('shows a bot’s page, hands it to the owner and gives it back', async () => 
   fireEvent.click(await screen.findByRole('button', { name: /^Sign in to the shop/ }));
   const panel = screen.getByRole('complementary', { name: 'Browser of Atlas' });
   const state = {
+    inputId: 'view-one',
     tabs: [{ id: 'a', title: 'Sign in', url: page.url, active: true }],
     url: page.url,
     title: 'Sign in',
@@ -738,13 +1484,13 @@ it('shows a bot’s page, hands it to the owner and gives it back', async () => 
     width: 1280,
     height: 800,
   };
-  const push = (more: object) =>
-    act(() =>
+  const push = (more: object, image: string | null = null) =>
+    act(async () =>
       feeds[0]!.onmessage!({
-        data: JSON.stringify({ v: 1, state: { ...state, ...more }, image: null }),
+        data: JSON.stringify({ v: 1, state: { ...state, ...more }, image }),
       }),
     );
-  push({});
+  await push({});
   expect(within(panel).getByText('Atlas asks:')).toBeTruthy();
   const address = within(panel).getByRole<HTMLInputElement>('textbox', { name: 'Address' });
   expect(address.value).toBe('shop.com/login');
@@ -759,7 +1505,8 @@ it('shows a bot’s page, hands it to the owner and gives it back', async () => 
       size: { scale: 1 },
     }),
   );
-  push({ control: 'owner' });
+  HTMLImageElement.prototype.decode = () => Promise.resolve();
+  await push({ control: 'owner', inputId: 'view-owner' }, 'eA==');
   fireEvent.focus(address);
   fireEvent.change(address, { target: { value: 'shop.com/help' } });
   fireEvent.submit(address);
@@ -774,6 +1521,7 @@ it('shows a bot’s page, hands it to the owner and gives it back', async () => 
   });
   await waitFor(() =>
     expect(calls.find((c) => c.url.endsWith('/browser/input'))?.body).toEqual({
+      view: 'view-owner',
       events: [{ type: 'text', text: 'a' }],
     }),
   );
@@ -872,6 +1620,34 @@ it('saves a sign-in where a bot asks for one, and lets it go on', async () => {
   vi.stubGlobal('location', { hostname: 'bots.example.com' });
   expect(maySaveSignIn(browser)).toBe(false);
 });
+
+it('keeps computer-only tool and key requests out of a remote chat', async () => {
+  vi.stubGlobal('location', new URL('https://studio.example.test/'));
+  const keyAsk = { name: 'Weather', variable: 'WEATHER_KEY', why: 'Check tomorrow’s forecast' };
+  team = [{ ...agent(1, 'Atlas', [thread(1, 1, { keyAsk })]), projectId: project }];
+  show('/?chat=1');
+  expect(await screen.findByText('Add this key on the computer running ProjectBot.')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Add key' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Not now' })).toBeTruthy();
+  expect(calls.some((c) => c.url.endsWith('/tool-suggestions'))).toBe(false);
+});
+
+it.each(['vault', 'tools'])(
+  'explains how to manage %s from a remote link without polling',
+  async (view) => {
+    vi.stubGlobal('location', new URL('https://studio.example.test/'));
+    team = [{ ...agent(1, 'Atlas', [thread(1, 1)]), projectId: project }];
+    show('/?chat=' + view);
+    expect(
+      await screen.findByText(/on the computer running ProjectBot. Open the project menu/),
+    ).toBeTruthy();
+    expect(
+      calls.some((c) => /\/(vault|tool-servers|tool-suggestions|ai-training)\b/.test(c.url)),
+    ).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Show bots' }));
+    expect(await screen.findByRole('button', { name: 'More for this project' })).toBeTruthy();
+  },
+);
 
 it('takes the keyboard into a view and back to the button that opened it', async () => {
   team = [{ ...agent(1, 'Atlas', [thread(1, 1)]), projectId: project }];
@@ -1055,6 +1831,58 @@ it('marks an answer read once it is on the screen, before the count knows of it'
   await waitFor(() => expect(reads()).toBe(1));
 });
 
+it('reuses one send ID after a lost response and a reload, then accepts identical new work', async () => {
+  team = [agent(1, 'Atlas', [thread(1, 1)])];
+  const before = fetch;
+  const ids: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST' && url.endsWith('/messages')) {
+      ids.push(JSON.parse(init.body as string).requestId);
+      if (ids.length <= 2) throw new TypeError('Connection closed');
+    }
+    return before(url, init);
+  });
+  show();
+  const box = () => screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Message Atlas' });
+  const send = async () => fireEvent.keyDown(await box(), { key: 'Enter' });
+  fireEvent.change(await box(), { target: { value: 'Do this' } });
+  await send();
+  await screen.findByText('ProjectBot does not answer');
+  expect(ids).toHaveLength(2);
+  expect(ids[0]).toMatch(/^[\da-f-]{36}$/);
+  expect(ids[1]).toBe(ids[0]);
+  cleanup();
+  show();
+  expect((await box()).value).toBe('Do this');
+  await send();
+  await waitFor(async () => expect((await box()).value).toBe(''));
+  expect(ids[2]).toBe(ids[0]);
+  fireEvent.change(await box(), { target: { value: 'Do this' } });
+  await send();
+  expect(ids).toHaveLength(4);
+  expect(ids[3]).not.toBe(ids[0]);
+});
+
+it('keeps what was typed while the previous message was being sent', async () => {
+  team = [agent(1, 'Atlas', [thread(1, 1)])];
+  const before = fetch;
+  let finish!: (response: Response) => void;
+  vi.stubGlobal('fetch', (url: string, init?: RequestInit) =>
+    init?.method === 'POST' && url.endsWith('/messages')
+      ? new Promise<Response>((resolve) => {
+          finish = resolve;
+        })
+      : before(url, init),
+  );
+  show();
+  const box = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Message Atlas' });
+  fireEvent.change(box, { target: { value: 'First' } });
+  fireEvent.keyDown(box, { key: 'Enter' });
+  fireEvent.change(box, { target: { value: 'Next' } });
+  await act(async () => finish(new Response('{}', { status: 201 })));
+  expect(box.value).toBe('Next');
+});
+
 it('still has an unsent message after the browser was closed', async () => {
   team = [agent(1, 'Atlas', [thread(1, 1)])];
   show();
@@ -1126,16 +1954,18 @@ it('hides and shows the bot list on desktop and remembers the choice', async () 
   expect(localStorage.getItem('pb.team.listHidden')).toBeNull();
 });
 
-it('shows Stop in the composer while working with an empty box, and Send once text is typed', async () => {
+it('keeps one Stop in the composer and shows Send next to it while typing', async () => {
   team = [agent(1, 'Atlas', [thread(1, 1, { state: 'working' })])];
   show('/?chat=1');
   const stopBtn = await screen.findByRole('button', { name: 'Stop Atlas' });
-  fireEvent.click(stopBtn);
-  await waitFor(() => expect(calls.some((c) => c.url === '/api/team/threads/1/stop')).toBe(true));
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
   const box = screen.getByRole('textbox', { name: 'Message Atlas' });
   fireEvent.change(box, { target: { value: 'Next task' } });
-  expect(screen.queryByRole('button', { name: 'Stop Atlas' })).toBeNull();
+  expect(screen.getByRole('button', { name: /^Stop( Atlas)?$/ })).toBe(stopBtn);
   expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy();
+  fireEvent.click(stopBtn);
+  await waitFor(() => expect(calls.some((c) => c.url === '/api/team/threads/1/stop')).toBe(true));
+  expect((box as HTMLTextAreaElement).value).toBe('Next task');
 });
 
 it('places file changes and steps side by side in a meta row with disclosure chevrons', async () => {
@@ -1220,6 +2050,7 @@ it('groups bot options into a short menu with submenus, icons and a danger delet
   const top = within(menu).getAllByRole('menuitem');
   expect(top.map((el) => el.getAttribute('aria-label') ?? el.textContent?.trim())).toEqual([
     'Edit Atlas',
+    'Pinned messages',
     'What it remembers',
     'Files and links',
     'Its browser',
@@ -1241,4 +2072,146 @@ it('groups bot options into a short menu with submenus, icons and a danger delet
   fireEvent.click(within(menu).getByRole('menuitem', { name: 'Back' }));
 
   expect(within(menu).getByRole('menuitem', { name: 'Edit Atlas' })).toBeTruthy();
+});
+
+it('offers the wider command decision only by explicit choice and lets the owner withdraw it', async () => {
+  const ask = {
+    id: 'cmd',
+    kind: 'approval' as const,
+    title: 'Run a command',
+    detail: 'npm test',
+    questions: [],
+    commandChoice: 'turn-token',
+  };
+  team = [agent(1, 'Atlas', [thread(1, 1, { state: 'needs-you', asks: [ask] })])];
+  show();
+  const choice = await screen.findByRole('button', { name: 'Approval scope' });
+  expect(choice.textContent).toContain('This command only');
+  fireEvent.click(choice);
+  fireEvent.click(screen.getByRole('option', { name: 'This turn only' }));
+  expect(screen.getByText(/outside this project and use the network/)).toBeTruthy();
+  team = [agent(1, 'Atlas', [thread(1, 1, { state: 'working', commandApproval: 'turn-token' })])];
+  fireEvent.click(screen.getByRole('button', { name: 'Allow this turn' }));
+  const decisions = () =>
+    calls.filter((c) => c.url === '/api/team/threads/1/command-approval').map((c) => c.body);
+  await waitFor(() => expect(decisions()).toEqual([{ token: 'turn-token', allow: true }]));
+  fireEvent.click(await screen.findByRole('button', { name: 'Ask again' }));
+  await waitFor(() => expect(decisions().at(-1)).toEqual({ token: 'turn-token', allow: false }));
+});
+
+it('omits the high-context Make room banner while keeping manual compaction in the menu', async () => {
+  team = [
+    agent(1, 'Forge', [
+      thread(1, 1, {
+        context: { used: 84_000, window: 100_000 },
+      }),
+    ]),
+  ];
+  show();
+  await screen.findByPlaceholderText('Message Forge');
+  expect(screen.queryByText(/This chat fills 84%/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Make room' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'More actions for Forge' }));
+  const menu = await screen.findByRole('menu', { name: 'Actions for Forge' });
+  fireEvent.click(within(menu).getByRole('menuitem', { name: 'This chat' }));
+  expect(
+    within(menu).getByRole('menuitem', { name: 'Make room in this chat (84% full)' }),
+  ).toBeTruthy();
+});
+
+it('switches bots with Ctrl+Arrow even when the composer has focus, and sends continue with Ctrl+Enter', async () => {
+  installShortcuts();
+  team = [agent(1, 'Forge', [thread(1, 1)]), agent(2, 'Atlas', [thread(2, 2)])];
+  show();
+  const forgeBox = await screen.findByPlaceholderText('Message Forge');
+  forgeBox.focus();
+
+  fireEvent.keyDown(forgeBox, { key: 'ArrowDown', ctrlKey: true });
+  const atlasBox = await screen.findByPlaceholderText('Message Atlas');
+  atlasBox.focus();
+
+  // Moving again works while the newly opened composer holds focus.
+  fireEvent.keyDown(atlasBox, { key: 'ArrowDown', ctrlKey: true });
+  const wrappedForgeBox = await screen.findByPlaceholderText('Message Forge');
+
+  // A multi-line draft keeps Ctrl+Arrow for paragraph navigation.
+  fireEvent.change(wrappedForgeBox, { target: { value: 'line 1\nline 2' } });
+  fireEvent.keyDown(wrappedForgeBox, { key: 'ArrowDown', ctrlKey: true });
+  expect(screen.getByPlaceholderText('Message Forge')).toBeTruthy();
+
+  fireEvent.change(wrappedForgeBox, { target: { value: '' } });
+  fireEvent.keyDown(document.body, { key: 'ArrowDown', ctrlKey: true });
+  await screen.findByPlaceholderText('Message Atlas');
+
+  fireEvent.keyDown(document.body, { key: 'Enter', ctrlKey: true });
+  await waitFor(() =>
+    expect(
+      calls.some(
+        (c) =>
+          c.url === '/api/team/threads/2/messages' &&
+          (c.body as { text?: string })?.text === 'continue',
+      ),
+    ).toBe(true),
+  );
+
+  fireEvent.keyDown(document.body, { key: 'ArrowUp', ctrlKey: true });
+  await screen.findByPlaceholderText('Message Forge');
+});
+
+it('owns the list shortcuts across projects, skipping channels, closed folders and extra threads', async () => {
+  installShortcuts();
+  const fallback = vi.fn(() => true);
+  function Drawer() {
+    useShortcutFallback('list.next', fallback);
+    useShortcutFallback('list.previous', fallback);
+    return null;
+  }
+  localStorage.setItem('pb.team.closedFolders', JSON.stringify(['1:Later']));
+  vi.spyOn(teamApi, 'teams').mockResolvedValue([
+    {
+      projectId: 1,
+      projectName: 'Studio',
+      agents: [
+        agent(1, 'Oak', [thread(11, 1), thread(12, 1, { main: false, title: 'Leaves' })]),
+        { ...agent(2, 'Ash', [thread(13, 2)]), folder: 'Later' },
+        { ...agent(3, 'Beech', [thread(14, 3)]), place: 'hidden' },
+      ],
+      rooms: [],
+    },
+    {
+      projectId: 2,
+      projectName: 'Shop',
+      agents: [{ ...agent(4, 'Elm', [thread(15, 4)]), projectId: 2 }],
+      rooms: [
+        {
+          id: 7,
+          projectId: 2,
+          name: 'Planning',
+          purpose: '',
+          leadId: null,
+          members: [],
+          busy: false,
+          needsYou: false,
+          unread: 0,
+          last: null,
+        },
+      ],
+    },
+  ]);
+  render(
+    <MemoryRouter initialEntries={['/bots?chat=12']}>
+      <div role="listbox" hidden />
+      <Drawer />
+      <TeamPanel projectId={null} visible />
+    </MemoryRouter>,
+  );
+  await screen.findByPlaceholderText('Message Oak');
+  fireEvent.keyDown(document.body, { key: 'ArrowDown', ctrlKey: true });
+  await screen.findByPlaceholderText('Message Elm');
+  fireEvent.keyDown(document.body, { key: 'ArrowUp', ctrlKey: true });
+  await screen.findByPlaceholderText('Message Oak');
+  fireEvent.click(screen.getByRole('button', { name: 'Hide bot list' }));
+  fireEvent.keyDown(document.body, { key: 'ArrowDown', ctrlKey: true });
+  expect(screen.getByPlaceholderText('Message Oak')).toBeTruthy();
+  expect(fallback).not.toHaveBeenCalled();
 });

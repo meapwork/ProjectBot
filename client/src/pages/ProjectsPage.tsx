@@ -1,9 +1,10 @@
+import { useProjectAdditions } from '../lib/projectAdditions';
 import { onBack } from '../lib/ask';
 import { serialPoll } from '../lib/serialPoll';
 import { compareNames } from '../../../shared/names';
 import { usePageTitle } from '../components/usePageTitle';
 import { projectAttention } from '../../../shared/projectAttention';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import {
   CARD_STATUS_LABELS,
@@ -48,6 +49,7 @@ export function ProjectsPage() {
   const projectHref = useProjectHref();
   const navigate = useNavigate();
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
+  const revision = useProjectAdditions(setProjects);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   // Clock for staleness checks, refreshed on every load (see attention below).
@@ -58,24 +60,27 @@ export function ProjectsPage() {
   // Phone layout: long dashboard lists show their first rows until expanded (DESIGN.md §10.1).
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const showAll = (list: string) => setExpanded((prev) => new Set(prev).add(list));
-  const load = useCallback(
-    () =>
-      Promise.all([api.listProjects(), api.listCardsInFlight().catch(() => [])]).then(
-        ([next, cards]) => {
-          setProjects(next);
-          setInFlight(cards);
-          setNow(Date.now());
-          setError(null);
-        },
-        (e: Error) => setError(e.message),
-      ),
-    [],
-  );
+  const request = useRef(0);
+  const load = useCallback(() => {
+    const id = ++request.current;
+    return Promise.all([api.listProjects(), api.listCardsInFlight().catch(() => [])]).then(
+      ([next, cards]) => {
+        if (id !== request.current) return;
+        setProjects(next);
+        setInFlight(cards);
+        setNow(Date.now());
+        setError(null);
+      },
+      (e: Error) => {
+        if (id === request.current) setError(e.message);
+      },
+    );
+  }, []);
 
   useEffect(() => {
     load();
     return onBack(load);
-  }, [load]);
+  }, [load, revision]);
 
   // Keep polling while any project is still being scanned.
   const scanning = projects?.some((p) => p.scan.status === 'scanning') ?? false;
@@ -321,7 +326,6 @@ export function ProjectsPage() {
         }}
         onAddedMany={(result) => {
           setAdding(false);
-          load();
           if (result.added.length === 1) navigate(`/projects/${result.added[0]!.id}`);
         }}
       />

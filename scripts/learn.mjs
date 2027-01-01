@@ -3,6 +3,7 @@
 // and what to do with the answer is in `docs/LEARNING.md`. This only reads: it downloads and runs nothing of theirs.
 //
 //   npm run learn                    ask every source what is new
+//   npm run learn -- --group screen-use    check just the Screen Use projects
 //   npm run learn -- <id>            only that one, with every new change that matters to us
 //   npm run learn -- --seen <id>     after looking: remember the version it has now, and today's date
 import { execFile } from 'node:child_process';
@@ -10,7 +11,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { localDay } from './owner-pages.mjs';
+import { localDay, validatePractices } from './owner-pages.mjs';
 
 const exec = promisify(execFile);
 const FILE = join(
@@ -41,21 +42,25 @@ export async function lookAt(source, ask = run) {
     if (!now) throw new Error('it is not installed on this computer');
     return { now, changed: now !== source.seen.version, commits: [], files: [] };
   }
+  const ref = source.branch ? encodeURIComponent(source.branch) : 'HEAD';
   const now = (
-    await ask('gh', ['api', `repos/${source.where}/commits/HEAD`, '--jq', '.sha'])
+    await ask('gh', ['api', `repos/${source.where}/commits/${ref}`, '--jq', '.sha'])
   ).trim();
   if (now === source.seen.version) return { now, changed: false, commits: [], files: [] };
   const diff = JSON.parse(
     await ask('gh', ['api', `repos/${source.where}/compare/${source.seen.version}...${now}`]),
   );
   const watched = (name) =>
-    !source.watch?.length || source.watch.some((part) => name.toLowerCase().includes(part));
+    !source.watch?.length ||
+    source.watch.some((part) => name.toLowerCase().includes(part.toLowerCase()));
   return {
     now,
     changed: true,
     total: diff.total_commits,
     commits: diff.commits.map((c) => c.commit.message.split('\n')[0]),
-    files: diff.files.map((f) => f.filename).filter(watched),
+    files: diff.files
+      .filter((f) => watched(f.filename) || (f.previous_filename && watched(f.previous_filename)))
+      .map((f) => f.filename),
     // GitHub names at most 300 files.
     partial: diff.files.length >= 300,
   };
@@ -66,21 +71,33 @@ const plain = (text) => text.replace(/\p{C}/gu, ' ').slice(0, 160);
 
 export async function main(argv = process.argv.slice(2), log = console.log, file = FILE, ask) {
   const data = JSON.parse(readFileSync(file, 'utf8'));
-  const seen = argv.includes('--seen');
-  const id = argv.find((a) => !a.startsWith('--'));
-  const chosen = data.sources.filter((s) => !id || s.id === id);
-  if (!chosen.length || (seen && !id)) {
+  const problems = validatePractices(data);
+  if (problems.length) {
+    for (const problem of problems) log(plain(problem));
+    return 1;
+  }
+  const seen = argv[0] === '--seen';
+  const group = argv[0] === '--group';
+  const id = group || seen ? argv[1] : argv[0];
+  const chosen = data.sources.filter((s) => (group ? s.group === id : !id || s.id === id));
+  if (!chosen.length || (seen || group ? argv.length !== 2 || !id : argv.length > 1)) {
     log(`Say which one: ${data.sources.map((s) => s.id).join(', ')}`);
     return 1;
   }
-  const looks = await Promise.all(
-    chosen.map((s) =>
-      lookAt(s, ask).then(
-        (look) => ({ s, look }),
-        (e) => ({ s, error: String(e.stderr || e.message).split('\n')[0] }),
-      ),
-    ),
-  );
+  // Each lookup starts a separate program. Keep the list in order without starting them all at once.
+  const looks = [];
+  for (let i = 0; i < chosen.length; i += 4) {
+    looks.push(
+      ...(await Promise.all(
+        chosen.slice(i, i + 4).map((s) =>
+          lookAt(s, ask).then(
+            (look) => ({ s, look }),
+            (e) => ({ s, error: String(e.stderr || e.message).split('\n')[0] }),
+          ),
+        ),
+      )),
+    );
+  }
   let failed = 0;
   for (const { s, look, error } of looks) {
     if (error) {
@@ -107,7 +124,7 @@ export async function main(argv = process.argv.slice(2), log = console.log, file
         ? `version ${s.seen.version} is now ${look.now}`
         : `${look.total} new changes, ${look.files.length}${look.partial ? ' or more' : ''} files that matter to us`;
     log(`! ${s.name}: ${what}, last looked at on ${s.seen.date}.`);
-    const most = id ? 60 : 5;
+    const most = id && !group ? 60 : 5;
     for (const c of look.commits.slice(-most).reverse()) log(`    ${plain(c)}`);
     for (const f of look.files.slice(0, most)) log(`    ${plain(f)}`);
   }

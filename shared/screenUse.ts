@@ -17,6 +17,8 @@ export const PLACES = [
   'bottom-right',
 ] as const;
 export type Place = (typeof PLACES)[number];
+export const VOICE_LANGUAGES = ['en', 'vi', 'auto'] as const;
+export type VoiceLanguage = (typeof VOICE_LANGUAGES)[number];
 
 export interface ScreenUse {
   /** Windows, with what is needed to build the icon. */
@@ -36,39 +38,43 @@ export interface ScreenUse {
   problem: string | null;
   /** In development it keeps how long each part of a request takes. */
   measures: boolean;
-  /** What recognises speech on this computer: about 111 MB to fetch, once. English. */
+  /** One local recogniser at a time. Each language has its own download. */
+  language: VoiceLanguage;
   voice: { state: 'none' | 'fetching' | 'ready'; percent: number; problem: string | null };
 }
 
-/** The parts of a request at the robot, in the order they come. `act` and `done` count from the last word, the others
- *  are one part each. */
+/** Milliseconds except for the number of model trips. `act` and `done` count from the last word.
+ *  Recognition overlaps the pause. A handoff is the time spent in Fast control before the CLI.
+ *  The report derives `after` and `withAction` from runs that have both an action and a finish. */
 export const SCREEN_STAGES = [
   'open',
   'words',
   'recognise',
   'prepare',
+  'handoff',
   'start',
+  'trips',
   'answer',
   'model',
   'screen',
   'act',
+  'after',
+  'withAction',
   'done',
 ] as const;
 export type ScreenStage = (typeof SCREEN_STAGES)[number];
-export type ScreenKind = 'plain' | 'bot' | 'microphone';
-/** Milliseconds, and never a word of what was said. */
+export type ScreenKind = 'plain' | 'fast' | 'bot' | 'microphone';
+/** Only times and counts, never a word of what was said. */
 export type ScreenTimes = {
   at: string;
   kind: ScreenKind;
-  /** How often the model was asked for the next step. */
-  trips?: number;
-} & Partial<Record<ScreenStage, number>>;
+} & Partial<Record<Exclude<ScreenStage, 'after' | 'withAction'>, number>>;
 export interface ScreenTimesReport {
   kinds: {
     kind: ScreenKind;
     count: number;
-    /** `slow`: nine of ten were faster. */
-    stages: { stage: ScreenStage; median: number; slow: number }[];
+    /** Only entries that recorded this stage count towards its median and 90th percentile. */
+    stages: { stage: ScreenStage; count: number; median: number; slow: number }[];
   }[];
   newest: ScreenTimes[];
 }

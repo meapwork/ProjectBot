@@ -11,7 +11,12 @@ import {
   type SpecialistView,
 } from '../../../shared/specialists';
 import { SKILL_NAME_MAX, SKILL_STEPS_MAX, SKILL_WHEN_MAX } from '../../../shared/skills';
-import { DEFAULT_RULES, type ProjectTeam, type TeamAgent } from '../../../shared/team';
+import {
+  CREW_AVATAR_COUNT,
+  DEFAULT_RULES,
+  type ProjectTeam,
+  type TeamAgent,
+} from '../../../shared/team';
 import { KNOWN_SERVICES, LATER } from '../../../shared/toolCatalog';
 import { iconFile } from '../components/ServiceIcon';
 import { accountsApi } from '../components/accountsApi';
@@ -78,15 +83,28 @@ const open = (at = '/marketplace') =>
   );
 
 it('says what a project has already, and adds the rest', async () => {
+  const photo = 'data:image/png;base64,AAAA';
+  vi.mocked(teamApi.teams).mockResolvedValue([
+    team(1, 'Garden', [{ ...agent(1, 'Atlas', 1), avatarImage: photo }]),
+  ]);
   open();
-  const has = await screen.findByRole('link', { name: 'Open Atlas' });
+  const has = await screen.findByRole('link', { name: 'Manage Atlas' });
   expect(has.getAttribute('href')).toBe('/bots?chat=10');
+  expect(has.closest('li')?.querySelector('img.agent-avatar')?.getAttribute('src')).toBe(photo);
   const create = vi.spyOn(teamApi, 'createAgent').mockResolvedValue(agent(5, 'Tess', 1));
-  fireEvent.click(screen.getByRole('button', { name: 'Add Tess' }));
+  const add = screen.getByRole('button', { name: 'Add Tess' });
+  const listed = add.closest('li')!.querySelector<HTMLElement>('.agent-avatar')!;
+  fireEvent.click(add);
   const dialog = await screen.findByRole('dialog');
+  expect(dialog.querySelector<HTMLElement>('.agent-avatar')!.style.backgroundPosition).toBe(
+    listed.style.backgroundPosition,
+  );
   fireEvent.click(within(dialog).getByRole('button', { name: 'Create bot' }));
   await waitFor(() => expect(create).toHaveBeenCalled());
   expect(create.mock.calls[0]).toMatchObject([1, { name: 'Tess', title: 'Tester', rules: null }]);
+  expect(create.mock.calls[0]![1].avatar).toBe(
+    BOT_LISTINGS.findIndex((b) => b.name === 'Tess') % CREW_AVATAR_COUNT,
+  );
   expect((await screen.findByRole('link', { name: 'Write to Tess' })).getAttribute('href')).toBe(
     '/bots?chat=50',
   );
@@ -287,7 +305,7 @@ it('adds a server that is not in the list, and marks one as connected whose addr
   const custom = await screen.findByRole('button', { name: 'Add custom' });
   await waitFor(() => expect(custom).toHaveProperty('disabled', false));
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Connect Vercel' })).toBeNull());
-  expect(screen.getByRole('link', { name: 'Open Vercel' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Manage Vercel' })).toBeTruthy();
   fireEvent.click(custom);
   // It opens on the form for any server, and not on the list the page already shows.
   const dialog = within(await screen.findByRole('dialog', { name: 'Connect tools' }));
@@ -377,8 +395,8 @@ it('filters to connected apps and jumps to a category from section headers', asy
   expect(connected.getAttribute('aria-pressed')).toBe('false');
   fireEvent.click(connected);
   expect(connected.getAttribute('aria-pressed')).toBe('true');
-  expect(screen.getByRole('link', { name: 'Open Vercel' })).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Open Linear' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Manage Vercel' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Manage Linear' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Connect Gmail' })).toBeNull();
 
   fireEvent.click(connected);
@@ -387,4 +405,71 @@ it('filters to connected apps and jumps to a category from section headers', asy
   fireEvent.click(seeGoogle);
   expect(await screen.findByRole('button', { name: 'Connect Gmail' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Connect Vercel' })).toBeNull();
+});
+
+it('supports All projects for apps, skills and subagents, shows scope at a glance, and lets Manage change scope', async () => {
+  localStorage.setItem('pb.marketplace.project', 'all');
+  vi.spyOn(teamApi, 'toolServers').mockImplementation(async (pid) =>
+    pid === 1
+      ? ([
+          { id: 1, name: 'vercel', command: null, url: 'https://mcp.vercel.com/', keys: [] },
+        ] as never)
+      : [],
+  );
+  const setScope = vi
+    .spyOn(teamApi, 'setToolServerProjects')
+    .mockResolvedValue({ projects: [1, 2] });
+  const startSignIn = vi.spyOn(teamApi, 'toolSignIn').mockResolvedValue({
+    id: 's1',
+    page: 'https://example.com/auth',
+    host: 'example.com',
+  });
+  vi.spyOn(teamApi, 'toolSignInState').mockResolvedValue({ state: 'waiting' });
+  vi.spyOn(teamApi, 'cancelToolSignIn').mockResolvedValue(undefined as never);
+
+  const { container } = open('/marketplace?tab=apps');
+  const connected = await screen.findByRole('button', { name: '1 connected' });
+  const actions = container.querySelector('.market-actions')!;
+  expect(actions).toBeTruthy();
+  expect(within(actions as HTMLElement).getByRole('button', { name: '1 connected' })).toBe(
+    connected,
+  );
+  expect(within(actions as HTMLElement).getByRole('button', { name: 'Add custom' })).toBeTruthy();
+  expect(within(actions as HTMLElement).getByText('All projects')).toBeTruthy();
+
+  // Vercel is scoped to Garden: card shows the project name at a glance and offers Manage to change scope without re-signing in.
+  fireEvent.click(connected);
+  expect(screen.getByText('Garden')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Manage Vercel projects' }));
+  const scopeEl = await screen.findByRole('dialog', { name: 'Projects for Vercel' });
+  let dialog = within(scopeEl);
+  fireEvent.click(dialog.getByLabelText('All projects'));
+  fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(setScope).toHaveBeenCalledWith(1, 1, [1, 2], true));
+  fireEvent(scopeEl, new Event('close'));
+
+  // Connecting an app that neither project has passes alsoProjects: [2] for a single OAuth sign-in.
+  fireEvent.click(connected);
+  fireEvent.click(await screen.findByRole('button', { name: 'Connect Linear' }));
+  dialog = within(await screen.findByRole('dialog', { name: 'Connect tools' }));
+  expect(dialog.getByText(/Available to all bots in current and future projects/)).toBeTruthy();
+  fireEvent.click(dialog.getByRole('button', { name: 'Continue' }));
+  await waitFor(() => expect(startSignIn).toHaveBeenCalledTimes(1));
+  expect(startSignIn.mock.calls[0]).toMatchObject([
+    1,
+    null,
+    { name: 'linear', usedBy: 'all', alsoProjects: [2], allProjects: true },
+  ]);
+  fireEvent.click(dialog.getByRole('button', { name: 'Back' }));
+  fireEvent(screen.getByRole('dialog'), new Event('close'));
+
+  // Skills under All projects saves across every project.
+  const saveSkill = vi.spyOn(teamApi, 'saveSkill').mockResolvedValue({} as never);
+  fireEvent.click(screen.getByRole('tab', { name: 'Skills' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Add Release' }));
+  dialog = within(await screen.findByRole('dialog'));
+  expect(dialog.getByText(/Added for all bots across 2 projects/)).toBeTruthy();
+  fireEvent.click(dialog.getByRole('button', { name: 'Add the skill' }));
+  await waitFor(() => expect(saveSkill).toHaveBeenCalledTimes(2));
+  expect(saveSkill.mock.calls.map((c) => c[0])).toEqual([1, 2]);
 });

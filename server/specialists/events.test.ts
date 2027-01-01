@@ -259,6 +259,16 @@ it('gives the reason of Antigravity without its list of models', async () => {
   ).toMatchObject({ outcome: 'failed', reason: 'model x is not recognized', toolRan: false });
 });
 
+it('takes a used-up limit that Antigravity calls a success for a failure', async () => {
+  const said = 'Individual quota reached. Resets in 33m38s.';
+  const result = { status: 'SUCCESS', response: `Half of it.\n⚠ ${said}` };
+  expect(await run('antigravity', () => ({ out: [{ event: 'result', result }] }))).toMatchObject({
+    outcome: 'failed',
+    errorText: said,
+    answer: 'Half of it.',
+  });
+});
+
 it('reads the text of an Antigravity that cannot print events', async () => {
   const result = await run('antigravity', (args) =>
     args.includes('--output-format')

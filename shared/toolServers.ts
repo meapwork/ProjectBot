@@ -2,6 +2,8 @@
 export interface ToolServer {
   id: number;
   projectId: number;
+  /** Includes projects added after the owner saved the choice. */
+  allProjects?: boolean;
   /** Small letters, digits and "-": it is part of each tool's name. */
   name: string;
   /** A program on this computer, as the owner typed it, or null for one on the web. */
@@ -24,6 +26,8 @@ export interface ToolServer {
 
 export interface ToolServerInput {
   name: string;
+  /** Only when connecting from All projects, before the first save. */
+  allProjects?: boolean;
   command: string | null;
   url: string | null;
   keys: number[];
@@ -43,6 +47,8 @@ export interface ToolSignIn {
 export interface ToolSignInInput extends ToolServerInput {
   /** For services that let in only apps registered there by hand. */
   client: { id: string; secret: string | null } | null;
+  /** Additional projects to save the same sign-in to once OAuth finishes. */
+  alsoProjects?: number[];
 }
 /** What the form needs for services that let in only apps registered by hand. */
 export interface ToolSetups {

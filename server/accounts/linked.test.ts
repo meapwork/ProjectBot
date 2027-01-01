@@ -79,15 +79,19 @@ beforeEach(() => {
     path.join(dir, 'log'),
   ];
   vi.stubEnv('CODEX_HOME', path.join(dir, 'none'));
+  vi.stubEnv('CLAUDE_CONFIG_DIR', undefined);
   service = new AccountService(db, path.join(dir, 'data'), {
     commands: {
       claude: cli('claude'),
       codex: cli('codex'),
+      opencode: cli('opencode'),
       grok: [process.execPath, path.join(dir, 'grok.cjs')],
       antigravity: ['pb-no-such-program'],
+      muse: ['pb-no-such-program'],
     },
     foundFolder: other(),
     look: { grok: () => computer.grok, antigravity: () => computer.antigravity },
+    readCodexWorkspace: async () => null,
   });
 });
 afterEach(() => {
@@ -126,7 +130,7 @@ it('leaves alone the Claude login that this computer uses now', async () => {
   save('claude', ['cat', 'dan'], 'cat');
   await service.linkFound();
   const [cat, dan] = service['rows']('claude').map((r) => r.id);
-  expect(() => service.env(cat!)).toThrow('This computer');
+  expect(() => service.env(cat!)).toThrow('default CLI login');
   await service.refreshUsage('claude', cat!);
   expect(calls()).not.toMatch(/^-p/m); // A temp folder's random name may hold it.
   expect(service.inTurn('claude')).toEqual([dan]);
@@ -170,7 +174,7 @@ it('asks about the login of this computer, and tells why there is no answer', as
   expect(await seen('grok')).toEqual(['ready', 54, null]);
   expect(await seen('antigravity')).toEqual(['signed-out', null, 'Antigravity is not installed']);
   const own = service.plans().filter((p) => p.accountId === null);
-  expect(own.map((p) => p.providerId)).toEqual(['claude', 'codex', 'grok']);
+  expect(own.map((p) => p.providerId)).toEqual(['claude', 'codex', 'grok', 'muse']);
   grok('{ error: { message: "Not signed in" } }');
   service.usage['notes'].clear();
   expect(await seen('grok')).toEqual(['signed-out', null, 'Not signed in']);

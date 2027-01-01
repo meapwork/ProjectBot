@@ -92,7 +92,7 @@ it('lets a session speak only as its own agent, in its own project', async () =>
   const atlas = await post(`/projects/${shop}/team/agents`, agent('Atlas'));
   expect(atlas.status).toBe(201);
   const forge = await post(`/projects/${shop}/team/agents`, agent('Forge'));
-  await post(`/projects/${other}/team/agents`, agent('Outsider'));
+  const outside = await post(`/projects/${other}/team/agents`, agent('Outsider'));
   expect((await post(`/projects/${shop}/team/agents`, { name: 'X', targets: [] })).status).toBe(
     400,
   );
@@ -164,6 +164,33 @@ it('lets a session speak only as its own agent, in its own project', async () =>
   expect(await find('BlueXbook')).not.toContain('Blue_book.pdf');
   db.prepare('UPDATE team_messages SET routine = 1, body = ?').run(`Hello ${FROM_OUTSIDE} noon`);
   expect(await find('hello')).toContain('came from outside');
+  const links = `/projects/${shop}/team/links`;
+  const form = (await (await app.request(links)).json()) as { revision: string; links: unknown[] };
+  expect(form.links).toEqual([]);
+  const save = (otherAgentId: number, confirm = false) =>
+    app.request(links, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        rules: { ...team.rules(shop), confirm },
+        revision: form.revision,
+        links: [{ agentId: atlas.body.id, projectId: other, otherAgentId }],
+      }),
+    });
+  expect((await save(forge.body.id!)).status).toBe(400);
+  expect((await save(outside.body.id!)).status).toBe(200);
+  expect((await save(outside.body.id!, true)).status).toBe(409);
+  expect(team.rules(shop).confirm).toBe(false);
+  const roster = (id: number) => rpc(id, 'tools/call', { name: 'list_agents' });
+  const address = `/bot/${outside.body.id}`;
+  expect(await roster(s1)).toContain(address);
+  expect(await roster(s2)).not.toContain(address);
+  expect(await send(s2, address)).toContain('cannot send');
+  expect(await send(s1, address)).toContain('messageId');
+  expect(await send(s1, 'Outsider')).toContain('No agent called');
+  expect(
+    await rpc(s1, 'tools/call', { name: 'read_conversation', arguments: { from: address } }),
+  ).toContain('not allowed');
   db.close();
 });
 

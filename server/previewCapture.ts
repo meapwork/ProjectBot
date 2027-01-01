@@ -1,7 +1,9 @@
-import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { BrowserEngine, type BrowserPage } from './browser/engine.js';
+import { preparePage, setTheme, setViewport } from './browser/page.js';
+import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { PreviewError, parsePreviewPort } from './preview.js';
+import { findBrowser } from './chromium.js';
 
 // Preview's element picker, the screenshot (PM-311). The app cannot capture a framed page of
 // another origin, so this retakes it: a headless Chrome (or Edge) on this computer opens the same
@@ -11,42 +13,10 @@ import { PreviewError, parsePreviewPort } from './preview.js';
 //    app's own ports); any page navigation that leaves that app is refused.
 //  - One browser, started on first use with its profile in this app's data folder, one capture at
 //    a time, closed after a few idle minutes and when the server stops.
-//  - Over the DevTools protocol with Node's own WebSocket: no new dependency.
+//  - DevTools travels over the same private pipe as the bots' browser, with a separate profile.
 
 const IDLE_MS = 3 * 60_000;
 const CAPTURE_TIMEOUT_MS = 25_000;
-
-/** The browser to drive: Chrome, else Edge (every Windows has it), else Chromium on Linux. */
-/** The port of a DevTools address ("http://127.0.0.1:9222"), or null. */
-export function devtoolsPortOf(http: string | null): number | null {
-  if (!http) return null;
-  try {
-    const port = Number(new URL(http).port);
-    return Number.isInteger(port) && port > 0 ? port : null;
-  } catch {
-    return null;
-  }
-}
-
-export function findBrowser(env: NodeJS.ProcessEnv = process.env): string | null {
-  const candidates =
-    process.platform === 'win32'
-      ? [env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.LOCALAPPDATA].flatMap((root) =>
-          root
-            ? [
-                path.join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-                path.join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-              ]
-            : [],
-        )
-      : process.platform === 'darwin'
-        ? [
-            '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-            '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-          ]
-        : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
-  return candidates.find((file) => existsSync(file)) ?? null;
-}
 
 export interface CaptureRequest {
   port: number;
@@ -124,108 +94,24 @@ export function onTheApp(url: string, port: number): boolean {
   }
 }
 
-type Pending = (message: { result?: Record<string, unknown>; error?: { message: string } }) => void;
-
-export class Cdp {
-  private seq = 0;
-  private pending = new Map<number, Pending>();
-  private listeners = new Set<(method: string, params: Record<string, unknown>) => void>();
-  /** Settles when the connection ends (the tab or the browser closed); pending calls fail. */
-  readonly closed: Promise<void>;
-  constructor(private ws: WebSocket) {
-    this.closed = new Promise((resolve) => {
-      ws.addEventListener('close', () => {
-        for (const reply of [...this.pending.values()])
-          reply({ error: { message: 'DevTools connection closed' } });
-        resolve();
-      });
-    });
-    ws.addEventListener('message', (e) => {
-      const m = JSON.parse(String(e.data)) as {
-        id?: number;
-        method?: string;
-        params?: Record<string, unknown>;
-      };
-      if (m.id !== undefined) this.pending.get(m.id)?.(m as Parameters<Pending>[0]);
-      else if (m.method) for (const l of this.listeners) l(m.method, m.params ?? {});
-    });
-  }
-  static async open(url: string): Promise<Cdp> {
-    const ws = new WebSocket(url);
-    await new Promise<void>((resolve, reject) => {
-      ws.addEventListener('open', () => resolve(), { once: true });
-      ws.addEventListener('error', () => reject(new Error('DevTools connection failed')), {
-        once: true,
-      });
-    });
-    return new Cdp(ws);
-  }
-  send(method: string, params: Record<string, unknown> = {}) {
-    return new Promise<Record<string, unknown>>((resolve, reject) => {
-      const id = ++this.seq;
-      this.pending.set(id, (m) => {
-        this.pending.delete(id);
-        if (m.error) reject(new Error(m.error.message));
-        else resolve(m.result ?? {});
-      });
-      if (this.ws.readyState !== WebSocket.OPEN) {
-        this.pending.delete(id);
-        reject(new Error('DevTools connection closed'));
-        return;
-      }
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-  on(listener: (method: string, params: Record<string, unknown>) => void) {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  }
-  close() {
-    this.ws.close();
-  }
-}
-
-/** Every capture browser this process started, closed when it exits. */
-const open = new Set<PreviewCapture>();
-let exitHook = false;
-
 export class PreviewCapture {
-  private browser: ChildProcess | null = null;
-  private http: string | null = null;
+  private browser: Promise<BrowserEngine> | null = null;
+  private closing: Promise<void> = Promise.resolve();
   private idle: ReturnType<typeof setTimeout> | null = null;
   private queue: Promise<unknown> = Promise.resolve();
-  private starting: Promise<string> | null = null;
   /** Streamed previews (PM-693) using the browser: it is never closed for idleness while held. */
   private holds = 0;
 
   constructor(
     private dataDir: string,
     private browserPath: string | null = findBrowser(),
-    /**
-     * A browser of its own: its profile folder and extra switches. Streamed previews (PM-730) run
-     * at a fixed 2x device scale, which would change the element picker's screenshots.
-     */
-    private launchOptions: { folder?: string; args?: string[] } = {},
-  ) {
-    open.add(this);
-    if (!exitHook) {
-      exitHook = true;
-      process.once('exit', () => {
-        for (const capture of open) capture.close();
-      });
-    }
-  }
+    private kind: 'capture' | 'stream' = 'capture',
+  ) {}
 
   get available(): boolean {
     return this.browserPath !== null;
   }
 
-  /** The DevTools port of this browser while it runs (streams must never reach another's). */
-  get devtoolsPort(): number | null {
-    return devtoolsPortOf(this.http);
-  }
-
-  /** One capture at a time: later ones wait their turn. */
   /**
    * Starts the browser ahead of a capture (when the owner starts marking up a page), so the first
    * screenshot does not wait for it. Closed again after the usual idle time if nothing follows.
@@ -242,11 +128,8 @@ export class PreviewCapture {
     });
   }
 
-  /**
-   * The browser's DevTools address for a streamed preview (PM-693), started if needed. The browser
-   * stays open until every holder calls `release`.
-   */
-  async acquire(): Promise<string> {
+  /** The process stays open until the last capture or stream calls release. */
+  async acquire(): Promise<BrowserEngine> {
     this.holds++;
     if (this.idle) clearTimeout(this.idle);
     try {
@@ -276,29 +159,36 @@ export class PreviewCapture {
     return run;
   }
 
-  close(): void {
+  close(): Promise<void> {
     if (this.idle) clearTimeout(this.idle);
-    this.browser?.kill();
+    const current = this.browser;
     this.browser = null;
-    this.http = null;
+    if (current)
+      this.closing = current.then(
+        (engine) => engine.close(),
+        () => undefined,
+      );
+    return this.closing;
   }
 
-  /** One start at a time: a capture and a stream asking together share one browser. */
-  private start(): Promise<string> {
-    if (this.http && this.browser && this.browser.exitCode === null)
-      return Promise.resolve(this.http);
-    this.starting ??= this.launch().finally(() => {
-      this.starting = null;
-    });
-    return this.starting;
+  private start(): Promise<BrowserEngine> {
+    if (!this.browser) {
+      const opening = this.closing.then(() => this.launch());
+      this.browser = opening;
+      const clear = () => {
+        if (this.browser === opening) this.browser = null;
+      };
+      void opening.then((engine) => engine.browser.closed.then(clear), clear);
+    }
+    return this.browser;
   }
 
-  private async launch(): Promise<string> {
-    if (!this.browserPath) throw new PreviewError(502, 'No Chrome or Edge on this computer');
+  private async launch(): Promise<BrowserEngine> {
+    if (!this.browserPath) throw new PreviewError(502, 'No Chrome, Edge or Brave on this computer');
     // A profile per server process: a restart that ended this process without cleanup (the dev
     // watcher does) leaves its browser holding its own folder, and a shared one made the next
     // browser exit at once ("The browser exited"). Folders of processes that are gone go.
-    const root = path.join(this.dataDir, this.launchOptions.folder ?? 'capture-browser');
+    const root = path.join(this.dataDir, `${this.kind}-browser`);
     const profile = path.join(root, `p${process.pid}`);
     mkdirSync(profile, { recursive: true });
     for (const name of readdirSync(root)) {
@@ -310,54 +200,18 @@ export class PreviewCapture {
         // Still held by a browser left over: tried again next start.
       }
     }
-    const child = spawn(
-      this.browserPath,
-      [
-        '--headless=new',
-        '--remote-debugging-port=0',
-        `--user-data-dir=${profile}`,
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--disable-extensions',
-        '--hide-scrollbars',
-        ...(this.launchOptions.args ?? []),
-        'about:blank',
-      ],
-      { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true },
-    );
-    this.browser = child;
-    const http = await new Promise<string>((resolve, reject) => {
-      let text = '';
-      const timer = setTimeout(() => reject(new Error('The browser did not start')), 15_000);
-      child.stderr!.on('data', (chunk: Buffer) => {
-        text += chunk.toString();
-        const match = /DevTools listening on ws:\/\/([^/]+)\//.exec(text);
-        if (match) {
-          clearTimeout(timer);
-          resolve(`http://${match[1]}`);
-        }
-      });
-      child.on('exit', () => reject(new Error('The browser exited')));
-    });
-    child.on('exit', () => {
-      if (this.browser === child) {
-        this.browser = null;
-        this.http = null;
-      }
-    });
-    this.http = http;
-    return http;
+    return BrowserEngine.launch(this.browserPath, profile, { kind: this.kind });
   }
 
   private async take(request: CaptureRequest): Promise<{ png: Buffer; element: CapturedRect }> {
-    if (this.idle) clearTimeout(this.idle);
-    const http = await this.start();
-    const target = (await fetch(`${http}/json/new?about:blank`, { method: 'PUT' }).then((r) =>
-      r.json(),
-    )) as { id: string; webSocketDebuggerUrl: string };
-    const cdp = await Cdp.open(target.webSocketDebuggerUrl);
-    const timeout = setTimeout(() => cdp.close(), CAPTURE_TIMEOUT_MS);
+    const engine = await this.acquire();
+    let page: BrowserPage | undefined;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
+      page = await engine.createPage();
+      const { session: cdp } = page;
+      // Detaching settles even a blocked renderer call. The finally block closes its target.
+      timeout = setTimeout(() => cdp.close(), CAPTURE_TIMEOUT_MS);
       // Every document load is checked: the app's own pages pass, anything else is refused.
       // A snapshot is served as the page itself (its first document request is answered with
       // it), so the capture never waits for the app to build and load the page afresh. The
@@ -370,50 +224,29 @@ export class PreviewCapture {
           )
         : null;
       if (snapshot) await cdp.send('Emulation.setScriptExecutionDisabled', { value: true });
-      await cdp.send('Fetch.enable', { patterns: [{ resourceType: 'Document' }] });
-      cdp.on((method, params) => {
-        if (method !== 'Fetch.requestPaused') return;
-        const url = String((params.request as { url?: string } | undefined)?.url ?? '');
-        if (snapshot && onTheApp(url, request.port)) {
-          const body = Buffer.from(snapshot).toString('base64');
-          snapshot = null; // Only the first load: anything after it is the app's own.
-          void cdp
-            .send('Fetch.fulfillRequest', {
-              requestId: params.requestId,
-              responseCode: 200,
-              responseHeaders: [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }],
-              body,
-            })
-            .catch(() => undefined);
-          return;
-        }
-        void cdp
-          .send(
-            onTheApp(url, request.port) ? 'Fetch.continueRequest' : 'Fetch.failRequest',
-            onTheApp(url, request.port)
-              ? { requestId: params.requestId }
-              : { requestId: params.requestId, errorReason: 'BlockedByClient' },
-          )
-          .catch(() => undefined);
+      await preparePage(page, {
+        document: (url, main) => {
+          if (!onTheApp(url, request.port)) return false;
+          if (!main || !snapshot) return true;
+          const html = snapshot;
+          snapshot = null;
+          return { html };
+        },
       });
-      await cdp.send('Page.enable');
-      await cdp.send('Emulation.setDeviceMetricsOverride', {
-        width: request.width,
-        height: request.height,
-        deviceScaleFactor: 1,
-        mobile: request.width < 600,
-      });
-      await cdp.send('Emulation.setEmulatedMedia', {
-        features: [{ name: 'prefers-color-scheme', value: request.dark ? 'dark' : 'light' }],
-      });
+      await setViewport(cdp, request, 1, request.width < 600);
+      await setTheme(cdp, !!request.dark);
+      await cdp.send('Runtime.runIfWaitingForDebugger');
       const loaded = new Promise<void>((resolve) => {
+        const done = () => {
+          off();
+          clearTimeout(timer);
+          resolve();
+        };
         const off = cdp.on((method) => {
-          if (method === 'Page.loadEventFired') {
-            off();
-            resolve();
-          }
+          if (method === 'Page.loadEventFired') done();
         });
-        setTimeout(resolve, 12_000);
+        const timer = setTimeout(done, 12_000);
+        void cdp.closed.then(done);
       });
       await cdp.send('Page.navigate', { url: `http://127.0.0.1:${request.port}${request.path}` });
       await loaded;
@@ -468,9 +301,8 @@ export class PreviewCapture {
       return { png: Buffer.from(String(shot.data), 'base64'), element };
     } finally {
       clearTimeout(timeout);
-      cdp.close();
-      await fetch(`${http}/json/close/${target.id}`).catch(() => undefined);
-      this.scheduleIdle();
+      if (page) await engine.closeTarget(page.id).catch(() => undefined);
+      this.release();
     }
   }
 }

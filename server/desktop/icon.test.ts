@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ScreenTimes } from '../../shared/screenUse.js';
+import type { ScreenTimes, VoiceLanguage } from '../../shared/screenUse.js';
 import type { TeamThread } from '../../shared/team.js';
 import { openDb } from '../db.js';
 import { LAN_HEADER, REMOTE_HEADER } from '../fromOutside.js';
@@ -10,7 +10,8 @@ import { TeamError } from '../team/service.js';
 import { neverUsed } from './apps.js';
 import { type IconBot, type IconTeam, plainWords, ScreenIcon } from './icon.js';
 import { registerScreenUseRoutes } from './routes.js';
-import type { Firsts } from './service.js';
+import type { DirectDriveResult } from '../realtime/service.js';
+import { UnconfirmedAction, type Firsts, type PlainOutcome } from './service.js';
 import type { Heard } from './voice.js';
 
 /** The program, as lines. */
@@ -55,7 +56,7 @@ function setup(taken: (keys: string) => boolean = () => false, quiet = 60_000) {
     outcome: null as string | null,
     seen: 'In front: Notes',
     opened: null as string | null,
-    plain: null as string | null,
+    plain: null as PlainOutcome | null,
     elsewhere: false,
     first: undefined as Firsts | undefined,
     rule: 'ask' as 'ask' | 'on',
@@ -74,15 +75,17 @@ function setup(taken: (keys: string) => boolean = () => false, quiet = 60_000) {
         _: number,
         suggest?: (names: string[]) => void,
         title?: (text: string) => void,
+        _signal?: AbortSignal,
       ): Promise<string | null> => {
         title?.(now.seen);
         suggest?.(['Notes', 'Save']);
         return now.seen;
       },
     ),
-    openEarly: vi.fn(async (..._: [number, string]) => now.opened),
+    openEarly: vi.fn(async (..._: [number, string, (info: string) => void]) => now.opened),
     names: vi.fn(async (_: number) => ['Notes']),
     plainly: vi.fn(async (..._: [number, unknown]) => now.plain),
+    drive: undefined as IconTeam['drive'],
     place: () => 20,
     prepare: async () => undefined,
     answer: vi.fn(),
@@ -94,29 +97,38 @@ function setup(taken: (keys: string) => boolean = () => false, quiet = 60_000) {
     allow: vi.fn(async () => undefined),
     front: () => now.front,
   } satisfies IconTeam;
-  const mic = {
-    names: [] as string[],
-    heard: null as Heard | null,
-    skip: vi.fn(),
-    finish: vi.fn(),
-    cancel: vi.fn(),
-  };
-  const times = { add: vi.fn((_: ScreenTimes) => undefined) };
-  const icon = new ScreenIcon(db, {
-    times,
-    voice: {
+  function microphone() {
+    const mic = {
+      names: [] as string[],
+      heard: null as Heard | null,
+      skip: vi.fn(),
+      finish: vi.fn(),
+      cancel: vi.fn(),
       ready: true,
       outdated: false,
-      rest: () => undefined,
-      status: () => ({ state: 'ready', percent: 0, problem: null }),
-      install: async () => undefined,
-      prepare: async () => undefined,
-      expect: (names) => void (mic.names = names),
-      listen: (heard) => {
+      rest: vi.fn(),
+      status: () => ({
+        state: mic.ready ? ('ready' as const) : ('none' as const),
+        percent: 0,
+        problem: null,
+      }),
+      install: vi.fn(async () => {}),
+      prepare: vi.fn(async () => {}),
+      expect: (names: string[]) => {
+        mic.names = names;
+      },
+      listen: (heard: Heard) => {
         mic.heard = heard;
         return mic;
       },
-    },
+    };
+    return mic;
+  }
+  const voices = { en: microphone(), vi: microphone(), auto: microphone() };
+  const times = { add: vi.fn((_: ScreenTimes) => undefined) };
+  const icon = new ScreenIcon(db, {
+    times,
+    voices,
     team,
     source: '',
     dir: '',
@@ -129,7 +141,7 @@ function setup(taken: (keys: string) => boolean = () => false, quiet = 60_000) {
     waits: { look: 10, again: 1, quiet },
   });
   icons.push(icon);
-  return { icon, programs, thread, now, team, mic, times };
+  return { icon, programs, thread, now, team, mic: voices.en, voices, times };
 }
 const asked = { id: 'q1', kind: 'app' as const, text: 'May it use Notes?', about: 'Notes' };
 
@@ -158,6 +170,48 @@ it('starts in one press for a chosen bot, and listens at once', async () => {
   await icon.configure({ bot: 2, on: true, use: true, listen: true });
   expect(programs).toHaveLength(1);
   expect(mic.cancel).not.toHaveBeenCalled();
+});
+
+it('remembers the language while off and loads only the chosen model on startup', async () => {
+  const { icon, voices, programs, now } = setup();
+  expect(icon.status().language).toBe('en');
+  now.rule = 'on';
+  await icon.configure({ language: 'vi' });
+  expect(voices.vi.install).not.toHaveBeenCalled();
+  expect(voices.vi.prepare).not.toHaveBeenCalled();
+  expect(programs).toEqual([]);
+  expect(setup().icon.status().language).toBe('vi');
+  await icon.configure({ on: true });
+  expect(voices.en.prepare).not.toHaveBeenCalled();
+  expect(voices.vi.prepare).toHaveBeenCalledOnce();
+  expect(programs[0]!.last('say')).toContain('Mở máy tính');
+  await icon.configure({ fast: false });
+  expect(icon.status().language).toBe('vi');
+});
+
+it('ignores a late download after switching back or closing the robot', async () => {
+  const { icon, voices } = setup();
+  voices.vi.ready = false;
+  let finish!: () => void;
+  voices.vi.install.mockImplementation(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await icon.configure({ on: true });
+  await icon.configure({ language: 'vi' });
+  expect(voices.vi.install).toHaveBeenCalledOnce();
+  await icon.configure({ language: 'en' });
+  finish();
+  await tick();
+  expect(voices.vi.prepare).not.toHaveBeenCalled();
+  expect(icon.status()).toMatchObject({ language: 'en', voice: { state: 'ready' } });
+  await icon.configure({ language: 'vi' });
+  icon.close();
+  finish();
+  await tick();
+  expect(voices.vi.prepare).not.toHaveBeenCalled();
 });
 
 it('takes the first shortcut nobody has, and says when a chosen one is taken', async () => {
@@ -198,10 +252,11 @@ it('sends what is written, shows the answer, and rests again', async () => {
 });
 
 describe('listening', () => {
-  const open = async (quiet?: number) => {
+  const open = async (quiet?: number, language: VoiceLanguage = 'en') => {
     const all = setup(undefined, quiet);
     all.now.rule = 'on';
-    await all.icon.configure({ on: true });
+    await all.icon.configure({ on: true, language });
+    all.mic = all.voices[language];
     const program = all.programs[0]!;
     const say = async (words: string) => {
       all.mic.heard!.speaks();
@@ -216,6 +271,153 @@ describe('listening', () => {
     const sent = () => all.team.send.mock.calls.map((c) => c.slice(1));
     return { ...all, program, say, sent };
   };
+
+  it('closes the mic on a language change and rejects late words from the previous mic', async () => {
+    const { icon, program, voices, mic, team, sent } = await open();
+    mic.heard!.speaks();
+    await icon.configure({ language: 'vi' });
+    expect(mic.cancel).toHaveBeenCalledOnce();
+    expect(mic.rest).toHaveBeenCalledOnce();
+    expect(program.lines).toContain('heard');
+    expect(voices.vi.heard).toBeNull();
+    program.say('talk');
+    await tick();
+    const current = voices.vi.heard!;
+    current.begun();
+    current.speaks();
+    await icon.configure({ language: 'vi' });
+    mic.heard!.done('Click Save.', true);
+    mic.heard!.failed('Late error');
+    expect(voices.vi.cancel).not.toHaveBeenCalled();
+    expect(sent()).toEqual([]);
+    expect(team.plainly).not.toHaveBeenCalled();
+    current.done('nhấn nút lưu', false);
+    await tick();
+    expect(team.plainly).toHaveBeenCalledExactlyOnceWith(20, { do: 'press', name: 'lưu' });
+    expect(sent()[0]![0]).toBe('nhấn nút lưu');
+  });
+
+  it('passes on Any language transcripts in their original scripts and ignores actual noise', async () => {
+    const { team, say, sent, thread } = await open(undefined, 'auto');
+    thread.state = 'working';
+    const requests = [
+      'この画面を説明してください。',
+      'افتح الإعدادات',
+      'Посмотри на экран.',
+      '打开设置。',
+      'เขียนข้อความนี้',
+      'यह क्या है?',
+      '不要 stop。',
+      '🚫 stop',
+      '把 yes 翻译成中文。',
+    ];
+    for (const words of requests) await say(words);
+    for (const noise of ['…', 'Hmm.', '♪', 'ừ', '啊 啊 啊 啊', 'Good.', 'Cảm ơn!'])
+      await say(noise);
+    expect(sent().map(([words]) => words)).toEqual(requests);
+    expect(team.stop).not.toHaveBeenCalled();
+    expect(team.plainly).not.toHaveBeenCalled();
+  });
+
+  it('only stops Any language work for a whole stop phrase', async () => {
+    const { team, mic, say, sent, thread } = await open(undefined, 'auto');
+    thread.state = 'working';
+    await say('Đừng dừng lại.');
+    await say('请把「stop」写下来');
+    expect(team.stop).not.toHaveBeenCalled();
+    expect(sent()).toHaveLength(2);
+    await say('DỪNG LẠI!'.normalize('NFD'));
+    expect(team.stop).toHaveBeenCalledExactlyOnceWith(20);
+    expect(mic.cancel).not.toHaveBeenCalled();
+    await say('Stop.');
+    expect(mic.cancel).toHaveBeenCalledOnce();
+  });
+
+  it('waits for the whole multilingual request before opening an app', async () => {
+    const { mic, team, sent } = await open(undefined, 'auto');
+    mic.heard!.speaks();
+    mic.heard!.part!('Open Paint.', true);
+    mic.heard!.done('Open Paint, じゃない。', false);
+    await tick();
+    expect(team.openEarly).not.toHaveBeenCalled();
+    expect(team.plainly).not.toHaveBeenCalled();
+    expect(sent()[0]![0]).toBe('Open Paint, じゃない。');
+  });
+
+  it('skips unused Whisper hints while keeping the window and both sets of local shortcuts', async () => {
+    const { mic, team, now, sent, say } = await open(undefined, 'auto');
+    now.plain = 'scrolled in Notes';
+    mic.heard!.speaks();
+    mic.heard!.part!('Kéo xuống.', true);
+    mic.heard!.part!('Scroll down.', true);
+    mic.heard!.part!('Open Paint and', true);
+    expect(team.openEarly).not.toHaveBeenCalled();
+    expect(team.plainly).not.toHaveBeenCalled();
+    mic.heard!.done('Kéo xuống.'.normalize('NFD'), false);
+    await tick();
+    expect(team.plainly).toHaveBeenCalledExactlyOnceWith(20, { do: 'scroll', direction: 'down' });
+    await say('Scroll up.');
+    expect(team.plainly).toHaveBeenLastCalledWith(20, { do: 'scroll', direction: 'up' });
+    await say('Đừng bấm nút gửi.');
+    expect(team.plainly).toHaveBeenCalledTimes(2);
+    expect(team.names).not.toHaveBeenCalled();
+    expect(team.glance).toHaveBeenCalledTimes(3);
+    expect(team.glance.mock.calls.every(([, hint]) => hint === undefined)).toBe(true);
+    expect(mic.names).toEqual([]);
+    expect(sent()).toEqual([['Đừng bấm nút gửi.', expect.stringContaining(now.seen), false]]);
+  });
+
+  it('only takes a complete Vietnamese command, with its accents, at the end of speech', async () => {
+    const { mic, team, now, sent, times } = await open(undefined, 'vi');
+    now.plain = 'scrolled down in Notes';
+    mic.heard!.speaks();
+    for (const part of ['Open Notes and', 'Scroll down.', 'kéo xuống', 'bấm nút lưu'])
+      mic.heard!.part!(part, true);
+    expect(team.openEarly).not.toHaveBeenCalled();
+    expect(team.plainly).not.toHaveBeenCalled();
+    mic.heard!.done('Kéo xuống'.normalize('NFD'), false, { words: 450, recognise: 45 });
+    await tick();
+    expect(team.plainly).toHaveBeenCalledExactlyOnceWith(20, { do: 'scroll', direction: 'down' });
+    expect(sent()).toEqual([]);
+    expect(times.add).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'plain', words: 450, recognise: 45 }),
+    );
+    expect(JSON.stringify(times.add.mock.calls)).not.toContain('xuống');
+    mic.heard!.speaks();
+    mic.heard!.done('đừng bấm nút gửi', false);
+    await tick();
+    expect(team.plainly).toHaveBeenCalledOnce();
+    expect(sent()[0]![0]).toBe('đừng bấm nút gửi');
+  });
+
+  it('distinguishes dừng from đừng and ignores Vietnamese noise and acknowledgements while working', async () => {
+    const { mic, team, say, sent, thread } = await open(undefined, 'vi');
+    for (const sound of ['ừ', 'ừm', 'ờ', '…', 'à à à à']) await say(sound);
+    expect(sent()).toEqual([]);
+    thread.state = 'working';
+    await say('đừng dừng lại');
+    expect(sent()[0]![0]).toBe('đừng dừng lại');
+    for (const nod of ['Vâng', 'cảm ơn', 'Được rồi.']) await say(nod);
+    expect(sent()).toHaveLength(1);
+    expect(team.stop).not.toHaveBeenCalled();
+    await say('DỪNG!'.normalize('NFD'));
+    expect(team.stop).toHaveBeenCalledExactlyOnceWith(20);
+    expect(mic.cancel).not.toHaveBeenCalled();
+    await say('dừng lại');
+    expect(mic.cancel).toHaveBeenCalledOnce();
+    expect(team.plainly).not.toHaveBeenCalled();
+  });
+
+  it('does not take a Vietnamese answer for permission to use an app', async () => {
+    const { team, thread, now, say, sent } = await open(undefined, 'vi');
+    now.front = 20;
+    thread.desktop = { app: null, doing: null, asked, allowed: [] };
+    await say('vâng');
+    await say('bấm nút cho phép');
+    expect(team.allow).not.toHaveBeenCalled();
+    expect(team.plainly).not.toHaveBeenCalled();
+    expect(sent()).toEqual([]);
+  });
 
   it('stays open after a sentence, and has the next one done instead', async () => {
     const { program, say, sent, team, thread, mic } = await open();
@@ -263,6 +465,384 @@ describe('listening', () => {
     expect(sent()[1]![0]).toBe('Click the thing.');
   });
 
+  it('reports an uncertain plain press without retrying it or showing Done', async () => {
+    const { say, sent, team, now, program } = await open();
+    now.plain = {
+      did: 'pressed “Save” in Notes, which has not said whether it worked',
+      say: 'Pressed “Save” in Notes, which has not said whether it worked.',
+    };
+    await say('Click Save.');
+    expect(team.plainly).toHaveBeenCalledWith(20, { do: 'press', name: 'save' });
+    expect(sent()).toEqual([]);
+    expect(program.last('state')).not.toBe('state\tDone\t0\t0');
+    expect(program.last('say')).toBe(
+      'say\tPressed “Save” in Notes, which has not said whether it worked.',
+    );
+    now.plain = null;
+    await say('Did that save?');
+    expect(sent()[0]![1]).toMatch(
+      /ProjectBot did this for them at once: pressed “Save” in Notes, which has not said whether it worked\./,
+    );
+  });
+
+  it('uses direct Fast Control when enabled, hands off when requested, and stops on Stop', async () => {
+    const { say, sent, team, program } = await open();
+    const drive = vi.fn(async (): Promise<DirectDriveResult | null> => ({
+      kind: 'done',
+      summary: 'Done',
+      acted: true,
+      steps: ['1. press Save -> ok'],
+    }));
+    team.drive = drive;
+    await say('Click Save and close the dialog.');
+    expect(drive).toHaveBeenCalledOnce();
+    expect(sent()).toEqual([]);
+    expect(program.last('state')).toBe('state\tDone\t0\t0');
+
+    // Handoff before any action falls through straight to the bot CLI.
+    drive.mockResolvedValueOnce({ kind: 'handoff', acted: false, steps: [] });
+    await say('Fix the failing test in server/app.ts.');
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]![0]).toBe('Fix the failing test in server/app.ts.');
+    expect(sent()[0]![1]).toMatch(/1\. press Save -> ok/);
+
+    // Stop aborts an in-flight direct Fast Control run without closing the mic.
+    let capturedSignal: AbortSignal | undefined;
+    drive.mockImplementationOnce(
+      (_t, _g, opts) =>
+        new Promise((resolve) => {
+          capturedSignal = opts.signal;
+          opts.signal.addEventListener('abort', () =>
+            resolve({ kind: 'stopped', acted: false, steps: [] }),
+          );
+        }),
+    );
+    const { say: say2, team: team2, program: program2 } = await open();
+    team2.drive = drive;
+    void say2('Open Settings and change theme.');
+    await tick(80);
+    expect(capturedSignal?.aborted).toBe(false);
+    program2.say('stop');
+    await tick();
+    expect(capturedSignal?.aborted).toBe(true);
+    // Stopping a direct request must not interrupt an unrelated CLI on that thread.
+    expect(team2.stop).not.toHaveBeenCalled();
+  });
+
+  it('continues only the unfinished work after confirmed steps, without replaying on Done', async () => {
+    const { say, sent, team, now, icon, program } = await open();
+    team.drive = vi.fn(async (): Promise<DirectDriveResult> => ({
+      kind: 'handoff',
+      acted: true,
+      steps: [
+        '1. press Save -> ok',
+        '2. press Next -> ok',
+        '3. press Attach -> ok',
+        '4. press Close -> ok',
+      ],
+      after: 'App: Files\n- [3] button "Choose"',
+      summary: 'needs a file dialog',
+    }));
+    await say('Save it and attach the file.');
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]![0]).toMatch(/^Continue .*Save it and attach the file\./);
+    expect(sent()[0]![1]).toMatch(/do not repeat/i);
+    expect(sent()[0]![1]).toMatch(/press Save/);
+    expect(sent()[0]![1]).toMatch(/press Close/);
+    expect(sent()[0]![1]).toContain('button "Choose"');
+    expect(sent()[0]![1]).not.toMatch(/In front: Notes|once more|new request/);
+    now.first = { looked: null, acted: null, calls: 0, screen: 0 };
+    now.outcome = 'Done';
+    icon.look();
+    expect(sent()).toHaveLength(1);
+    expect(program.last('say')).toContain('Check the screen');
+    expect(program.last('state')).not.toContain('Done');
+  });
+
+  it('never gives an earlier window to a continuation that has no current reading', async () => {
+    const { say, sent, team } = await open();
+    team.drive = async () => ({ kind: 'handoff', acted: true, steps: ['1. press Save -> ok'] });
+    await say('Save it and check the status.');
+    expect(sent()[0]![1]).toContain('desktop_read');
+    expect(sent()[0]![1]).not.toContain('In front: Notes');
+  });
+
+  it.each(['off', 'exit', 'bot', 'permission', 'close'])(
+    'cancels a direct request when the robot loses its bot (%s)',
+    async (change) => {
+      const { program, team, icon, now, say, sent } = await open();
+      let finish!: (result: DirectDriveResult) => void;
+      let signal!: AbortSignal;
+      team.drive = (_, __, options) => {
+        signal = options.signal;
+        return new Promise((resolve) => (finish = resolve));
+      };
+      await say('Read me the total.');
+      expect(signal.aborted).toBe(false);
+      if (change === 'off') await icon.configure({ on: false });
+      if (change === 'exit') program.emit('exit');
+      if (change === 'bot') await icon.configure({ bot: 1 });
+      if (change === 'close') icon.close();
+      if (change === 'permission') {
+        now.rule = 'ask';
+        icon.look();
+      }
+      expect(signal.aborted).toBe(true);
+      finish({ kind: 'handoff', acted: false, steps: [] });
+      await tick();
+      expect(sent()).toEqual([]);
+      expect(team.stop).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps a nod or a partial sentence from acting during direct work, then replaces it once', async () => {
+    const { team, now, mic, say, sent, program } = await open();
+    const runs: { signal: AbortSignal; finish: (result: DirectDriveResult) => void }[] = [];
+    team.drive = (_, __, { signal }) => new Promise((finish) => runs.push({ signal, finish }));
+    await say('Find the first price.');
+    await say('Thank you.');
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.signal.aborted).toBe(false);
+    mic.heard!.speaks();
+    mic.heard!.part!('Scroll down.', true);
+    await tick();
+    expect(team.plainly).not.toHaveBeenCalled();
+    expect(team.glance).toHaveBeenCalledOnce();
+    now.seen = 'The second page';
+    mic.heard!.done('Find the second price instead.', false);
+    await tick();
+    expect(runs).toHaveLength(2);
+    expect(runs[0]!.signal.aborted).toBe(true);
+    expect(runs[1]!.signal.aborted).toBe(false);
+    expect(team.glance).toHaveBeenCalledTimes(2);
+    runs[0]!.finish({ kind: 'handoff', acted: false, steps: [] });
+    await tick();
+    expect(sent()).toEqual([]);
+    expect(program.last('state')).toContain('Working');
+    runs[1]!.finish({ kind: 'done', summary: 'Five dollars.', acted: false, steps: [] });
+    await tick();
+    expect(program.last('say')).toContain('Five dollars.');
+    expect(team.stop).not.toHaveBeenCalled();
+  });
+
+  it('keeps what was confirmed and the earlier goal when a direct task is changed mid-way', async () => {
+    const { team, say, sent } = await open();
+    const calls: Parameters<NonNullable<IconTeam['drive']>>[] = [];
+    team.drive = (_, _goal, options) => {
+      calls.push([_, _goal, options]);
+      return new Promise((resolve) => {
+        options.signal.addEventListener('abort', () =>
+          resolve({ kind: 'stopped', acted: true, steps: [] }),
+        );
+      });
+    };
+    await say('Find the first price.');
+    expect(calls[0]![2].before).toBeUndefined();
+    calls[0]![2].confirmed!(['1. press Save -> ok']);
+    await say('No, make it blue instead.');
+    expect(calls[1]![2].signal.aborted).toBe(false);
+    expect(calls[1]![2].before).toEqual({
+      goal: 'Find the first price.',
+      steps: ['1. press Save -> ok'],
+    });
+    expect(calls[0]![2].signal.aborted).toBe(true);
+    expect(sent()).toEqual([]);
+  });
+
+  it('does not carry a direct task past Stop', async () => {
+    const { team, say, program } = await open();
+    const starts: Parameters<NonNullable<IconTeam['drive']>>[] = [];
+    team.drive = (_t, goal, options) => {
+      starts.push([_t, goal, options]);
+      return new Promise((resolve) => {
+        options.signal.addEventListener('abort', () =>
+          resolve({ kind: 'stopped', acted: true, steps: [] }),
+        );
+      });
+    };
+    await say('Tidy the folder.');
+    starts[0]![2].confirmed!(['1. press Rename -> ok']);
+    program.say('stop');
+    await tick();
+    expect(starts[0]![2].signal.aborted).toBe(true);
+    await say('Open the menu.');
+    expect(starts).toHaveLength(2);
+    expect(starts[1]![2].before).toBeUndefined();
+  });
+
+  it('hands a finished correction to the bot with the earlier goal, confirmed steps and a fresh window', async () => {
+    const { team, mic, say, sent, now } = await open();
+    let run = 0;
+    team.drive = (_t, _goal, options) => {
+      run++;
+      if (run === 1) {
+        options.confirmed!(['1. press Save -> ok']);
+        return new Promise((resolve) => {
+          options.signal.addEventListener('abort', () =>
+            resolve({ kind: 'stopped', acted: true, steps: [] }),
+          );
+        });
+      }
+      return Promise.resolve(null);
+    };
+    await say('Fill in the form.');
+    expect(team.glance).toHaveBeenCalledOnce();
+    now.seen = 'In front: New window';
+    mic.heard!.speaks();
+    await tick();
+    mic.heard!.done('No, make it blue instead.', false);
+    await tick();
+    expect(run).toBe(2);
+    expect(team.glance).toHaveBeenCalledTimes(2);
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]![0]).toBe('No, make it blue instead.');
+    expect(sent()[0]![1]).toContain('Fill in the form.');
+    expect(sent()[0]![1]).toContain('press Save');
+    expect(sent()[0]![1]).toContain('In front: New window');
+    expect(sent()[0]![1]).not.toContain('In front: Notes');
+  });
+
+  it('keeps a lost reply out of both automatic fallback paths', async () => {
+    const { program, team, say, sent } = await open();
+    const drive = vi.fn(async (): Promise<DirectDriveResult> => {
+      throw new Error('model disconnected');
+    });
+    team.drive = drive;
+    team.plainly.mockRejectedValueOnce(
+      new UnconfirmedAction('Windows did not confirm the action.'),
+    );
+    await say('Click Save.');
+    expect(drive).not.toHaveBeenCalled();
+    expect(program.last('say')).toContain('Windows did not confirm');
+    await say('Save it then close Notes.');
+    expect(drive).toHaveBeenCalledOnce();
+    expect(program.last('say')).toContain('Check the screen');
+    expect(program.last('state')).not.toContain('Done');
+    expect(sent()).toEqual([]);
+  });
+
+  it.each([
+    ['Open Notes and', 'Open Notes and write hello.'],
+    ['Open Notes and', 'Open Notes.'],
+    ['Open Notes.', 'Open Notes and write hello.'],
+    ['Scroll down.', 'Scroll down and read the article.'],
+  ])('does not replay an unconfirmed “%s” when the owner says “%s”', async (part, words) => {
+    const { team, mic, sent, program, times } = await open();
+    const lost = new UnconfirmedAction('Windows did not confirm the action.');
+    const drive = vi.fn(async () => null);
+    team.drive = drive;
+    team.openEarly.mockRejectedValueOnce(lost);
+    team.plainly.mockRejectedValueOnce(lost);
+    mic.heard!.speaks();
+    mic.heard!.part!(part, true);
+    await tick();
+    mic.heard!.done(words, false);
+    await tick();
+    expect(team.openEarly.mock.calls.length + team.plainly.mock.calls.length).toBe(1);
+    expect(drive).not.toHaveBeenCalled();
+    expect(sent()).toEqual([]);
+    expect(program.last('say')).toContain(lost.message);
+    expect(program.last('state')).not.toContain('Done');
+    expect(times.add.mock.calls.map(([sample]) => sample.kind)).toEqual(['microphone']);
+  });
+
+  it('does not send a launch on the control scan deadline while Windows has yet to reply', async () => {
+    const { team, mic, sent, program } = await open();
+    const launch = Promise.withResolvers<string>();
+    team.openEarly.mockReturnValueOnce(launch.promise);
+    const drive = vi.fn(async () => null);
+    team.drive = drive;
+    vi.useFakeTimers();
+    try {
+      mic.heard!.speaks();
+      mic.heard!.part!('Open Notes and', false);
+      mic.heard!.done('Open Notes and write hello.', false);
+      await vi.advanceTimersByTimeAsync(3_001);
+      expect(drive).not.toHaveBeenCalled();
+      expect(sent()).toEqual([]);
+      launch.reject(new UnconfirmedAction('Windows did not confirm the action.'));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(program.last('say')).toContain('Windows did not confirm');
+      expect(drive).not.toHaveBeenCalled();
+      expect(sent()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([200, 3_500])(
+    'can use a confirmed app after %i ms without waiting for slow controls',
+    async (ms) => {
+      const { team, mic, sent } = await open();
+      const details = Promise.withResolvers<string>();
+      const shown = 'ProjectBot has opened Notes for them already.';
+      team.openEarly.mockImplementationOnce((_, __, ready) => {
+        setTimeout(() => ready(shown), ms);
+        return details.promise;
+      });
+      vi.useFakeTimers();
+      try {
+        mic.heard!.speaks();
+        mic.heard!.done('Open Notes and write hello.', false);
+        await vi.advanceTimersByTimeAsync(Math.max(3_000, ms) - 1);
+        expect(sent()).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(sent()).toHaveLength(1);
+        expect(sent()[0]![1]).toContain(shown);
+        details.resolve('Late controls');
+        await vi.advanceTimersByTimeAsync(1);
+        expect(sent()).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('uses Fast control for a plain miss and for a sentence continued after an early action', async () => {
+    const { team, now, mic, say, sent, program } = await open();
+    const drive = vi.fn(async (): Promise<DirectDriveResult> => ({
+      kind: 'failed',
+      acted: false,
+      steps: [],
+      summary: 'No matching control.',
+    }));
+    team.drive = drive;
+    await say('Click Currency.');
+    expect(drive).toHaveBeenCalledOnce();
+    expect(program.last('say')).toContain('No matching control.');
+    now.plain = 'scrolled down in Notes';
+    mic.heard!.speaks();
+    mic.heard!.part!('Scroll down.', true);
+    await tick();
+    now.seen = 'The bottom of Notes';
+    mic.heard!.done('Scroll down and find the meeting.', false);
+    await tick();
+    expect(drive).toHaveBeenLastCalledWith(
+      20,
+      'Scroll down and find the meeting.',
+      expect.objectContaining({
+        initial: 'The bottom of Notes',
+        recent: ['scrolled down in Notes'],
+      }),
+    );
+    expect(team.plainly).toHaveBeenCalledTimes(2);
+    expect(sent()).toHaveLength(0);
+  });
+
+  it('only waits for the speech scan once on handoff', async () => {
+    const { team, mic, sent } = await open();
+    team.drive = async () => ({ kind: 'handoff', acted: false, steps: [] });
+    team.glance.mockImplementationOnce((_, __, title) => {
+      title?.('In front: Notes');
+      return new Promise(() => {});
+    });
+    mic.heard!.speaks();
+    mic.heard!.done('Check the board.', false);
+    await vi.waitFor(() => expect(sent()).toHaveLength(1), { timeout: 2500 });
+    expect(team.glance).toHaveBeenCalledOnce();
+    expect(sent()[0]![1]).toContain('In front: Notes');
+  });
+
   it('does not take Done for an answer when nothing was done', async () => {
     const { say, sent, now, program, team, icon } = await open();
     now.first = { looked: null, acted: null, calls: 0, screen: 0 };
@@ -282,6 +862,15 @@ describe('listening', () => {
     // Once is enough.
     await vi.waitFor(() => expect(program.last('state')).toBe('state\tDone\t0\t0'));
     expect(sent()).toHaveLength(2);
+  });
+
+  it('shows an answer quoting Done in another language without repeating the request', async () => {
+    const { say, sent, now, program } = await open(undefined, 'auto');
+    now.first = { looked: Date.now(), acted: null, calls: 1, screen: 10 };
+    await say('ボタンには何と書いてありますか？');
+    now.outcome = '「Done」と書いてあります。';
+    await vi.waitFor(() => expect(program.last('say')).toContain(now.outcome));
+    expect(sent()).toHaveLength(1);
   });
 
   it('accepts Done after a successful switch without asking the bot twice', async () => {
@@ -331,7 +920,12 @@ describe('listening', () => {
     mic.heard!.done(null, true);
     program.say('write', 'What is this?');
     await tick();
-    expect(team.glance).toHaveBeenLastCalledWith(20, undefined, expect.any(Function));
+    expect(team.glance).toHaveBeenLastCalledWith(
+      20,
+      undefined,
+      expect.any(Function),
+      expect.any(AbortSignal),
+    );
     expect(team.names).toHaveBeenCalledOnce();
   });
 
@@ -357,13 +951,72 @@ describe('listening', () => {
     expect(JSON.stringify(times.add.mock.calls)).not.toMatch(/secret|Notes/);
   });
 
+  it('keeps direct timings apart from the CLI, including one-shot answers and a handoff', async () => {
+    const { mic, now, times, team, say, sent } = await open();
+    let ms = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => ms);
+    try {
+      let attempt = 0;
+      team.drive = async (_, __, { modelTime }) => {
+        attempt++;
+        ms += 25;
+        modelTime?.(125);
+        ms += 125;
+        if (attempt === 3) return { kind: 'handoff', steps: [], acted: false };
+        now.first = { looked: ms, acted: ms + 5, screen: 30, calls: 4 };
+        ms += 30;
+        if (attempt === 2) {
+          modelTime?.(160);
+          ms += 160;
+        }
+        return { kind: 'done', acted: true, steps: ['press Private'], summary: 'Done' };
+      };
+      mic.heard!.done('Handle my private request.', false, { words: 480, recognise: 100 });
+      await tick();
+      expect(times.add.mock.calls.at(-1)![0]).toMatchObject({
+        kind: 'fast',
+        words: 480,
+        recognise: 100,
+        prepare: 25,
+        trips: 1,
+        answer: 125,
+        screen: 30,
+        act: 635,
+        done: 660,
+      });
+      expect(times.add.mock.calls.at(-1)![0].model).toBeUndefined();
+      await say('Now do the second thing.');
+      expect(times.add.mock.calls.at(-1)![0]).toMatchObject({
+        kind: 'fast',
+        trips: 2,
+        answer: 125,
+        model: 160,
+        screen: 30,
+        act: 155,
+        done: 340,
+      });
+      await say('Read my private board.');
+      expect(sent()).toHaveLength(1);
+      expect(times.add).toHaveBeenCalledTimes(3);
+      now.first = { looked: ms, acted: null, screen: 0, calls: 0 };
+      now.outcome = 'One card.';
+      await tick();
+      const rows = times.add.mock.calls.map(([sample]) => sample);
+      expect(rows.map(({ kind }) => kind)).toEqual(['microphone', 'fast', 'fast', 'bot']);
+      expect(rows[3]).toMatchObject({ handoff: 150, prepare: 0, done: 150 });
+      expect(JSON.stringify(rows)).not.toMatch(/private|notes|card/i);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('opens an app while the sentence goes on, once, and says so to the bot', async () => {
     const { sent, team, now, mic } = await open();
     now.opened = 'ProjectBot has opened Notes for them already.';
     mic.heard!.speaks();
     mic.heard!.part!('Open Notes and', false);
     mic.heard!.part!('Open Notes and write', false);
-    expect(team.openEarly.mock.calls).toEqual([[20, 'notes']]);
+    expect(team.openEarly.mock.calls).toEqual([[20, 'notes', expect.any(Function)]]);
     expect(sent()).toEqual([]);
     mic.heard!.done('Open Notes and write hello.', false);
     await tick();
@@ -411,7 +1064,12 @@ describe('listening', () => {
     mic.heard!.part!('Open Notes and', false);
     mic.heard!.part!('Open Notes and write', false);
     await tick();
-    expect(team.glance).toHaveBeenLastCalledWith(20, expect.any(Function), expect.any(Function));
+    expect(team.glance).toHaveBeenLastCalledWith(
+      20,
+      expect.any(Function),
+      expect.any(Function),
+      expect.any(AbortSignal),
+    );
     const reads = team.glance.mock.calls.length;
     mic.heard!.done('Open Notes and write hello.', true, { words: 450, recognise: 80 });
     await vi.waitFor(() => expect(sent()).toHaveLength(1));
@@ -479,6 +1137,8 @@ describe('listening', () => {
     mic.heard!.done('Open Notes and find the price.', false);
     await vi.waitFor(() => expect(sent()).toHaveLength(1), { timeout: 5000 });
     expect(sent()[0]![1]).toContain('In front: Notes, shopping list');
+    expect(team.glance.mock.calls.at(-1)![3]?.aborted).toBe(true);
+    expect(team.glance.mock.calls[0]![3]?.aborted).toBe(false);
     expect(sent()[0]![1]).not.toContain('In front: Mail');
     finish('Late control [8]');
     await tick();
@@ -662,7 +1322,7 @@ it('shows once what can be said first, and again when it is asked for', async ()
   await icon.configure({ on: true });
   await tick();
   expect(shown()).toEqual([
-    'say\tTry it. Press Ctrl + Alt + Space and say: “Open Calculator and work out 48 times 7.”',
+    'say\tTry it. Press Ctrl + Alt + Space and say “Open Calculator and work out 48 times 7.”',
   ]);
   await icon.configure({ practice: true });
   await tick();
@@ -727,9 +1387,22 @@ it('is set on this computer only, and no bot may use it', async () => {
       headers: { 'Content-Type': 'application/json', ...headers },
       body: JSON.stringify(body),
     });
-  for (const header of [LAN_HEADER, REMOTE_HEADER])
+  for (const header of [LAN_HEADER, REMOTE_HEADER]) {
     expect((await put({ [header]: '1' })).status).toBe(403);
+    expect((await put({ [header]: '1' }, { language: 'vi' })).status).toBe(403);
+    expect(
+      (await app.request('/screen-use/voice', { method: 'POST', headers: { [header]: '1' } }))
+        .status,
+    ).toBe(403);
+  }
   expect(programs).toEqual([]);
+  expect((await put({}, { language: 'fr' })).status).toBe(400);
+  expect(icon.status().language).toBe('en');
+  expect(await (await put({}, { language: 'vi' })).json()).toMatchObject({
+    on: false,
+    language: 'vi',
+  });
+  expect(await (await app.request('/screen-use')).json()).toMatchObject({ language: 'vi' });
   expect((await put({}, { shortcut: 'Win+L' })).status).toBe(400);
   expect((await put({})).status).toBe(200);
   expect(neverUsed('C:\\data\\desktop-helper\\desktop-icon-0123456789abcdef.exe')).toBeTruthy();

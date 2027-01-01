@@ -1,9 +1,21 @@
 import { useId, useState, type FormEvent } from 'react';
-import type { AskFile, BotAsk } from '../../../shared/team';
+import type { AskFile, BotAsk, CommandScope } from '../../../shared/team';
 import { countLines } from '../../../shared/patch';
 import { MessageIcon, ShieldIcon } from '../components/icons';
+import { Dropdown } from '../components/Dropdown';
 import { Lines, Patch } from './Patch';
 import { teamApi } from './teamApi';
+import { isRemoteClient } from '../remote';
+
+type ApprovalScope = 'once' | 'turn' | CommandScope;
+const SCOPE_NAMES = { bot: 'This bot', project: 'This project', global: 'All projects' };
+
+function commandNotice(scope: CommandScope | 'turn', name: string, project?: string) {
+  if (scope === 'turn') return 'Allow all waiting and future commands this turn.';
+  if (scope === 'bot') return `Allow waiting and future commands from ${name} in ${project}.`;
+  const where = scope === 'project' ? project : 'all projects';
+  return `Allow waiting and future commands in ${where} where bots inherit this default.`;
+}
 
 /** Codex says what it wants to do; other tools give the name of the tool. */
 const WANTS: Record<string, string> = {
@@ -16,7 +28,7 @@ const WANTS: Record<string, string> = {
 const KIND = { add: 'New file', change: null, delete: 'Deletes it' };
 const PLACE = {
   outside: 'Outside this project',
-  guarded: 'Can change what git and the AI tools may do',
+  guarded: 'Can change what git and the AI providers may do',
 };
 
 function Wanted({ file }: { file: AskFile }) {
@@ -43,7 +55,7 @@ interface Begun {
   picked: Record<string, string[]>;
   typed: Record<string, string>;
 }
-/** The tools count their questions from 0 in each session, so the id alone is not enough. */
+/** Keep a draft answer tied to this card and its questions. */
 const begunKey = (threadId: number, ask: BotAsk) =>
   `ask-begun:${threadId}:${ask.id}:${ask.questions.map((q) => q.question).join('|')}`;
 
@@ -79,8 +91,18 @@ export function AskCard({
   act: (send: () => Promise<unknown>) => Promise<void>;
 }) {
   const heading = useId();
+  const scopeId = useId();
   const key = begunKey(threadId, ask);
   const [sending, setSending] = useState(false);
+  const [chosen, setChosen] = useState<{ token: string; scope: ApprovalScope }>();
+  const choice = !isRemoteClient() && ask.commandChoice;
+  const scopes = ask.commandScopes;
+  const selected = choice && chosen?.token === choice ? chosen.scope : 'once';
+  const scope =
+    selected === 'once' || selected === 'turn' || scopes?.options.includes(selected)
+      ? selected
+      : 'once';
+  const remember = scope === 'once' || scope === 'turn' ? undefined : scope;
   const [{ picked, typed }, setBegun] = useState(() => begun(key));
   const change = (next: Begun) => {
     setBegun(next);
@@ -92,7 +114,9 @@ export function AskCard({
   async function answer(allow: boolean, answers?: Record<string, string>) {
     setSending(true);
     await act(async () => {
-      await teamApi.answerAsk(threadId, ask.id, allow, answers);
+      if (allow && choice && scope !== 'once')
+        await teamApi.commandApproval(threadId, choice, true, remember);
+      else await teamApi.answerAsk(threadId, ask.id, allow, answers);
       keepBegun(key, null);
     });
     setSending(false);
@@ -124,6 +148,36 @@ export function AskCard({
             {ask.detail}
           </pre>
         )}
+        {choice && (
+          <div className="team-command-scope">
+            <label htmlFor={scopeId}>Approval scope</label>
+            <Dropdown<ApprovalScope>
+              id={scopeId}
+              label="Approval scope"
+              value={scope}
+              options={[
+                { value: 'once', label: 'This command only' },
+                { value: 'turn', label: 'This turn only' },
+                ...(scopes?.options ?? []).map((value) => ({
+                  value,
+                  label: SCOPE_NAMES[value],
+                  sub: value === 'bot' ? name : value === 'project' ? scopes?.project : undefined,
+                })),
+              ]}
+              disabled={sending}
+              onChange={(scope) => setChosen({ token: choice, scope })}
+            />
+            {scope !== 'once' && (
+              <small>
+                {commandNotice(scope, name, scopes?.project)} They can change files outside this
+                project and use the network.{' '}
+                {remember
+                  ? 'Change this later in Settings, AI providers & usage.'
+                  : 'Choose Ask again to stop allowing them.'}
+              </small>
+            )}
+          </div>
+        )}
         <div className="team-ask-actions">
           <button
             type="button"
@@ -131,7 +185,7 @@ export function AskCard({
             disabled={sending}
             onClick={() => void answer(true)}
           >
-            Allow
+            {remember ? 'Allow and save' : scope === 'turn' ? 'Allow this turn' : 'Allow'}
           </button>
           <button
             type="button"

@@ -14,7 +14,7 @@ const initial: RealtimeStatus = {
   configured: false,
   enabled: false,
   provider: 'gemini',
-  model: 'gemini-2.5-flash',
+  model: 'gemini-3.5-flash-lite',
   keyHint: null,
   maxSteps: 12,
   error: null,
@@ -96,6 +96,39 @@ describe('RealtimePanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     await waitFor(() => expect(screen.getByText('not set up')).toBeTruthy());
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('offers the models of the provider, and asks for a key of its own for the other one', async () => {
+    const state: RealtimeStatus = { ...initial, configured: true, keyHint: '…7890' };
+    const put: string[] = [];
+    mockFetch((url, method, body) => {
+      if (url === '/api/realtime/models')
+        return {
+          provider: 'gemini',
+          models: [{ id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' }],
+          error: null,
+        };
+      if (method === 'PUT') put.push(body ?? '');
+      return state;
+    });
+    render(<RealtimePanel onError={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText(/saved …7890/)).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /^Model/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /Gemini 3.8 Flash/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await waitFor(() => expect(put).toHaveLength(1));
+    expect(JSON.parse(put[0]!)).toEqual({
+      provider: 'gemini',
+      model: 'gemini-3.8-flash',
+      maxSteps: 12,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Provider/ }));
+    fireEvent.click(await screen.findByRole('option', { name: 'OpenAI' }));
+    expect(screen.getByText(/API key for OpenAI/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Save key' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
   });
 
   it('shows a read-only notice on remote clients', () => {

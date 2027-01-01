@@ -9,7 +9,7 @@
 
 ## pages
 / part
-/board browser
+/board part
 /projects/:id part
 /bots part
 /workspace browser
@@ -26,10 +26,10 @@ files browser
 github browser
 
 ## settings tabs
+general browser
 agents part
-usage browser
 access browser
-backups browser
 boards browser
 sops browser
+backups browser
 shortcuts browser

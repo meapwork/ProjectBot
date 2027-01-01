@@ -25,6 +25,7 @@ export interface DirectInput {
   logPath: string;
   timeoutMs: number;
   signal: AbortSignal;
+  started?(pid: number): void;
 }
 
 export interface DirectResult {
@@ -135,6 +136,7 @@ export async function runDirect(
       },
     );
     const { channel } = proc;
+    if (proc.pid) input.started?.(proc.pid);
     const finish = (stopped: 'timed_out' | 'cancelled' | null) => {
       if (over) return;
       over = true;
