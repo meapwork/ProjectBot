@@ -350,6 +350,15 @@ function startTabs(link: PreviewTarget | null): TabsState {
 
 const addressOf = (t: PreviewTarget) => `http://localhost:${t.port}${t.path}`;
 
+/** Give pages of the same app distinct names even when a phone cuts off the end. */
+export function previewTabLabel(target: PreviewTarget, app = `Port ${target.port}`) {
+  const path = target.path.split(/[?#]/, 1)[0] || '/';
+  return {
+    title: path === '/' ? app : `${path} · ${app}`,
+    site: addressOf({ port: target.port, path }),
+  };
+}
+
 type AppCommand = 'open' | 'open-tab' | 'copy' | 'project' | 'stop';
 
 /** The menu on a listed app (PM-270): open it, copy its address, go to its project, or stop it. */
@@ -592,13 +601,13 @@ export function PreviewWorkspace() {
     );
   }, [launches, sort]);
 
-  // What each tab shows in the strip: the app's own title and icon, else its address.
+  // Keep the full address for Copy address, out of the tab label and list.
   const stripTabs: StripTab[] = state.tabs.map((tab) => {
     const t = targetOf(tab);
     const app = t ? apps.find((a) => a.port === t.port) : undefined;
     return {
       id: tab.id,
-      title: !t ? 'New tab' : app ? appName(app, projects) : `localhost:${t.port}`,
+      ...(t ? previewTabLabel(t, app ? appName(app, projects) : undefined) : { title: 'New tab' }),
       pinned: tab.pinned,
       loading: tab.loading,
       blank: !t,
@@ -623,6 +632,7 @@ export function PreviewWorkspace() {
     else if (command === 'reopen') dispatch({ type: 'reopen' });
     else if (command === 'close') dispatch({ type: 'close', id });
     else if (command === 'close-others') dispatch({ type: 'closeOthers', id });
+    else if (command === 'close-left') dispatch({ type: 'closeLeft', id });
     else if (command === 'close-right') dispatch({ type: 'closeRight', id });
     else if (command === 'copy') {
       const t = targetOf(tab);

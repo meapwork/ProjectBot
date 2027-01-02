@@ -1,10 +1,16 @@
 // The Preview browser's tabs (PM-253), as plain state transitions so they are easy to test.
 // What a browser's tabs do: open (next to the current one), close (and pick the neighbour), close
-// the others or the ones to the right, duplicate, pin (pinned tabs sit first and are kept by "close
+// the others or the ones on either side, duplicate, pin (pinned tabs sit first and are kept by "close
 // others"), reorder within their group, reload, per-tab back and forward, and reopen the last closed
 // tab. At least one tab always exists, there is a cap, and the open tabs survive a reload of the page.
 
-import { moveTab, pinnedCount, placeChangedPin } from '../../../shared/browserTabs';
+import {
+  insertIndex,
+  moveTab,
+  placeChangedPin,
+  reopenIndex,
+  tabsToClose,
+} from '../../../shared/browserTabs';
 
 export interface PreviewTarget {
   port: number;
@@ -42,7 +48,6 @@ export interface TabsState {
 }
 
 export const MAX_TABS = 12;
-const MAX_CLOSED = 10;
 
 export const targetOf = (tab: PreviewTab): PreviewTarget | null =>
   tab.trail.stack[tab.trail.index] ?? null;
@@ -59,6 +64,7 @@ export type TabAction =
   | { type: 'loaded'; id: string }
   | { type: 'close'; id: string }
   | { type: 'closeOthers'; id: string }
+  | { type: 'closeLeft'; id: string }
   | { type: 'closeRight'; id: string }
   | { type: 'duplicate'; id: string }
   | { type: 'pin'; id: string }
@@ -82,12 +88,6 @@ export function initialTabs(target: PreviewTarget | null, id: string): TabsState
   return { tabs: [makeTab(id, target)], activeId: id, closed: [] };
 }
 
-/** Where a new tab goes: right after `afterId`, but never among the pinned ones. */
-function insertIndex(tabs: PreviewTab[], afterId: string | undefined): number {
-  const at = afterId ? tabs.findIndex((t) => t.id === afterId) : -1;
-  return Math.max(at < 0 ? tabs.length : at + 1, pinnedCount(tabs));
-}
-
 /** The tab that takes over when `removedIds` go: the neighbour on the right, else on the left. */
 function neighbour(tabs: PreviewTab[], removedIds: Set<string>, from: number): string | null {
   for (let i = from + 1; i < tabs.length; i++) if (!removedIds.has(tabs[i]!.id)) return tabs[i]!.id;
@@ -106,10 +106,17 @@ function remove(
   const closedNow: ClosedTab[] = state.tabs
     .map((tab, index) => ({ tab, index }))
     .filter(({ tab }) => removeIds.has(tab.id))
-    .map(({ tab, index }) => ({ target: targetOf(tab), pinned: tab.pinned, index }))
+    // Match closing from left to right in the bot browser. By the time this tab closes,
+    // each earlier one has already left, so reopening in reverse restores the whole group.
+    .map(({ tab, index }, earlier) => ({
+      target: targetOf(tab),
+      pinned: tab.pinned,
+      index: index - earlier,
+    }))
     .reverse();
   const tabs = state.tabs.filter((t) => !removeIds.has(t.id));
-  const closed = [...closedNow, ...state.closed].slice(0, MAX_CLOSED);
+  // Keep enough slots to undo Close other tabs even at the tab limit.
+  const closed = [...closedNow, ...state.closed].slice(0, MAX_TABS);
   if (tabs.length === 0) {
     const fresh = makeTab(makeId(), null);
     return { tabs: [fresh], activeId: fresh.id, closed };
@@ -198,22 +205,15 @@ export function createTabsReducer(makeId: () => string) {
       case 'close':
         return remove(state, new Set([action.id]), null, makeId);
 
-      case 'closeOthers': {
-        const ids = new Set(
-          state.tabs.filter((t) => t.id !== action.id && !t.pinned).map((t) => t.id),
-        );
-        return remove(state, ids, action.id, makeId);
-      }
-
+      case 'closeOthers':
+      case 'closeLeft':
       case 'closeRight': {
-        const at = state.tabs.findIndex((t) => t.id === action.id);
-        if (at < 0) return state;
-        const ids = new Set(
-          state.tabs
-            .slice(at + 1)
-            .filter((t) => !t.pinned)
-            .map((t) => t.id),
-        );
+        const side = {
+          closeOthers: 'close-others',
+          closeLeft: 'close-left',
+          closeRight: 'close-right',
+        } as const;
+        const ids = new Set(tabsToClose(state.tabs, action.id, side[action.type]).map((t) => t.id));
         return remove(state, ids, action.id, makeId);
       }
 
@@ -241,12 +241,8 @@ export function createTabsReducer(makeId: () => string) {
         const [last, ...closed] = state.closed;
         if (!last || state.tabs.length >= MAX_TABS) return state;
         const tab = makeTab(makeId(), last.target, last.pinned);
-        const pins = pinnedCount(state.tabs);
-        const lo = last.pinned ? 0 : pins;
-        const hi = last.pinned ? pins : state.tabs.length;
-        const at = Math.min(hi, Math.max(lo, last.index));
         const tabs = [...state.tabs];
-        tabs.splice(at, 0, tab);
+        tabs.splice(reopenIndex(tabs, last), 0, tab);
         return { tabs, activeId: tab.id, closed };
       }
 

@@ -3,15 +3,19 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { BrowserState } from '../shared/browser.js';
+import type { TeamAgent } from '../shared/team.js';
 import type { Card, ProjectDetail } from '../shared/types.js';
 import { createApp } from './app.js';
 import { openDb } from './db.js';
 import { LAN_HEADER, REMOTE_HEADER } from './fromOutside.js';
+import { insertProject } from './store.js';
 
 const HOST = { host: 'localhost:5480' };
 
 function setup() {
-  const app = createApp(openDb(':memory:'));
+  const db = openDb(':memory:');
+  const app = createApp(db);
   const call = (
     method: string,
     url: string,
@@ -27,7 +31,7 @@ function setup() {
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
-  return { call };
+  return { call, app, db };
 }
 
 async function waitForScan(
@@ -75,6 +79,40 @@ describe('security guards', () => {
     const { call } = setup();
     const res = await call('POST', '/projects/1/open-folder', {}, { [LAN_HEADER]: '1' });
     expect(res.status).toBe(403);
+  });
+
+  it('requires the current browser view and the details of each tab command', async () => {
+    const { app, call, db } = setup();
+    try {
+      const project = insertProject(db, 'Shop', dir);
+      const agent = await call('POST', `/projects/${project}/team/agents`, {
+        name: 'Atlas',
+        targets: [{ providerId: 'claude' }],
+      });
+      const thread = ((await agent.json()) as TeamAgent).threads[0]!.id;
+      const path = `/team/threads/${thread}/browser`;
+      const take = async (control: 'owner' | 'bot') => {
+        const response = await call('POST', path + '/control', { control });
+        expect(response.status).toBe(200);
+        return ((await response.json()) as BrowserState).inputId;
+      };
+      const go = (body: unknown) => call('POST', path + '/go', body);
+      const view = await take('owner');
+      // Back is harmless with no pages open and needs no Chrome process.
+      const move = { action: 'back' };
+      expect((await go({ view, move })).status).toBe(200);
+      expect((await go({ move })).status).toBe(400);
+      expect((await go({ view, move: { action: 'clear', tab: 'one' } })).status).toBe(400);
+      expect((await go({ view, move: { action: 'close-others', tab: 'one' } })).status).toBe(400);
+      await take('bot');
+      const next = await take('owner');
+      expect((await go({ view, move })).status).toBe(409);
+      expect((await go({ view: next, move })).status).toBe(200);
+    } finally {
+      await app.browsers.close();
+      await app.supervisor.shutdown();
+      db.close();
+    }
   });
 
   it('opens the window for choosing a folder for nobody but who sits here', async () => {

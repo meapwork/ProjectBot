@@ -1,3 +1,4 @@
+import type { CloseTabGroup } from './browserTabs.js';
 import type { BotRules } from './team.js';
 
 /** The most pages one bot browser keeps open at once. */
@@ -9,6 +10,9 @@ export interface BrowserTab {
   title: string;
   url: string;
   active: boolean;
+  loading: boolean;
+  /** The server can open this address again without replaying a sign-in. */
+  canDuplicate: boolean;
   /** The owner can pin a tab at the front for the life of this thread's browser. */
   pinned: boolean;
 }
@@ -16,9 +20,12 @@ export interface BrowserTab {
 /** Actions in the panel while the owner has control. */
 export type BrowserMove =
   | { action: 'go'; url: string }
-  | { action: 'back' | 'forward' | 'new' }
+  | { action: 'back' | 'forward' }
+  | { action: 'new'; after?: string }
   | { action: 'reload'; tab?: string }
-  | { action: 'show' | 'close' | 'clear'; tab: string }
+  | { action: 'show' | 'close' | 'duplicate' | 'reopen'; tab: string }
+  | { action: CloseTabGroup; tab: string; targets: string[] }
+  | { action: 'clear'; tab: string; origin: string }
   | { action: 'pin'; tab: string; pinned: boolean }
   | { action: 'move'; tab: string; to: number };
 
@@ -38,6 +45,8 @@ export interface BrowserMark {
 
 export interface BrowserState {
   tabs: BrowserTab[];
+  /** Only the id, never the address. Forgotten when control changes hands. */
+  reopen: string | null;
   /** Changes when a different tab or document is shown or control changes hands. */
   inputId: string;
   url: string;

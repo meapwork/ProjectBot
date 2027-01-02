@@ -206,8 +206,8 @@ export const teamApi = {
     control: 'bot' | 'owner',
     size?: { width: number; height: number; scale: number },
   ) => request<BrowserState>('POST', `${thread(id)}/browser/control`, { control, size }),
-  browserGo: (id: number, move: BrowserMove) =>
-    request<BrowserState>('POST', `${thread(id)}/browser/go`, move),
+  browserGo: (id: number, move: BrowserMove, view: string) =>
+    request<BrowserState>('POST', `${thread(id)}/browser/go`, { view, move }),
   browserInput: (id: number, events: unknown[], view: string) =>
     request<{ editable: boolean | null }>('POST', `${thread(id)}/browser/input`, { events, view }),
   /** A click or a key while the bot still has the page. It pauses, and looks again after a quiet. */

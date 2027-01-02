@@ -312,10 +312,17 @@ Files, GitHub. A project opens on Bots.
   A completed routine shows Last run above the steps, with Done and Skipped on the matching plan. Each task in the expanded diagram has an Edit task button that focuses its field in the form. The condition editor opens below the first task in the diagram and shows a bot picker when an alternate task is present and another bot is available. When both paths share later steps, the editor previews its task and the diagram names its step number. The optional last-line condition appears above the review checkbox for sequences. A waiting routine shows the selected task above the start and stop buttons. Back and Skip ahead preview tasks. The start button states how many tasks it will skip.
 - **Bot folders** use native disclosure controls under each project. Pins and bots needing attention stay outside folders. A compact filter row (`All`, `Unread`, and `Needs you` when needed) and an optional text filter sit at the top of the list. Right-clicking a bot or channel row opens its quick actions. On desktop, the sidebar toggle hides or reopens the list.
 - **Channel header** shows compact member faces and the channel purpose beside the name on wide windows. Typing `@` at the start of a channel message opens a member picker that switches who receives it.
-- **A bot's browser** is a panel at the right of its chat. Under 1500 the list of bots makes room for it, under
-  900 it takes the whole place. A `?` button beside Close opens a short control guide (Take over, Click to pause, Esc twice to stop, Sign-ins), dismissed by Esc without stopping the bot. The line at the bottom says whose turn it is and has the one button: "Take
-  over" or "Give it back". In the owner's hands the picture has a 2px focus outline. Closed, an open page is
-  one line in the chat.
+- **A bot's browser** opens to the right of its chat. Below 1500px the bot list makes room for it.
+  Below 900px the browser fills the workspace. The help button beside Close explains pausing,
+  stopping, tabs and sign-ins. Esc closes the guide. The bottom row says who has control and
+  offers **Take over** or **Give it back**. The owner's page gets a 2px focus outline.
+- **Browser tabs** use the same strip in Preview and chat. Keep the active tab in view when
+  the strip shrinks or the order changes. The arrow beside New tab opens a list with the
+  current page ticked and a way to reach its actions on a phone. With one tab it opens the
+  actions directly. Show the count in place of the plus at the limit. Bot tabs keep a dot in
+  the bot's colour, a tint on the selected tab and a short title beside each pin. Show the
+  profile beside the strip. While a bot has control, the arrow keys can read the tab titles
+  without switching pages.
 - **A bot's pointer** in that picture is dark with a white edge in both themes, and blue while it acts. The line below names
   the action ("Clicking “Search”"). It is not read aloud: each click would drown everything else.
 - **Lists before typing:** what has a known set of answers is a list, never a text box. Models come from

@@ -32,3 +32,40 @@ export function placeChangedPin<T extends Tab>(tabs: T[], changed: T): T[] {
   rest.splice(pinnedCount(rest), 0, changed);
   return rest;
 }
+
+/** New tabs go beside the source, after the last pin at the earliest. */
+export function insertIndex(tabs: Tab[], afterId?: string): number {
+  const at = afterId ? tabs.findIndex((t) => t.id === afterId) : -1;
+  return Math.max(at < 0 ? tabs.length : at + 1, pinnedCount(tabs));
+}
+
+/** Reopen at the old position, inside the tab's group as it stands now. */
+export function reopenIndex(tabs: Tab[], closed: { pinned: boolean; index: number }): number {
+  const pins = pinnedCount(tabs);
+  return closed.pinned
+    ? Math.min(pins, closed.index)
+    : Math.min(tabs.length, Math.max(pins, closed.index));
+}
+
+export const CLOSE_TAB_GROUPS = ['close-others', 'close-left', 'close-right'] as const;
+export type CloseTabGroup = (typeof CLOSE_TAB_GROUPS)[number];
+
+/** A group command never closes a pin or the tab whose menu was used. */
+export function tabsToClose<T extends Tab>(tabs: T[], id: string, side: CloseTabGroup): T[] {
+  const at = tabs.findIndex((t) => t.id === id);
+  if (at < 0) return [];
+  return tabs.filter((t, i) => {
+    if (t.pinned || i === at) return false;
+    return side === 'close-others' || (side === 'close-left' ? i < at : i > at);
+  });
+}
+
+/** The exact website named in a tab's confirmation. Never clear a non-web page. */
+export function siteOrigin(url: string): string {
+  try {
+    const site = new URL(url);
+    return site.protocol === 'https:' || site.protocol === 'http:' ? site.origin : '';
+  } catch {
+    return '';
+  }
+}

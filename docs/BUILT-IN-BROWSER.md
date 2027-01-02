@@ -118,13 +118,17 @@ on every other device.
      and type in any local app on a 1024+ port, including its own writes. PM-693 asks for exactly
      that.
 
-The browser has real tabs (`previewTabs.ts` holds the state transitions, `PreviewTabStrip.tsx` the strip
-and context menu, `tabStrip.css` their shared styles): new, close, close others or to the right, duplicate, pin, reorder, reload, per-tab
-back and forward, and reopen closed tab. Each open page keeps its own frame, so switching tabs keeps
-the page as it was. Several tabs on one app are fine in own-origin mode (they share its cookies and
-storage, like real tabs on one site). The bot browser uses the same strip (`BrowserPanel`): it passes
-read-only while its bot has the browser, names the profile in each tab's tooltip, tints tabs in the
-bot's colour and gives each tab its own smaller menu.
+Preview and the [bot browser](BROWSER.md) share the strip and menu in `PreviewTabStrip.tsx`,
+the styles in `tabStrip.css` and the ordering rules in `shared/browserTabs.ts`. The arrow beside
+**New tab** lists open pages and gives you the active tab's actions. With one tab it opens the
+actions directly. Drag or press Alt+Left or Alt+Right to move a tab among the pins or among
+the regular tabs. Closing other tabs or those to the left or right leaves pins open.
+Reopening the group one tab at a time restores the original order.
+
+Preview keeps up to 12 tabs in `previewTabs.ts`. Each tab has its own frame and back and forward
+history. Tabs on the same local app share cookies and storage in own-origin mode. Reloading
+ProjectBot restores Preview's open tabs and pins. The bot browser keeps its own live pages on
+the server and forgets closed pages when control changes hands.
 
 The proxied path address must never be opened as a top-level tab (it would run as this origin).
 

@@ -10,6 +10,7 @@ import { findBrowser } from '../chromium.js';
 import { RealtimeService } from '../realtime/service.js';
 import { VaultKey } from '../vault/key.js';
 import { botHome, BotBrowsers } from './service.js';
+import { PipeSession } from './pipe.js';
 import { siteName, whyNot } from './sites.js';
 import { changesOf, pageOf, snapshotLines, type AxNode } from './snapshot.js';
 import { callBrowserTool } from './tools.js';
@@ -123,6 +124,246 @@ const PAGES: Record<string, string> = {
 };
 
 describe('tab setup and urls', () => {
+  function ownerWindow() {
+    const call = vi.fn(async (_method: string) => ({}));
+    const rules: { browser: 'any' | 'listed'; sites: string[] } = { browser: 'any', sites: [] };
+    const pages = new Map<string, PipeSession>();
+    const page = (id: string) => {
+      const session = new PipeSession({ call, detached: () => undefined } as never, id);
+      pages.set(id, session);
+      return session;
+    };
+    const closeTarget = vi.fn(async (id: string) => pages.get(id)?.finish());
+    const clearSite = vi.fn(async () => undefined);
+    const window = new BotWindow({
+      create: async () => ({ id: 'fresh', session: page('fresh') }),
+      frame: async () => null,
+      closeTarget,
+      clearSite,
+      rules: () => rules,
+      changed: () => undefined,
+      resume: () => undefined,
+      known: new Known(),
+    });
+    const add = async (id: string, opener?: string) => {
+      const session = page(id);
+      await window.adopt(id, session, opener);
+      session.emit('Page.frameNavigated', { frame: { url: 'https://shop.test/' + id } });
+    };
+    return { window, add, call, closeTarget, clearSite, pages, rules };
+  }
+
+  it('rejects commands sent from a past takeover even after the same page returns', async () => {
+    const { window, add, clearSite, closeTarget } = ownerWindow();
+    await add('one');
+    await window.take('owner');
+    const old = window.state().inputId;
+    await window.take('bot');
+    await window.take('owner');
+    await expect(
+      window.byOwner({ action: 'clear', tab: 'one', origin: 'https://shop.test' }, old),
+    ).rejects.toThrow('browser changed');
+    await expect(window.byOwner({ action: 'close', tab: 'one' }, old)).rejects.toThrow(
+      'browser changed',
+    );
+    await expect(window.byOwner({ action: 'pin', tab: 'one', pinned: true }, old)).rejects.toThrow(
+      'browser changed',
+    );
+    expect(clearSite).not.toHaveBeenCalled();
+    expect(closeTarget).not.toHaveBeenCalled();
+    expect(window.state().tabs).toMatchObject([{ id: 'one', pinned: false }]);
+  });
+
+  it('drops a duplicate still being prepared during a handoff and cancels late history navigation', async () => {
+    const { window, add, call, closeTarget } = ownerWindow();
+    await add('one');
+    await window.take('owner');
+    let ready!: () => void;
+    const setup = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    call.mockImplementation(async (method) => {
+      if (method === 'Page.enable') await setup;
+      return {};
+    });
+    const opening = window.byOwner({ action: 'duplicate', tab: 'one' });
+    await vi.waitFor(() => expect(window.state().tabs).toHaveLength(2));
+    await window.take('bot');
+    await window.take('owner');
+    ready();
+    await expect(opening).rejects.toThrow('browser changed');
+    expect(closeTarget).toHaveBeenCalledExactlyOnceWith('fresh');
+    expect(window.state().tabs).toMatchObject([{ id: 'one', active: true }]);
+
+    let release!: () => void;
+    const history = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    call.mockImplementation(async (method) => {
+      if (method !== 'Page.getNavigationHistory') return {};
+      await history;
+      return { currentIndex: 1, entries: [{ id: 2, url: 'https://shop.test/' }] };
+    });
+    const back = window.byOwner({ action: 'back' });
+    await window.take('bot');
+    await window.take('owner');
+    release();
+    await back;
+    expect(call.mock.calls.map(([name]) => name)).not.toContain('Page.navigate');
+    expect(call.mock.calls.map(([name]) => name)).not.toContain('Page.navigateToHistoryEntry');
+  });
+
+  it('stops a group close at handoff and forgets the pages it closed', async () => {
+    const { window, add, closeTarget } = ownerWindow();
+    await add('one');
+    await add('two');
+    await add('three');
+    await window.take('owner');
+    const closing = window.byOwner({
+      action: 'close-others',
+      tab: 'three',
+      targets: ['one', 'two'],
+    });
+    await window.take('bot');
+    await window.take('owner');
+    await closing;
+    expect(closeTarget).toHaveBeenCalledExactlyOnceWith('one');
+    expect(window.state().tabs.map((t) => t.id)).toEqual(['two', 'three']);
+    expect(window.state().reopen).toBeNull();
+  });
+
+  it('leaves a page open if the owner switches to it during a group close', async () => {
+    const { window, add, closeTarget } = ownerWindow();
+    await add('one');
+    await add('two');
+    await add('three');
+    await window.take('owner');
+    const closing = window.byOwner({
+      action: 'close-right',
+      tab: 'one',
+      targets: ['two', 'three'],
+    });
+    await window.byOwner({ action: 'show', tab: 'two' });
+    await closing;
+    expect(closeTarget).not.toHaveBeenCalled();
+    expect(window.state().tabs[1]).toMatchObject({ id: 'two', active: true });
+  });
+
+  it('spares new pages, later pins and tabs moved left of the menu before closing', async () => {
+    const { window, add, closeTarget } = ownerWindow();
+    for (const id of ['one', 'two', 'three', 'four']) await add(id);
+    await window.take('owner');
+    await window.byOwner({ action: 'show', tab: 'one' });
+    const view = window.state().inputId;
+    await window.byOwner({ action: 'move', tab: 'two', to: 0 });
+    await window.byOwner({ action: 'pin', tab: 'three', pinned: true });
+    await add('five', 'two');
+    await window.byOwner(
+      { action: 'close-right', tab: 'one', targets: ['two', 'three', 'four'] },
+      view,
+    );
+    expect(closeTarget).toHaveBeenCalledExactlyOnceWith('four');
+    expect(window.state().tabs.map((t) => t.id)).toEqual(['three', 'two', 'one', 'five']);
+  });
+
+  it('closes left of a background tab without losing the current page or a pin', async () => {
+    const { window, add, closeTarget } = ownerWindow();
+    for (const id of ['one', 'two', 'three', 'four']) await add(id);
+    await window.take('owner');
+    await window.byOwner({ action: 'pin', tab: 'one', pinned: true });
+    await window.byOwner({
+      action: 'close-left',
+      tab: 'three',
+      targets: ['one', 'two', 'four'],
+    });
+    expect(closeTarget).toHaveBeenCalledExactlyOnceWith('two');
+    expect(window.state().tabs).toMatchObject([
+      { id: 'one', pinned: true },
+      { id: 'three', active: false },
+      { id: 'four', active: true },
+    ]);
+    expect(window.state().reopen).toBe('two');
+  });
+
+  it('offers another try after a failed reopen and releases its unused blank tab', async () => {
+    const { window, add, call, closeTarget } = ownerWindow();
+    await add('one');
+    await window.take('owner');
+    await window.byOwner({ action: 'close', tab: 'one' });
+    const reopen = { action: 'reopen' as const, tab: 'one' };
+    call.mockImplementation(async (method) =>
+      method === 'Page.navigate' ? { errorText: 'net::ERR_CONNECTION_REFUSED' } : {},
+    );
+    await expect(window.byOwner(reopen)).rejects.toThrow('website did not open');
+    expect(window.state()).toMatchObject({ tabs: [], reopen: 'one' });
+    expect(closeTarget).toHaveBeenLastCalledWith('fresh');
+    call.mockResolvedValue({});
+    await window.byOwner(reopen);
+    expect(window.state()).toMatchObject({ tabs: [{ id: 'fresh' }], reopen: null });
+  });
+
+  it.each(['handoff', 'clear'])('never restores a pending reopen after %s', async (change) => {
+    const { window, add, call, closeTarget } = ownerWindow();
+    await add('one');
+    await window.take('owner');
+    await window.byOwner({ action: 'close', tab: 'one' });
+    const reopen = { action: 'reopen' as const, tab: 'one' };
+    let release!: () => void;
+    const navigate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    call.mockImplementation(async (method) => {
+      if (method !== 'Page.navigate') return {};
+      await navigate;
+      return { errorText: 'net::ERR_CONNECTION_REFUSED' };
+    });
+    const pending = window.byOwner(reopen);
+    await vi.waitFor(() =>
+      expect(call.mock.calls.map(([name]) => name)).toContain('Page.navigate'),
+    );
+    expect(window.state().reopen).toBeNull();
+    await expect(window.byOwner(reopen)).rejects.toThrow('cannot be opened');
+    if (change === 'handoff') {
+      await window.take('bot');
+      await window.take('owner');
+    } else await window.closeSite('https://shop.test');
+    release();
+    await expect(pending).rejects.toThrow('website did not open');
+    expect(window.state().reopen).toBeNull();
+    if (change === 'handoff') expect(closeTarget).not.toHaveBeenCalledWith('fresh');
+  });
+
+  it('checks the site list during tab creation and again when Chrome asks for the page', async () => {
+    const { window, add, rules, call, pages, closeTarget } = ownerWindow();
+    await add('one');
+    await window.take('owner');
+    expect(window.state().tabs[0]?.canDuplicate).toBe(true);
+    const pending = window.byOwner({ action: 'duplicate', tab: 'one' });
+    rules.browser = 'listed';
+    expect(window.state().tabs[0]?.canDuplicate).toBe(false);
+    await expect(pending).rejects.toThrow('browser changed');
+    expect(closeTarget).toHaveBeenCalledExactlyOnceWith('fresh');
+    expect(call.mock.calls.map(([method]) => method)).not.toContain('Page.navigate');
+
+    rules.sites = ['shop.test'];
+    await window.byOwner({ action: 'duplicate', tab: 'one' });
+    rules.sites = [];
+    pages.get('fresh')!.emit('Fetch.requestPaused', {
+      requestId: 'first',
+      frameId: 'fresh',
+      resourceType: 'Document',
+      request: { url: 'https://shop.test/one', headers: {} },
+    });
+    expect(call).toHaveBeenCalledWith(
+      'Fetch.failRequest',
+      {
+        requestId: 'first',
+        errorReason: 'BlockedByClient',
+      },
+      'fresh',
+    );
+  });
+
   it('drops and closes a tab if setup fails during adopt', async () => {
     const closeTarget = vi.fn().mockResolvedValue(undefined);
     const changed = vi.fn();
@@ -132,6 +373,7 @@ describe('tab setup and urls', () => {
       },
       frame: async () => null,
       closeTarget,
+      clearSite: async () => undefined,
       rules: () => ({ browser: 'any', sites: [] }),
       changed,
       turn: () => null,
@@ -163,6 +405,7 @@ describe('tab setup and urls', () => {
       },
       frame: async () => null,
       closeTarget: async () => undefined,
+      clearSite: async () => undefined,
       rules: () => ({ browser: 'any', sites: [] }),
       changed: () => undefined,
       turn: () => null,
@@ -377,15 +620,113 @@ describe.skipIf(!findBrowser())('in a real browser', { timeout: 60_000 }, () => 
     await bot().take('bot');
     await expect(pin(ids[2]!, false)).rejects.toThrow('Take over');
     expect(browsers.state(1)!.tabs[0]!.pinned).toBe(true);
+    // The bot uses the same numbers it saw before the owner rearranged the pages.
+    expect(await bot().read({})).toContain('Tabs: 3 (this one) (pinned) Shop; 2 Item; 1 Shop');
+    const thread = { threadId: 1, projectId: 1, agentId: 1, agentName: 'Forge' };
+    const byNumber = (tab: number, close = false) =>
+      callBrowserTool(browsers, thread, 'browser_tabs', { tab, close });
+    await byNumber(1);
+    expect(
+      bot()
+        .state()
+        .tabs.find((t) => t.active)?.id,
+    ).toBe(ids[0]);
+    await expect(byNumber(3, true)).rejects.toThrow('pinned');
+    await byNumber(2, true);
+    expect(
+      bot()
+        .state()
+        .tabs.map((t) => t.id),
+    ).toEqual([ids[2], ids[0]]);
+    expect(await bot().open(url('/new'), true)).toContain('4 (this one) New');
+    await expect(byNumber(2, true)).rejects.toThrow('no tab 2');
+  });
+
+  it('opens beside the source, protects pins and popups in a group close, and reopens only during this takeover', async () => {
+    const page = bot();
+    await page.open(url('/'), false);
+    await page.open(url('/item'), true);
+    const ids = () => page.state().tabs.map((t) => t.id);
+    const [shop, item] = ids() as [string, string];
+    await expect(page.byOwner({ action: 'duplicate', tab: shop })).rejects.toThrow('Take over');
+    await page.take('owner');
+    await page.byOwner({ action: 'duplicate', tab: shop });
+    await vi.waitFor(() => expect(page.state().url).toBe(url('/')), { timeout: 5000 });
+    const copy = ids()[1]!;
+    expect(ids()).toEqual([shop, copy, item]);
+    await page.byOwner({ action: 'new', after: copy });
+    const blank = ids()[2]!;
+    expect(page.state().tabs[2]).toMatchObject({ active: true, url: 'about:blank' });
+    await page.byOwner({ action: 'pin', tab: shop, pinned: true });
+    await page.byOwner({ action: 'close-others', tab: copy, targets: [shop, item] });
+    expect(ids()).toEqual([shop, copy, blank]);
+    expect(page.state().reopen).toBe(item);
+    await page.byOwner({ action: 'reopen', tab: item });
+    await vi.waitFor(() => expect(page.state().url).toBe(url('/item')), { timeout: 5000 });
+    const restored = ids()[3]!;
+    expect(restored).not.toBe(item);
+    await expect(page.byOwner({ action: 'reopen', tab: item })).rejects.toThrow('cannot be opened');
+    await page.byOwner({ action: 'close-right', tab: copy, targets: ids() });
+    expect(ids()).toEqual([shop, copy]);
+    expect(page.state().tabs[1]?.active).toBe(true);
+    expect(page.state().reopen).toBe(restored);
+    await page.take('bot');
+    expect(page.state().reopen).toBeNull();
+    await expect(
+      page.byOwner({ action: 'close-right', tab: shop, targets: [copy] }),
+    ).rejects.toThrow('Take over');
+    await page.take('owner');
+    await expect(page.byOwner({ action: 'reopen', tab: restored })).rejects.toThrow(
+      'cannot be opened',
+    );
+  });
+
+  it('does not keep or duplicate sign-in callbacks, or reopen a site after its access is removed', async () => {
+    const page = bot();
+    await page.open(url('/?code=once-only'), false);
+    const first = page.state().tabs[0]!;
+    expect(first.url).not.toContain('once-only');
+    await page.take('owner');
+    await expect(page.byOwner({ action: 'duplicate', tab: first.id })).rejects.toThrow(
+      'cannot be opened',
+    );
+    await page.byOwner({ action: 'close', tab: first.id });
+    expect(page.state().reopen).toBeNull();
+    await page.take('bot');
+    await page.open(url('/item'), false);
+    const item = page.state().tabs[0]!;
+    await page.take('owner');
+    await page.byOwner({ action: 'close', tab: item.id });
+    expect(page.state().reopen).toBe(item.id);
+    rules = { browser: 'listed', sites: ['other.test'] };
+    expect(page.state().reopen).toBeNull();
+    await expect(page.byOwner({ action: 'reopen', tab: item.id })).rejects.toThrow(
+      'cannot be opened',
+    );
+    expect(page.state().tabs).toEqual([]);
+    await page.closeSite(new URL(item.url).origin);
+    expect(page.state().reopen).toBeNull();
   });
 
   it('clears one website from its tab, only while the owner holds the browser', async () => {
     await bot().open(url('/'), false);
     const tab = browsers.state(1)!.tabs[0]!;
-    await expect(bot().byOwner({ action: 'clear', tab: tab.id })).rejects.toThrow('Take over');
+    const clear = { action: 'clear' as const, tab: tab.id, origin: new URL(tab.url).origin };
+    await expect(bot().byOwner(clear)).rejects.toThrow('Take over');
     await bot().take('owner');
-    await bot().byOwner({ action: 'clear', tab: tab.id });
+    const next = url('/cookie', 'other.test');
+    await bot().byOwner({ action: 'go', url: next });
+    await vi.waitFor(() => expect(bot().state().url).toBe(next), { timeout: 5000 });
+    await expect(bot().byOwner(clear)).rejects.toThrow('tab changed');
+    expect(browsers.state(1)!.tabs[0]!.id).toBe(tab.id);
+    await bot().take('bot');
+    expect(await bot().open(next, false)).toContain('who=me');
+    await bot().take('owner');
+    await bot().byOwner({ ...clear, origin: new URL(next).origin });
     await vi.waitFor(() => expect(browsers.state(1)!.tabs).toEqual([]));
+    expect(bot().state().reopen).toBeNull();
+    await bot().take('bot');
+    expect(await bot().open(next, false)).toContain('nobody');
   });
 
   it('never types or tells a password', async () => {

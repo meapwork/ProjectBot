@@ -41,6 +41,8 @@ agents you can talk to, running on your own CLI accounts and your own computer.
 - Routines by the clock and from webhooks, channels, follow-ups from project facts, and one list of what every bot left open (PM-1915), and a warning before a drive is full, with what fills it (PM-1916, PM-1946).
 - A vault for website sign-ins that bots use without seeing the password, and for keys chosen bots may have, MCP servers chosen per bot, and an MCP server for trusted apps.
 - A browser for bots that can use a sign-in the owner lends it, also when the app runs on a server.
+  The bot browser and Preview share tab controls and ordering. Bot tabs show the bot's colour
+  and browser profile. Closed pages can reopen during the same takeover (PB-115).
 - Installing and updating the AI tools from Settings.
 - An optional account at projectbot.me that lists the owner's computers (the owner's request of 27 December 2026).
 

@@ -59,7 +59,7 @@ its folder, call its write APIs or touch its data.
 | `server/projectFileActions.ts` | Files tab menu: rename in place, open or reveal on the host |
 | `server/folderWindow.ts` | The computer's own window for choosing a folder. This computer only: another device gets 403 |
 | `server/sops.ts`, `sops.default.yml` | Read-only project checks (`docs/SOPS.md`) |
-| `server/browser/*`, `shared/browser.ts` | The bots' own web browser and its rules (`docs/BROWSER.md`) |
+| `server/browser/*`, `shared/browser.ts`, `shared/browserTabs.ts` | The bots' web browser (`docs/BROWSER.md`) and the tab ordering rules shared with Preview |
 | `server/desktop/*`, `shared/desktop.ts`, `shared/screenUse.ts`, `scripts/desktop-*.cs` | Screen Use: the apps of a Windows computer for bots, the floating icon and voice. Keep every rule in `docs/DESKTOP.md` |
 | `server/realtime/*`, `shared/realtime.ts` | Opt-in fast control loops for browser and desktop bots using the owner's API key (`docs/REALTIME.md`, no voice output) |
 | `server/vault/*`, `shared/vault.ts` | Sign-ins that bots use without seeing the password (`docs/VAULT.md`) |
@@ -101,6 +101,10 @@ A `PM-n` key in this section names the ProjectManager card a rule came from.
 - **Every route says who may use it** (PM-1800): `server/deviceRoutes.txt` lists all of them as for this computer only, for a
   remote session too, or for every signed-in device. A new route fails `server/deviceRoutes.test.ts` until it is listed there,
   and each refusal is tried. What changes logins, keys or access, shows a secret or opens something here is for this computer.
+- **Browser tabs (PB-115)** share `PreviewTabStrip` and `shared/browserTabs.ts`. Keep the profiles
+  and navigation rules separate. Check the owner's view on each tab command and the confirmed
+  origin before clearing site data. Keep sign-in callbacks out of Duplicate and Reopen. Clear the
+  closed-tab list at handoff. A bot's tab number stays with its page through moves and closes.
 - **Preview proxies (`server/preview.ts`, `server/previewHost.ts`):** `127.0.0.1` targets only, never this
   app's own ports, no redirects off the app. Path mode (`/api/preview/<port>/`, used on
   other devices) is GET/HEAD only and shown in a sandbox **without** `allow-same-origin`; never open it as a

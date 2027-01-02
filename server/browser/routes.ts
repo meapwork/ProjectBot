@@ -1,5 +1,7 @@
 import type { Context, Hono } from 'hono';
 import { z } from 'zod';
+import { BROWSER_MAX_TABS } from '../../shared/browser.js';
+import { CLOSE_TAB_GROUPS } from '../../shared/browserTabs.js';
 import { BROWSER_MODES } from '../../shared/team.js';
 import { LAN_HEADER, REMOTE_HEADER } from '../fromOutside.js';
 import { parseInput } from './input.js';
@@ -33,22 +35,44 @@ const controlBody = z
       .optional(),
   })
   .strict();
-const goBody = z.union([
+const tabId = z.string().min(1).max(100);
+const move = z.union([
   z.object({ action: z.literal('go'), url: z.string().trim().min(1).max(4000) }).strict(),
-  z.object({ action: z.enum(['back', 'forward', 'new']) }).strict(),
-  z.object({ action: z.literal('reload'), tab: z.string().max(100).optional() }).strict(),
-  z.object({ action: z.enum(['show', 'close', 'clear']), tab: z.string().max(100) }).strict(),
+  z.object({ action: z.enum(['back', 'forward']) }).strict(),
+  z.object({ action: z.literal('new'), after: tabId.optional() }).strict(),
+  z.object({ action: z.literal('reload'), tab: tabId.optional() }).strict(),
+  z.object({ action: z.enum(['show', 'close', 'duplicate', 'reopen']), tab: tabId }).strict(),
   z
-    .object({ action: z.literal('pin'), tab: z.string().min(1).max(100), pinned: z.boolean() })
+    .object({
+      action: z.enum(CLOSE_TAB_GROUPS),
+      tab: tabId,
+      targets: z
+        .array(tabId)
+        .min(1)
+        .max(BROWSER_MAX_TABS - 1),
+    })
     .strict(),
   z
     .object({
+      action: z.literal('clear'),
+      tab: tabId,
+      origin: z.string().min(1).max(4000),
+    })
+    .strict(),
+  z.object({ action: z.literal('pin'), tab: tabId, pinned: z.boolean() }).strict(),
+  z
+    .object({
       action: z.literal('move'),
-      tab: z.string().max(100),
-      to: z.number().int().min(0).max(100),
+      tab: tabId,
+      to: z
+        .number()
+        .int()
+        .min(0)
+        .max(BROWSER_MAX_TABS - 1),
     })
     .strict(),
 ]);
+const goBody = z.object({ view: viewerShape, move }).strict();
 const HEARTBEAT_MS = 15_000;
 
 /** The owner's side of a bot's browser: watch it, take it over, give it back. */
@@ -160,9 +184,9 @@ export function registerBrowserRoutes(app: Hono, browsers: BotBrowsers, team: Te
     return c.body(null, 204);
   });
   app.post('/team/threads/:id/browser/go', async (c) => {
-    const what = await body(c, goBody);
+    const { move, view } = await body(c, goBody);
     const at = window(c);
-    await told(() => at.byOwner(what));
+    await told(() => at.byOwner(move, view));
     return c.json(at.state());
   });
   app.post('/team/threads/:id/browser/input', async (c) => {

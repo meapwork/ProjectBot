@@ -9,7 +9,14 @@ import {
   type BrowserMove,
   type BrowserState,
 } from '../../shared/browser.js';
-import { moveTab, placeChangedPin } from '../../shared/browserTabs.js';
+import {
+  insertIndex,
+  moveTab,
+  placeChangedPin,
+  reopenIndex,
+  siteOrigin,
+  tabsToClose,
+} from '../../shared/browserTabs.js';
 import type { BotRules } from '../../shared/team.js';
 import { accountRequests, type BrowserUserAgent } from '../chromium.js';
 import type { BrowserPage } from './engine.js';
@@ -103,6 +110,8 @@ interface Only {
 }
 interface Tab {
   id: string;
+  /** The number in browser_tabs belongs to the page, even after a reorder or a close. */
+  number: number;
   opener?: string;
   session: PipeSession;
   /** Frames of other websites in the page, each a process of its own. */
@@ -124,6 +133,14 @@ interface Tab {
   /** What the bot was last told of this page, and in which turn. Only for that turn: another one may be
    *  another conversation, which has not seen it. */
   told: { turn: number; moves: number; known: number; lines: string[] } | null;
+}
+
+interface ClosedTab {
+  id: string;
+  url: string;
+  index: number;
+  pinned: boolean;
+  opening?: boolean;
 }
 
 /** One of several things to do in one call. */
@@ -403,6 +420,11 @@ const ownOr = (url: string, above: string) => (siteOf(url) ? url : above);
 
 export class BotWindow {
   private tabs: Tab[] = [];
+  private lastTabNumber = 0;
+  /** Only tabs the owner closed during this takeover. Never saved with the profile. */
+  private recent: ClosedTab[] = [];
+  private ownerRules: Pick<BotRules, 'browser' | 'sites'> | null = null;
+  private handover = 0;
   private closed = false;
   private active: Tab | null = null;
   private userAgent: BrowserUserAgent | null = null;
@@ -466,15 +488,30 @@ export class BotWindow {
   ) {}
 
   state(): BrowserState {
+    // Refresh on a state change or a request. Streaming another picture of the same page
+    // must not hit the database. A change to the bot's sites closes this window.
+    this.ownerRules = !this.closed && this.control === 'owner' ? this.options.rules() : null;
+    return this.frameState();
+  }
+
+  private frameState(): BrowserState {
+    const rules = this.ownerRules;
+    const last = this.recent[0];
     return {
       inputId: this.inputId,
-      tabs: this.tabs.map((t) => ({
-        id: t.id,
-        title: this.clean(t.title, t.url),
-        url: this.clean(t.url, t.url),
-        active: t === this.active,
-        pinned: t.pinned,
-      })),
+      reopen: rules && last && !last.opening && this.canRevisit(last.url, rules) ? last.id : null,
+      tabs: this.tabs.map((t) => {
+        const url = this.clean(t.url, t.url);
+        return {
+          id: t.id,
+          title: this.clean(t.title, t.url),
+          url,
+          active: t === this.active,
+          loading: t.loading,
+          pinned: t.pinned,
+          canDuplicate: !!rules && this.canRevisit(t.url, rules, url),
+        };
+      }),
       url: this.active ? this.clean(this.active.url, this.active.url) : '',
       title: this.active ? this.clean(this.active.title, this.active.url) : '',
       loading: this.active?.loading ?? false,
@@ -514,7 +551,12 @@ export class BotWindow {
   // ---- Tabs ----------------------------------------------------------------------------------------
 
   /** Takes a page over before it runs: a new tab, or one a page opened. */
-  async adopt(id: string, session: PipeSession, opener?: string): Promise<Tab | null> {
+  async adopt(
+    id: string,
+    session: PipeSession,
+    opener?: string,
+    position?: { index: number; pinned: boolean; current: () => boolean },
+  ): Promise<Tab | null> {
     if (this.closed) {
       await this.options.closeTarget(id).catch(() => undefined);
       return null;
@@ -526,6 +568,7 @@ export class BotWindow {
     }
     const tab: Tab = {
       id,
+      number: ++this.lastTabNumber,
       opener,
       session,
       frames: new Map(),
@@ -534,7 +577,7 @@ export class BotWindow {
       title: '',
       // A page that another one opened is on its way somewhere.
       loading: !!opener,
-      pinned: false,
+      pinned: position?.pinned ?? false,
       parsed: true,
       refs: new Map(),
       names: new Map(),
@@ -543,7 +586,7 @@ export class BotWindow {
       loads: 0,
       told: null,
     };
-    this.tabs.push(tab);
+    this.tabs.splice(position?.index ?? this.tabs.length, 0, tab);
     void session.closed.then(() => this.drop(tab));
     const ready = [
       preparePage(tab, {
@@ -579,9 +622,17 @@ export class BotWindow {
     try {
       await Promise.all(ready);
       if (this.closed || session.ended || !this.tabs.includes(tab)) return null;
+      // A late page must not take focus after a handoff, navigation or tab switch.
+      if (position && !position.current()) {
+        this.drop(tab);
+        await this.options.closeTarget(id).catch(() => undefined);
+        return null;
+      }
       // A background tab must not redirect the owner's typing into its popup.
-      if (!opener || this.active?.id === opener || !this.active) await this.show(tab);
-      else this.changed();
+      if (!opener || this.active?.id === opener || !this.active) {
+        const view = await this.show(tab);
+        if (position && view !== this.inputId) return null;
+      } else this.changed();
     } catch (error) {
       this.drop(tab);
       await this.options.closeTarget(id).catch(() => undefined);
@@ -624,7 +675,8 @@ export class BotWindow {
     if (this.casting === tab) this.casting = null;
     if (this.active === tab) {
       this.selectTab(null);
-      const next = this.tabs.find((t) => t.id === tab.opener) ?? this.tabs[Math.max(0, at - 1)];
+      // A sign-in popup returns to its opener. Other tabs pick the same neighbour as Preview.
+      const next = this.tabs.find((t) => t.id === tab.opener) ?? this.tabs[at] ?? this.tabs[at - 1];
       if (next) void this.show(next).catch(() => undefined);
     }
     this.changed();
@@ -644,12 +696,15 @@ export class BotWindow {
     for (const viewer of this.viewers.values()) viewer.waiting = null;
   }
 
-  private async show(tab: Tab): Promise<void> {
+  /** Return the view we selected, even if another page took its place while Chrome was busy. */
+  private async show(tab: Tab): Promise<string> {
     this.selectTab(tab);
+    const view = this.inputId;
     this.pointer = null;
     this.changed();
     await tab.session.send('Page.bringToFront').catch(() => undefined);
     await this.cast();
+    return view;
   }
 
   private async onEvent(tab: Tab, method: string, params: Params): Promise<void> {
@@ -900,9 +955,14 @@ export class BotWindow {
       tab.told = { turn, moves: tab.moves, known, lines };
     const words = [
       ...notes,
-      ...(this.tabs.length > 1
+      ...(this.tabs.length > 1 || tab.pinned || tab.number !== 1
         ? [
-            `Tabs: ${this.tabs.map((t, i) => `${i + 1}${t === tab ? ' (this one)' : ''} ${this.clean(t.title || t.url, t.url)}`.slice(0, 100)).join('; ')}`,
+            `Tabs: ${this.tabs
+              .map((t) => {
+                const flags = (t === tab ? ' (this one)' : '') + (t.pinned ? ' (pinned)' : '');
+                return `${t.number}${flags} ${this.clean(t.title || t.url, t.url)}`.slice(0, 100);
+              })
+              .join('; ')}`,
           ]
         : []),
       `Page: ${this.clean(tab.title, tab.url) || 'no title'} (${this.clean(tab.url, tab.url).slice(0, 300)})${tab.loading ? ', still loading' : ''}`,
@@ -1527,10 +1587,31 @@ export class BotWindow {
     return run;
   }
 
-  private async newTab(): Promise<void> {
+  private async newTab(
+    place?: { after?: string } | ClosedTab,
+    valid?: () => boolean,
+  ): Promise<Tab> {
+    if (this.tabs.length >= MAX_TABS)
+      throw new BrowserError(`${MAX_TABS} tabs are open. Close one first.`);
+    const handover = this.handover;
+    const view = this.inputId;
+    const after = place && 'after' in place ? place.after : undefined;
+    const current = () =>
+      !this.closed && this.inputId === view && (!after || this.has(after)) && (!valid || valid());
     const { id, session, userAgent } = await this.options.create();
+    if (!current()) {
+      await this.options.closeTarget(id).catch(() => undefined);
+      throw new BrowserError('The browser changed. Open the tab again.');
+    }
     this.userAgent = userAgent ?? null;
-    await this.adopt(id, session);
+    const position =
+      place && 'index' in place
+        ? { index: reopenIndex(this.tabs, place), pinned: place.pinned }
+        : { index: insertIndex(this.tabs, after), pinned: false };
+    const tab = await this.adopt(id, session, undefined, { ...position, current });
+    if (!tab || this.active !== tab || handover !== this.handover)
+      throw new BrowserError('The browser changed. Check the active tab.');
+    return tab;
   }
 
   private async go(url: string): Promise<string | null> {
@@ -1911,15 +1992,17 @@ export class BotWindow {
 
   tab(number: number, close: boolean): Promise<string> {
     return this.act(async () => {
-      const tab = this.tabs[number - 1];
+      const tab = this.tabs.find((t) => t.number === number);
       if (!tab) throw new BrowserError(`There is no tab ${number}.`);
+      if (close && tab.pinned) throw new BrowserError('Only the owner can close a pinned tab.');
       await (close ? this.closeTab(tab) : this.show(tab));
     });
   }
   /** Closes its pages of one website. */
   async closeSite(origin: string): Promise<void> {
-    for (const tab of [...this.tabs])
-      if (URL.canParse(tab.url) && new URL(tab.url).origin === origin) await this.closeTab(tab);
+    this.recent = this.recent.filter((t) => siteOrigin(t.url) !== origin);
+    for (const tab of [...this.tabs]) if (siteOrigin(tab.url) === origin) await this.closeTab(tab);
+    this.changed();
   }
   private async closeTab(tab: Tab): Promise<void> {
     await this.options.closeTarget(tab.id).catch(() => undefined);
@@ -1966,6 +2049,8 @@ export class BotWindow {
     this.yielded = false;
     this.usedAt = Date.now();
     this.control = control;
+    const handover = ++this.handover;
+    this.recent = [];
     this.newView();
     this.seen = null;
     if (control === 'owner') this.places = null;
@@ -1974,8 +2059,9 @@ export class BotWindow {
     this.changed();
     await this.resize(control === 'owner' ? size : BOT_SIZE);
     // Changed hands again meanwhile: whoever did that finishes it.
-    if (this.closed || this.control !== control) return;
+    if (this.closed || this.handover !== handover) return;
     if (this.marked) await this.refreshMark(control === 'owner');
+    if (this.closed || this.handover !== handover) return;
     if (control === 'bot') {
       const waiting = this.asked !== null || this.turnedAway;
       this.asked = null;
@@ -1987,12 +2073,108 @@ export class BotWindow {
     this.changed();
   }
 
-  async byOwner(what: BrowserMove): Promise<void> {
+  /** Duplicate and reopen only ordinary web addresses. Never keep or replay a sign-in callback. */
+  private canRevisit(
+    url: string,
+    rules = this.options.rules(),
+    shown = this.clean(url, url),
+  ): boolean {
+    return (
+      url.length <= 4000 &&
+      url === shown &&
+      !!siteOrigin(url) &&
+      !CALLBACK.test(decode(decode(url))) &&
+      !whyNot(url, rules)
+    );
+  }
+
+  private async closeForOwner(tab: Tab): Promise<void> {
+    if (this.canRevisit(tab.url) && !this.recent.some((item) => item.id === tab.id)) {
+      this.recent.unshift({
+        id: tab.id,
+        url: tab.url,
+        pinned: tab.pinned,
+        index: this.tabs.indexOf(tab),
+      });
+      this.recent.length = Math.min(MAX_TABS, this.recent.length);
+    }
+    await this.closeTab(tab);
+  }
+
+  async byOwner(what: BrowserMove, view: string = this.inputId): Promise<void> {
     this.hands();
-    if (what.action === 'new') return this.newTab();
+    if (view !== this.inputId)
+      throw new BrowserError('The browser changed. Check the page and try again.');
+    if (what.action === 'new') {
+      await this.newTab({ after: what.after ?? this.active?.id });
+      return;
+    }
     if (what.action === 'show' || what.action === 'close') {
       const tab = this.tabs.find((t) => t.id === what.tab);
-      if (tab) await (what.action === 'show' ? this.show(tab) : this.closeTab(tab));
+      if (tab) await (what.action === 'show' ? this.show(tab) : this.closeForOwner(tab));
+      return;
+    }
+    if ('targets' in what) {
+      // Only close tabs the owner saw. A new popup or a later pin stays open.
+      const targets = tabsToClose(this.tabs, what.tab, what.action).filter((t) =>
+        what.targets.includes(t.id),
+      );
+      const anchor = this.tabs.find((t) => t.id === what.tab);
+      if (!anchor) return;
+      const selected =
+        this.active && targets.includes(this.active) ? await this.show(anchor) : view;
+      for (const tab of targets) {
+        // Do not finish an old group command on a page the owner just switched to.
+        if (selected !== this.inputId) return;
+        this.hands();
+        if (tabsToClose(this.tabs, what.tab, what.action).includes(tab))
+          await this.closeForOwner(tab);
+      }
+      return;
+    }
+    if (what.action === 'duplicate' || what.action === 'reopen') {
+      const source =
+        what.action === 'reopen' ? this.recent[0] : this.tabs.find((t) => t.id === what.tab);
+      if (
+        !source ||
+        source.id !== what.tab ||
+        ('index' in source && source.opening) ||
+        !this.canRevisit(source.url)
+      )
+        throw new BrowserError('This page cannot be opened again. Type a website address instead.');
+      const { url } = source;
+      const closed = 'index' in source ? source : null;
+      const current = () =>
+        ('index' in source
+          ? this.recent[0] === source
+          : this.tabs.includes(source) && url === source.url) && this.canRevisit(url);
+      // Reserve this entry until navigation succeeds. A failure can be retried, but a
+      // handoff or Clear site data must never put a forgotten address back on the list.
+      if (closed) {
+        closed.opening = true;
+        this.changed();
+      }
+      try {
+        const opened = await this.newTab(closed ?? { after: source.id }, current);
+        this.hands();
+        if (!current() || this.active !== opened || opened.url !== 'about:blank')
+          throw new BrowserError('This page cannot be opened again.');
+        const selected = this.inputId;
+        try {
+          await this.navigateForOwner(url);
+        } catch (error) {
+          // Drop only the untouched blank we just created, never a page the owner has used.
+          if (this.inputId === selected && opened.url === 'about:blank' && !opened.moves)
+            await this.closeTab(opened);
+          throw error;
+        }
+        if (closed) this.recent = this.recent.filter((entry) => entry !== closed);
+      } finally {
+        if (closed && !this.closed) {
+          closed.opening = false;
+          this.changed();
+        }
+      }
       return;
     }
     if (what.action === 'move') {
@@ -2012,12 +2194,10 @@ export class BotWindow {
     }
     if (what.action === 'clear') {
       const tab = this.tabs.find((t) => t.id === what.tab);
-      if (!tab) return;
-      const url = URL.canParse(tab.url) ? new URL(tab.url) : null;
-      const origin =
-        url && (url.protocol === 'https:' || url.protocol === 'http:') ? url.origin : null;
-      if (!origin)
-        throw new BrowserError('This page is not a website, so there is nothing to clear.');
+      // The page can redirect while the confirmation is open or on its way here.
+      const origin = tab && siteOrigin(tab.url);
+      if (!origin || origin !== what.origin)
+        throw new BrowserError('The tab changed. Open its menu again to clear site data.');
       this.clearMark();
       await this.options.clearSite(origin);
       return;
@@ -2031,19 +2211,26 @@ export class BotWindow {
       this.clearMark();
       if (!this.active) await this.newTab();
       this.hands();
-      const failed = await this.go(url);
-      if (failed && failed !== 'net::ERR_ABORTED')
-        throw new BrowserError(
-          `The website did not open (${failed}). Check the address and try again.`,
-        );
-      return;
+      return this.navigateForOwner(url);
     }
     const tab =
       what.action === 'reload' && what.tab ? this.tabs.find((t) => t.id === what.tab) : this.active;
     if (!tab) return;
     this.clearMark();
     if (what.action === 'reload') await tab.session.send('Page.reload');
-    else await stepHistory(tab.session, what.action === 'back' ? -1 : 1);
+    else
+      await stepHistory(tab.session, what.action === 'back' ? -1 : 1, () => {
+        this.hands();
+        return view === this.inputId;
+      });
+  }
+
+  private async navigateForOwner(url: string): Promise<void> {
+    const failed = await this.go(url);
+    if (failed && failed !== 'net::ERR_ABORTED')
+      throw new BrowserError(
+        `The website did not open (${failed}). Check the address and try again.`,
+      );
   }
 
   private hands(): void {
@@ -2171,7 +2358,8 @@ export class BotWindow {
   }
 
   private publish(image: string | null): void {
-    const frame = { v: ++this.version, state: this.state(), image, mime: 'image/jpeg' };
+    const state = image ? this.frameState() : this.state();
+    const frame = { v: ++this.version, state, image, mime: 'image/jpeg' };
     for (const viewer of this.viewers.values()) this.offer(viewer, frame);
   }
 
@@ -2192,7 +2380,7 @@ export class BotWindow {
     viewer.ahead = 0;
     const next = viewer.waiting;
     viewer.waiting = null;
-    if (next) this.offer(viewer, { ...next, state: this.state() });
+    if (next) this.offer(viewer, { ...next, state: this.frameState() });
   }
 
   watch(viewerId: string, send: Viewer['send'], end: () => void): () => void {
@@ -2251,6 +2439,7 @@ export class BotWindow {
     this.pressing = null;
     this.turnedAway = false;
     this.tabs.length = 0;
+    this.recent = [];
     this.selectTab(null);
     this.marked = null;
     this.casting = null;

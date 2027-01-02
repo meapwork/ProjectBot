@@ -1,13 +1,10 @@
 # The bots' browser
 
-A bot can open websites in a browser of its own. The owner watches it live beside the chat, takes over to
-sign in or to do something only a person can, and gives it back. This is not the Preview
-(`docs/BUILT-IN-BROWSER.md`), which shows apps that run on this computer. The two share one
-Chromium engine (`server/chromium.ts` finds Chrome, Edge or Brave and sets the headless switches;
-`server/browser/engine.ts` runs pages over a private pipe for this browser, the Preview stream
-and the element picker) but no browser instance and no profile: Preview's capture browser is driven over
-a DevTools debugging port, this one over a pipe with every request going through its egress
-proxy, and each keeps its own sign-ins.
+A bot can open websites beside your chat. You can watch it work, take over to sign in and
+give it back when you're ready. [Preview](BUILT-IN-BROWSER.md) opens apps on this computer.
+Both browsers share tab controls. The bot browser, Preview's stream and the element picker
+also share the Chromium engine in `server/browser/engine.ts`. Each runs in a separate process
+with its own profile and private pipe. Only the bot browser goes through the egress proxy.
 
 ## How it works
 
@@ -59,13 +56,9 @@ proxy, and each keeps its own sign-ins.
 - **Watching:** while the bot works, a pointer over the picture shows where it clicks and types, and the line below says
   what it does (`doing` and `pointer` in `BrowserState`). Both are drawn by the app and never put into the page. What it
   types is not in that line. Switching tabs clears queued pictures. A disconnected panel drops pending pictures and waits for a fresh one. The bot waits a quarter of a second for the pointer, only while somebody watches.
-- **Tabs:** the bot browser shares the Preview browser's tab strip (`PreviewTabStrip.tsx` and `tabStrip.css`):
-  a dot in the bot's colour and a tint on the active tab, the profile named in the tab's tooltip, drag or
-  Alt+Left/Right to reorder, Delete or a middle click to close, a tab menu (Reload, Copy address, Move left,
-  Move right, Close, Clear site data) and a new-tab button up to `BROWSER_MAX_TABS` (5). While the bot has the
-  browser the strip is read-only. Reload reaches any tab by id, not only the one shown. Clear site data asks
-  first, names the website and the browser profile, then removes that website's cookies and site data from
-  the browser and closes its tabs (`dropSite`). Other websites stay signed in.
+- **Tabs** use the same strip and menu as Preview (`PreviewTabStrip.tsx` and `tabStrip.css`).
+  Both use `shared/browserTabs.ts` to place, pin, move, close and reopen tabs. A bot's web pages
+  stay on the server and its sign-ins stay with its profile.
 - **A click or a key while you watch** pauses the bot at once, and the line under the picture says so. The bot looks at
   the page again when you press Go on, or after a few seconds with no further click or key. Moving the pointer and
   scrolling do not pause it. Take over still hands you the browser for longer work, such as signing in. The bot still
@@ -150,6 +143,35 @@ proxy, and each keeps its own sign-ins.
 
 `npm test` runs `server/browser/browser.test.ts` against real Chrome and small websites on this computer. It
 is skipped where there is no Chrome or Edge.
+
+## Working with tabs
+
+The dot and active tab use the bot's colour, including in channels. The profile button says
+which browser holds the sign-ins. The tab's tooltip and screen reader description identify
+the bot, the profile and who has control. While a bot browses, arrow keys let you read the
+tabs without switching the page under it.
+
+**Take over** to work with up to five tabs. The arrow beside **New tab** opens the
+[tab list](screenshots/browser-tabs.png) with a tick beside the active page and the site
+under each title. Choose **Actions for** at the top. With one tab, the arrow opens its
+actions directly. You can also right-click a tab or press Shift+F10.
+
+- Drag or press Alt+Left or Alt+Right to move a tab within its group. Esc cancels a drag.
+  Pins stay at the front. A pinned tab keeps a title and closes only from its menu.
+- Delete or a middle click closes a regular tab. You can close the other tabs or just those
+  on the left or right. Pins stay open. The server checks the IDs you saw, so a new popup or
+  a tab pinned in the meantime stays open.
+- **Duplicate** opens a fresh copy beside the source. **Reopen closed tab** restores the
+  position and pin, even after you closed the last page. Both load the address again.
+  They skip masked addresses, sign-in callbacks and sites outside the current rules.
+  A failed reopen can be retried. Giving control back clears the closed-tab list.
+- **Clear site data** names the website and profile before you confirm. It closes that
+  site's tabs across the profile and removes its cookies and storage. This can sign out
+  everyone sharing the profile on that site. A redirect to another site cancels the request.
+
+Tab commands carry the current view ID. The server refuses a previous view after a page
+switch, a document change or a handoff. A bot's `browser_tabs` number stays with its page
+through reordering and closing other tabs. A bot cannot close a pin.
 
 ## Choosing a browser for a website account
 

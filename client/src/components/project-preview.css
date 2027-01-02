@@ -809,10 +809,6 @@
     order: -1;
     height: calc(100dvh - 52px - var(--tabbar-h) - var(--safe-bottom, 0px) - 24px);
   }
-  /* A phone gives its space to the page: the tab strip shows only once there is more than one tab. */
-  .preview-browser .preview-tabstrip.is-single {
-    display: none;
-  }
   /* The list or the browser, one at a time; the Apps button returns to the list. */
   .project-preview.has-target .preview-list-panel {
     display: none;

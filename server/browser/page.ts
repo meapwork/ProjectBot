@@ -102,13 +102,17 @@ export function setTheme(session: PipeSession, dark: boolean) {
   });
 }
 
-export async function stepHistory(session: PipeSession, delta: -1 | 1): Promise<boolean> {
+export async function stepHistory(
+  session: PipeSession,
+  delta: -1 | 1,
+  current?: () => boolean,
+): Promise<boolean> {
   const { currentIndex, entries } = (await session.send('Page.getNavigationHistory')) as {
     currentIndex: number;
     entries: { id: number; url: string }[];
   };
   const entry = entries[currentIndex + delta];
-  if (!entry || entry.url === 'about:blank') return false;
+  if (!entry || entry.url === 'about:blank' || (current && !current())) return false;
   await session.send('Page.navigateToHistoryEntry', { entryId: entry.id });
   return true;
 }

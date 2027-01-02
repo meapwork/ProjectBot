@@ -8,6 +8,7 @@ import {
   parsePreviewTarget,
   previewFrame,
   previewSrc,
+  previewTabLabel,
   sortApps,
   stoppedNote,
   type PreviewSort,
@@ -34,6 +35,17 @@ describe('parsePreviewTarget', () => {
 
   it('builds the proxied address', () => {
     expect(previewSrc({ port: 3000, path: '/x?y=1' })).toBe('/api/preview/3000/x?y=1');
+  });
+
+  it('puts the page first in a narrow tab and leaves query strings and fragments out of the list', () => {
+    const target = { port: 3000, path: '/hours?code=example#section' };
+    expect(previewTabLabel(target, 'Studio')).toEqual({
+      title: '/hours · Studio',
+      site: 'http://localhost:3000/hours',
+    });
+    expect(previewTabLabel({ ...target, path: '/notes' }).title).toBe('/notes · Port 3000');
+    expect(previewTabLabel({ ...target, path: '/?a=1' }, 'Studio').title).toBe('Studio');
+    expect(previewTabLabel({ ...target, path: '/' }).title).toBe('Port 3000');
   });
 });
 

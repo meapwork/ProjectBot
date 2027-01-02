@@ -32,9 +32,11 @@ describe('tabMenuItems', () => {
     const first = tabMenuItems(all[0]!, 0, all, false, false);
     expect(find(first, 'move-left').disabled).toBe(true);
     expect(find(first, 'move-right').disabled).toBe(false);
+    expect(find(first, 'close-left').disabled).toBe(true);
     expect(find(first, 'reopen').disabled).toBe(true);
     const last = tabMenuItems(all[2]!, 2, all, true, false);
     expect(find(last, 'move-right').disabled).toBe(true);
+    expect(find(last, 'close-left').disabled).toBe(false);
     expect(find(last, 'close-right').disabled).toBe(true);
     expect(find(last, 'reopen').disabled).toBe(false);
   });
@@ -58,6 +60,10 @@ describe('tabMenuItems', () => {
     expect(find(tabMenuItems(all[2]!, 2, all, false, false), 'move-left').disabled).toBe(true);
     // Close others keeps pinned tabs, so with only pinned ones around there is nothing to close.
     expect(find(tabMenuItems(all[2]!, 2, all, false, false), 'close-others').disabled).toBe(true);
+    expect(find(tabMenuItems(all[2]!, 2, all, false, false), 'close-left').disabled).toBe(true);
+    expect(find(tabMenuItems(all[0]!, 0, all, false, false), 'close-others').sub).toContain(
+      'Pinned tabs stay open',
+    );
   });
 });
 
@@ -88,6 +94,35 @@ describe('PreviewTabStrip', () => {
     expect(screen.getByRole('tablist', { name: 'Browser tabs' })).toBeTruthy();
     expect(tabs.map((t) => t.getAttribute('aria-selected'))).toEqual(['false', 'true', 'false']);
     expect(tabs.map((t) => t.getAttribute('tabindex'))).toEqual(['-1', '0', '-1']);
+  });
+
+  it('reveals the selected tab at its final position after pinning and moving it', () => {
+    const strip = (tabs: StripTab[]) => (
+      <PreviewTabStrip
+        tabs={tabs}
+        activeId="c"
+        canReopen={false}
+        atCap={false}
+        icon={() => null}
+        onActivate={vi.fn()}
+        onNew={vi.fn()}
+        onMove={vi.fn()}
+        onCommand={vi.fn()}
+      />
+    );
+    const { rerender } = render(strip([tab('a'), tab('b'), tab('c')]));
+    const row = screen.getByRole('tablist');
+    const active = screen.getByRole('tab', { name: 'Tab c' }).parentElement!;
+    Object.defineProperty(row, 'clientWidth', { value: 150 });
+    Object.defineProperties(active, {
+      offsetLeft: { get: () => Array.from(row.children).indexOf(active) * 100 },
+      offsetWidth: { value: 100 },
+    });
+    row.scrollLeft = 150;
+    rerender(strip([tab('c', { pinned: true }), tab('a'), tab('b')]));
+    expect(row.scrollLeft).toBe(0);
+    rerender(strip([tab('a'), tab('b'), tab('c')]));
+    expect(row.scrollLeft).toBe(150);
   });
 
   it('opens a new tab and activates one by click', () => {
@@ -186,6 +221,13 @@ describe('PreviewTabStrip', () => {
     await vi.advanceTimersByTimeAsync(400);
     fireEvent.click(screen.getAllByRole('tab')[1]!);
     expect(h.onActivate).toHaveBeenLastCalledWith('b');
+    // WebKit can report the release past the last move the browser painted.
+    h.onMove.mockClear();
+    fireEvent.pointerDown(a!, { button: 0, pointerId: 3, clientX: 50, pointerType: 'mouse' });
+    fireEvent.pointerMove(a!, { pointerId: 3, clientX: 64 });
+    fireEvent.pointerUp(a!, { pointerId: 3, clientX: 270 });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(h.onMove).toHaveBeenCalledExactlyOnceWith('a', 2);
     vi.useRealTimers();
   });
 
@@ -224,6 +266,7 @@ describe('PreviewTabStrip', () => {
       'Move right',
       'Close',
       'Close other tabs',
+      'Close tabs to the left',
       'Close tabs to the right',
       'Reopen closed tab',
     ]);

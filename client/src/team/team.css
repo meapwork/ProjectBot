@@ -2906,6 +2906,9 @@ dialog.team-dialog {
 .bot-browser-profile > svg {
   flex: none;
 }
+.bot-browser-short-profile {
+  display: none;
+}
 /* The shared tab strip (PreviewTabStrip, the same core the Preview browser uses), in the bot's
    colour: the dot and the active tint come from --browser-tab-color. */
 .bot-browser-pages .bot-browser-tabs {
@@ -2917,10 +2920,20 @@ dialog.team-dialog {
   background: none;
   border-bottom: 0;
 }
-.bot-browser-tabs .preview-tab {
+.bot-browser-tabs .preview-tab:not(.is-pinned) {
   flex: 0 1 200px;
   width: 200px;
-  min-width: 88px;
+  min-width: 112px;
+}
+/* Pins share the bot's colour, so keep a short title beside the pin. */
+.bot-browser-tabs .preview-tab.is-pinned {
+  width: 104px;
+}
+.bot-browser-tabs .preview-tab.is-pinned .preview-tab-main {
+  justify-content: flex-start;
+  padding-inline: 8px;
+}
+.bot-browser-tabs .preview-tab {
   height: 32px;
   margin-bottom: 0;
   border: 1px solid transparent;
@@ -2936,6 +2949,7 @@ dialog.team-dialog {
   color: var(--text);
 }
 .bot-browser-tab-icon {
+  --narrow-tab-icon: inline-flex;
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -2951,9 +2965,29 @@ dialog.team-dialog {
   height: 8px;
   border-radius: 50%;
   background: var(--browser-tab-color);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 28%, transparent);
 }
-.bot-browser-tabs .preview-tab-main:disabled {
+.bot-browser-tabs .preview-tab-main[aria-disabled] {
   cursor: default;
+}
+/* Keep the bot's colour even when the globe would crowd out the title. */
+@container preview-tab (max-width: 144px) {
+  .preview-tab:not(.is-pinned) .bot-browser-tab-icon > svg:not(:only-child) {
+    display: none;
+  }
+}
+@media (max-width: 480px) {
+  .bot-browser-profile:not(:only-child) {
+    /* Leave one whole tab, New tab and the menu within reach at 320px. */
+    max-width: min(36%, 100% - 204px);
+  }
+  .bot-browser-profile:not(:only-child) > svg:first-child,
+  .bot-browser-profile:not(:only-child) .bot-browser-long-profile {
+    display: none;
+  }
+  .bot-browser-profile:not(:only-child) .bot-browser-short-profile {
+    display: block;
+  }
 }
 .bot-browser-loading {
   height: 2px;

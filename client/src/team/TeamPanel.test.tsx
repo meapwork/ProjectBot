@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BOT_LISTINGS } from '../../../shared/marketplace';
 import type { SpecialistRun } from '../../../shared/specialists';
 import {
+  BOT_COLORS,
   DEFAULT_RULES,
   OWN_LOGIN,
   type TeamAgent,
@@ -1439,6 +1440,59 @@ it('on a phone shows the way in without bots, and leaves messages behind the lis
   expect(calls.some((c) => c.url.endsWith('/read'))).toBe(false);
 });
 
+it('colours a channel browser by the watched bot’s ID even when two projects have an Atlas', async () => {
+  vi.stubGlobal(
+    'EventSource',
+    class {
+      close() {}
+    },
+  );
+  const page = {
+    title: 'Reading room',
+    url: 'https://reading.test/',
+    control: 'bot' as const,
+    asked: null,
+    wantsSignIn: false,
+    signIn: null,
+    press: null,
+  };
+  vi.spyOn(teamApi, 'teams').mockResolvedValue([
+    {
+      projectId: 1,
+      projectName: 'Studio',
+      agents: [{ ...agent(1, 'Atlas', [thread(11, 1)]), color: BOT_COLORS[1] }],
+      rooms: [],
+    },
+    {
+      projectId: 2,
+      projectName: 'Shop',
+      agents: [{ ...agent(2, 'Atlas', [thread(12, 2)]), projectId: 2, color: BOT_COLORS[3] }],
+      rooms: [
+        {
+          id: 7,
+          projectId: 2,
+          name: 'Planning',
+          purpose: '',
+          leadId: 2,
+          members: [{ ...thread(13, 2, { browser: page }), name: 'Atlas', threadId: 13 }],
+          busy: false,
+          needsYou: false,
+          unread: 0,
+          last: null,
+        },
+      ],
+    },
+  ]);
+  render(
+    <MemoryRouter initialEntries={['/bots?chat=c7']}>
+      <TeamPanel projectId={null} visible />
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: /^Reading room/ }));
+  const panel = screen.getByRole('complementary', { name: 'Browser of Atlas' });
+  expect(panel.style.getPropertyValue('--browser-tab-color')).toBe(BOT_COLORS[3]);
+});
+
 it('shows a bot’s page, hands it to the owner and gives it back', async () => {
   const feeds: { url: string; onmessage?: (e: { data: string }) => void; close: () => void }[] = [];
   vi.stubGlobal(
@@ -1472,7 +1526,18 @@ it('shows a bot’s page, hands it to the owner and gives it back', async () => 
   const panel = screen.getByRole('complementary', { name: 'Browser of Atlas' });
   const state = {
     inputId: 'view-one',
-    tabs: [{ id: 'a', title: 'Sign in', url: page.url, active: true }],
+    reopen: null,
+    tabs: [
+      {
+        id: 'a',
+        title: 'Sign in',
+        url: page.url,
+        active: true,
+        pinned: false,
+        loading: false,
+        canDuplicate: true,
+      },
+    ],
     url: page.url,
     title: 'Sign in',
     loading: false,
@@ -1512,8 +1577,8 @@ it('shows a bot’s page, hands it to the owner and gives it back', async () => 
   fireEvent.submit(address);
   await waitFor(() =>
     expect(calls.find((c) => c.url.endsWith('/browser/go'))?.body).toEqual({
-      action: 'go',
-      url: 'shop.com/help',
+      view: 'view-owner',
+      move: { action: 'go', url: 'shop.com/help' },
     }),
   );
   fireEvent.input(within(panel).getByRole('textbox', { name: /^Type into/ }), {

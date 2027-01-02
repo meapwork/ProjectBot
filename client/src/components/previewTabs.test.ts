@@ -89,6 +89,34 @@ describe('opening and closing', () => {
     expect(others.activeId).toBe(s.tabs[2]!.id);
   });
 
+  it('closes only regular tabs to the left and can restore the entire group at the cap', () => {
+    const { run, start } = setup();
+    let full = start(t(3000));
+    for (let i = 1; i < MAX_TABS; i++) full = run(full, { type: 'new', target: t(3000 + i) });
+    const first = full.tabs[0]!.id;
+    const last = full.tabs[MAX_TABS - 1]!.id;
+    const pinned = run(full, { type: 'pin', id: first }, { type: 'closeLeft', id: last });
+    expect(ids(pinned)).toEqual([first, last]);
+    let kept = run(full, { type: 'closeLeft', id: last });
+    expect(ids(kept)).toEqual([last]);
+    for (let i = 1; i < MAX_TABS; i++) kept = run(kept, { type: 'reopen' });
+    expect(ports(kept)).toEqual(ports(full));
+  });
+
+  it('restores both sides of the kept tab after closing a group', () => {
+    const { run, start } = setup();
+    const original = run(
+      start(t(1111)),
+      { type: 'new', target: t(2222) },
+      { type: 'new', target: t(3333) },
+      { type: 'new', target: t(4444) },
+    );
+    const kept = run(original, { type: 'closeOthers', id: original.tabs[2]!.id });
+    expect(ports(kept)).toEqual([3333]);
+    const restored = run(kept, { type: 'reopen' }, { type: 'reopen' }, { type: 'reopen' });
+    expect(ports(restored)).toEqual(ports(original));
+  });
+
   it('reopens closed tabs, newest first, where they were', () => {
     const { run, start } = setup();
     let s = run(start(t(1111)), { type: 'new', target: t(2222) }, { type: 'new', target: t(3333) });

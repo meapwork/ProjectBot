@@ -35,7 +35,7 @@ import { Changes } from './Changes';
 import { Did } from './Did';
 import { LiveSteps, TaskList } from './LiveSteps';
 import { prefetchKept, useKept } from './useKept';
-import { TeamAvatar } from './AgentAvatar';
+import { TeamAvatar, useTeamPicture } from './AgentAvatar';
 import { AskCard } from './AskCard';
 import { BrowserPanel } from './BrowserPanel';
 import { Composer, JumpToBottom, PageCard, Relay, Status, SubagentCall } from './Conversation';
@@ -240,6 +240,7 @@ export function RoomView({
   const lead = room.members.find((m) => m.agentId === room.leadId);
   const picked = room.members.some((m) => m.agentId === to) || to === -1 ? to : 0;
   const watched = room.members.find((m) => m.threadId === browsing);
+  const picture = useTeamPicture(watched?.agentId);
   const working = room.members.filter((m) => m.state === 'working');
   const waiting = room.members.filter((m) => m.state === 'waiting');
 
@@ -582,6 +583,7 @@ export function RoomView({
           key={watched.threadId}
           threadId={watched.threadId}
           name={watched.name}
+          color={picture?.color}
           working={watched.state === 'working'}
           onVault={onVault}
           onSaveSignIn={(url) => onSaveSignIn(watched.agentId, watched.threadId, url)}

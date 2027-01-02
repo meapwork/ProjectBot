@@ -71,8 +71,12 @@ It is built from [ProjectManager](https://github.com/meap158/ProjectManager) and
   **Apply to all**. Choose a project in the same panel to give it a different list.
 - **Remember.** Tell a bot something that lasts, and it knows it in every thread. You see and change what it keeps,
   and can tell it to every bot in the project ([docs/MEMORY.md](docs/MEMORY.md)).
-- **Use the web.** Each project has a browser of its own. Watch it live, click or type to pause the bot, take over to
-  sign in, and give it back. It cannot reach your computer's other apps or your home network ([docs/BROWSER.md](docs/BROWSER.md)).
+- **Use the web.** Watch a bot browse, click or type to pause it, or **Take over** to sign in.
+  Check the profile beside the tabs to see who shares the sign-in. The arrow beside **New tab**
+  opens the [tab list](docs/screenshots/browser-tabs.png). As in Preview, you can pin a tab,
+  drag it or press Alt+Left or Alt+Right to move it. A bot browser holds up to five tabs.
+  You can reopen a closed page until you give the browser back. [The bot browser](docs/BROWSER.md)
+  keeps its sign-ins separate from Preview and cannot reach apps on your computer or home network.
 - **Screen Use: tell a bot what to do from any app on Windows.** Press the robot in its chat, or a shortcut, and
   speak. The bot uses your apps and answers on the screen. Opening an app, scrolling and other plain requests happen
   at once, without a bot. A bot that knows the controls can open an app and use them in one call.

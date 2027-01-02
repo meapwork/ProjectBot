@@ -123,7 +123,8 @@ export const BROWSER_TOOLS = [
   },
   {
     name: 'browser_tabs',
-    description: 'Go to another tab by its number, or close it.',
+    description:
+      'Go to a tab by the number in the Tabs line, or close it. The number stays with that tab when tabs move. Only the owner can close a pinned tab.',
     inputSchema: schema({ tab: { type: 'integer', minimum: 1 }, close: { type: 'boolean' } }, [
       'tab',
     ]),

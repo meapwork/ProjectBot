@@ -8,7 +8,18 @@ import { teamApi } from './teamApi';
 let feed: { onmessage?: (e: { data: string }) => void; onerror?: () => void; onopen?: () => void };
 const state = (more: Partial<BrowserState> = {}): BrowserState => ({
   inputId: 'view-one',
-  tabs: [{ id: 't', title: 'Shop', url: 'https://shop.com/', active: true, pinned: false }],
+  reopen: null,
+  tabs: [
+    {
+      id: 't',
+      title: 'Shop',
+      url: 'https://shop.com/',
+      active: true,
+      pinned: false,
+      loading: false,
+      canDuplicate: true,
+    },
+  ],
   url: 'https://shop.com/',
   title: 'Shop',
   loading: false,
@@ -26,6 +37,26 @@ const state = (more: Partial<BrowserState> = {}): BrowserState => ({
   height: 800,
   ...more,
 });
+const twoTabs = [
+  {
+    id: 't1',
+    url: 'https://a.example',
+    title: 'First',
+    active: true,
+    pinned: false,
+    loading: false,
+    canDuplicate: true,
+  },
+  {
+    id: 't2',
+    url: 'https://b.example',
+    title: 'Second',
+    active: false,
+    pinned: false,
+    loading: false,
+    canDuplicate: true,
+  },
+];
 let v = 0;
 const show = (more: Partial<BrowserState>) =>
   act(async () => {
@@ -350,36 +381,85 @@ it('lets the owner open a new tab and close tabs when in control', async () => {
   render(panel(false));
   await show({
     control: 'owner',
-    tabs: [
-      { id: 't1', url: 'https://a.example', title: 'First', active: true, pinned: false },
-      { id: 't2', url: 'https://b.example', title: 'Second', active: false, pinned: false },
-    ],
+    tabs: twoTabs,
   });
   fireEvent.click(screen.getByRole('button', { name: 'New tab' }));
-  expect(go).toHaveBeenCalledWith(3, { action: 'new' });
+  expect(go).toHaveBeenCalledWith(3, { action: 'new' }, 'view-one');
   fireEvent.click(screen.getByRole('button', { name: 'Close Second' }));
-  expect(go).toHaveBeenCalledWith(3, { action: 'close', tab: 't2' });
+  expect(go).toHaveBeenCalledWith(3, { action: 'close', tab: 't2' }, 'view-one');
 });
+
+it('focuses the new address only on the matching blank page, even when the reply comes late', async () => {
+  const blank = state({ control: 'owner', inputId: 'new-page', url: 'about:blank', title: '' });
+  const go = vi.spyOn(teamApi, 'browserGo').mockResolvedValue(blank);
+  render(panel(false));
+  await show({ control: 'owner' });
+  const add = screen.getByRole('button', { name: 'New tab' });
+  const address = screen.getByRole<HTMLInputElement>('textbox', { name: 'Address' });
+  await act(async () => fireEvent.click(add));
+  expect(document.activeElement).not.toBe(address);
+  await show(blank);
+  expect(document.activeElement).toBe(address);
+
+  let finish!: (value: BrowserState) => void;
+  go.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+  add.focus();
+  fireEvent.click(add);
+  await show({ control: 'owner', inputId: 'later-page' });
+  await act(async () => finish({ ...blank, inputId: 'earlier-page' }));
+  expect(document.activeElement).toBe(add);
+  expect(address.value).toBe('shop.com');
+});
+
+it.each(['new', 'close'])(
+  'restores focus when %s completes during a feed outage',
+  async (action) => {
+    let finish!: (value: BrowserState) => void;
+    const go = vi
+      .spyOn(teamApi, 'browserGo')
+      .mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    render(panel(false));
+    await show({ control: 'owner' });
+    const opening = action === 'new';
+    const result = state({
+      control: 'owner',
+      inputId: 'next-view',
+      title: '',
+      url: opening ? 'about:blank' : '',
+      tabs: opening ? [{ ...twoTabs[0]!, url: 'about:blank', title: '', canDuplicate: false }] : [],
+      reopen: opening ? null : 't',
+    });
+    fireEvent.click(screen.getByRole('button', { name: opening ? 'New tab' : 'Close Shop' }));
+    await act(async () => feed.onerror!());
+    await act(async () => finish(result));
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => feed.onopen!());
+    await show(result);
+    expect(document.activeElement).toBe(
+      opening
+        ? screen.getByRole('textbox', { name: 'Address' })
+        : screen.getByRole('button', { name: 'Reopen closed tab' }),
+    );
+    expect(go).toHaveBeenCalledTimes(1);
+  },
+);
 
 it('colours tabs by bot, names the profile in the tooltip, and closes on Delete and middle-click', async () => {
   const go = vi.spyOn(teamApi, 'browserGo').mockResolvedValue(state());
   render(panel(false));
   await connect(shared, {
     control: 'owner',
-    tabs: [
-      { id: 't1', url: 'https://a.example', title: 'First', active: true, pinned: false },
-      { id: 't2', url: 'https://b.example', title: 'Second', active: false, pinned: false },
-    ],
+    tabs: twoTabs,
   });
   const first = screen.getByRole('tab', { name: /First/ });
   expect(first.getAttribute('aria-selected')).toBe('true');
   expect(first.getAttribute('title')).toContain('Project browser');
   expect(first.querySelector('.bot-browser-tab-dot')).not.toBeNull();
   fireEvent.keyDown(first, { key: 'Delete' });
-  expect(go).toHaveBeenCalledWith(3, { action: 'close', tab: 't1' });
+  expect(go).toHaveBeenCalledWith(3, { action: 'close', tab: 't1' }, 'view-one');
   const second = screen.getByRole('tab', { name: /Second/ });
   fireEvent(second, new MouseEvent('auxclick', { bubbles: true, button: 1 }));
-  expect(go).toHaveBeenCalledWith(3, { action: 'close', tab: 't2' });
+  expect(go).toHaveBeenCalledWith(3, { action: 'close', tab: 't2' }, 'view-one');
 });
 
 it('reorders tabs with the Preview tab strip core: Alt+Arrow and a pointer drag', async () => {
@@ -389,14 +469,21 @@ it('reorders tabs with the Preview tab strip core: Alt+Arrow and a pointer drag'
   await connect(shared, {
     control: 'owner',
     tabs: [
-      { id: 't1', url: 'https://a.example', title: 'First', active: true, pinned: false },
-      { id: 't2', url: 'https://b.example', title: 'Second', active: false, pinned: false },
-      { id: 't3', url: 'https://c.example', title: 'Third', active: false, pinned: false },
+      ...twoTabs,
+      {
+        id: 't3',
+        url: 'https://c.example',
+        title: 'Third',
+        active: false,
+        pinned: false,
+        loading: false,
+        canDuplicate: true,
+      },
     ],
   });
   const first = screen.getByRole('tab', { name: /First/ });
   fireEvent.keyDown(first, { key: 'ArrowRight', altKey: true });
-  expect(go).toHaveBeenCalledWith(3, { action: 'move', tab: 't1', to: 1 });
+  expect(go).toHaveBeenCalledWith(3, { action: 'move', tab: 't1', to: 1 }, 'view-one');
 
   const wrappers = screen.getAllByRole('tab').map((tab) => tab.parentElement!);
   wrappers.forEach((w, i) => {
@@ -420,21 +507,21 @@ it('reorders tabs with the Preview tab strip core: Alt+Arrow and a pointer drag'
   fireEvent.pointerMove(wrappers[0]!, { pointerId: 1, clientX: 270 });
   fireEvent.pointerUp(wrappers[0]!, { pointerId: 1, clientX: 270 });
   await vi.advanceTimersByTimeAsync(200);
-  expect(go).toHaveBeenCalledWith(3, { action: 'move', tab: 't1', to: 2 });
+  expect(go).toHaveBeenCalledWith(3, { action: 'move', tab: 't1', to: 2 }, 'view-one');
   vi.useRealTimers();
 });
 
-it('pins a tab from its menu, shows it as icon only, and keeps moves inside its group', async () => {
+it('pins a tab from its menu, keeps its short title, and keeps moves inside its group', async () => {
   const go = vi.spyOn(teamApi, 'browserGo').mockResolvedValue(state());
   render(panel(false));
   await connect(shared, {
     control: 'owner',
     tabs: [
-      { id: 'p', url: 'https://a.example', title: 'Pinned', active: true, pinned: true },
-      { id: 'u', url: 'https://b.example', title: 'Loose', active: false, pinned: false },
+      { ...twoTabs[0]!, id: 'p', title: 'Pinned', pinned: true },
+      { ...twoTabs[1]!, id: 'u', title: 'Loose' },
     ],
   });
-  expect(screen.getByRole('tab', { name: /Pinned/ }).textContent).not.toContain('Pinned');
+  expect(screen.getByRole('tab', { name: /Pinned/ }).textContent).toContain('Pinned');
   expect(screen.queryByRole('button', { name: 'Close Pinned' })).toBeNull();
 
   fireEvent.contextMenu(screen.getByRole('tab', { name: /Loose/ }).parentElement!, {
@@ -445,7 +532,7 @@ it('pins a tab from its menu, shows it as icon only, and keeps moves inside its 
     true,
   );
   fireEvent.click(screen.getByRole('menuitem', { name: 'Pin tab' }));
-  expect(go).toHaveBeenCalledWith(3, { action: 'pin', tab: 'u', pinned: true });
+  expect(go).toHaveBeenCalledWith(3, { action: 'pin', tab: 'u', pinned: true }, 'view-one');
 
   fireEvent.contextMenu(screen.getByRole('tab', { name: /Pinned/ }).parentElement!, {
     clientX: 20,
@@ -455,7 +542,7 @@ it('pins a tab from its menu, shows it as icon only, and keeps moves inside its 
     true,
   );
   fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin tab' }));
-  expect(go).toHaveBeenCalledWith(3, { action: 'pin', tab: 'p', pinned: false });
+  expect(go).toHaveBeenCalledWith(3, { action: 'pin', tab: 'p', pinned: false }, 'view-one');
 });
 
 it('offers the tab menu only in control, and runs its commands', async () => {
@@ -463,23 +550,20 @@ it('offers the tab menu only in control, and runs its commands', async () => {
   render(panel(false));
   await connect(shared, {
     control: 'owner',
-    tabs: [
-      { id: 't1', url: 'https://a.example', title: 'First', active: true, pinned: false },
-      { id: 't2', url: 'https://b.example', title: 'Second', active: false, pinned: false },
-    ],
+    tabs: twoTabs,
   });
   fireEvent.contextMenu(screen.getByRole('tab', { name: /Second/ }).parentElement!, {
     clientX: 20,
     clientY: 20,
   });
   fireEvent.click(screen.getByRole('menuitem', { name: 'Reload' }));
-  expect(go).toHaveBeenCalledWith(3, { action: 'reload', tab: 't2' });
+  expect(go).toHaveBeenCalledWith(3, { action: 'reload', tab: 't2' }, 'view-one');
   fireEvent.contextMenu(screen.getByRole('tab', { name: /Second/ }).parentElement!, {
     clientX: 20,
     clientY: 20,
   });
   fireEvent.click(screen.getByRole('menuitem', { name: 'Move left' }));
-  expect(go).toHaveBeenCalledWith(3, { action: 'move', tab: 't2', to: 0 });
+  expect(go).toHaveBeenCalledWith(3, { action: 'move', tab: 't2', to: 0 }, 'view-one');
   fireEvent.contextMenu(screen.getByRole('tab', { name: /Second/ }).parentElement!, {
     clientX: 20,
     clientY: 20,
@@ -491,15 +575,16 @@ it('offers the tab menu only in control, and runs its commands', async () => {
   await act(async () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Clear site data' }));
   });
-  expect(go).toHaveBeenCalledWith(3, { action: 'clear', tab: 't2' });
+  expect(go).toHaveBeenCalledWith(
+    3,
+    { action: 'clear', tab: 't2', origin: 'https://b.example' },
+    'view-one',
+  );
   expect(screen.queryByRole('dialog')).toBeNull();
 
   await connect(shared, {
     control: 'bot',
-    tabs: [
-      { id: 't1', url: 'https://a.example', title: 'First', active: true, pinned: false },
-      { id: 't2', url: 'https://b.example', title: 'Second', active: false, pinned: false },
-    ],
+    tabs: twoTabs,
   });
   fireEvent.contextMenu(screen.getByRole('tab', { name: /First/ }).parentElement!, {
     clientX: 20,
@@ -507,7 +592,179 @@ it('offers the tab menu only in control, and runs its commands', async () => {
   });
   expect(screen.queryByRole('menu')).toBeNull();
   expect(screen.queryByRole('button', { name: 'New tab' })).toBeNull();
-  expect(screen.getByRole<HTMLButtonElement>('tab', { name: /First/ }).disabled).toBe(true);
+  expect(
+    screen.getByRole<HTMLButtonElement>('tab', { name: /First/ }).getAttribute('aria-disabled'),
+  ).toBe('true');
+});
+
+it('shows a clear failure even if the site tabs have already closed', async () => {
+  let fail!: (error: Error) => void;
+  vi.spyOn(teamApi, 'browserGo').mockReturnValue(new Promise((_, reject) => (fail = reject)));
+  render(panel(false));
+  await connect(shared, { control: 'owner' });
+  fireEvent.click(screen.getByRole('button', { name: 'Tab actions' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Clear site data' }));
+  const dialog = screen.getByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Clear site data' }));
+  await show({ control: 'owner', tabs: [], inputId: 'empty-page', url: '' });
+  await act(async () => fail(new Error('Could not clear the site.')));
+  expect(screen.getByRole('alert').textContent).toContain('Could not clear the site.');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('lists pages by site, marks the current tab and reaches the same commands without a right click', async () => {
+  const go = vi.spyOn(teamApi, 'browserGo').mockResolvedValue(state());
+  render(panel(false));
+  const tabs = [
+    { ...twoTabs[0]!, pinned: true },
+    { ...twoTabs[1]!, loading: true },
+    { ...twoTabs[1]!, id: 't3', title: 'Third' },
+  ];
+  await connect(shared, { control: 'owner', inputId: 'view-owner', tabs, reopen: 'closed' });
+  const first = screen.getByRole('tab', { name: 'First, pinned' });
+  const second = screen.getByRole('tab', { name: /Second/ });
+  expect(second.getAttribute('aria-busy')).toBe('true');
+  expect(first.getAttribute('aria-description')).toContain('Project browser');
+  expect(first.getAttribute('aria-controls')).toBe(screen.getByRole('tabpanel').id);
+  expect(screen.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe(first.id);
+  const list = screen.getByRole('button', { name: 'Tabs and actions' });
+  fireEvent.click(list);
+  expect(screen.getByRole('menuitem', { name: 'Actions for First' }).textContent).toContain(
+    'Project browser',
+  );
+  expect(screen.getByRole('menuitem', { name: 'First, pinned' }).getAttribute('aria-current')).toBe(
+    'true',
+  );
+  expect(screen.getByRole('menuitem', { name: 'Second' }).textContent).toContain(
+    'https://b.example',
+  );
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Second' }));
+  expect(go).toHaveBeenLastCalledWith(3, { action: 'show', tab: 't2' }, 'view-owner');
+  expect(document.activeElement).toBe(second);
+  fireEvent.click(list);
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Actions for First' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'New tab to the right' }));
+  expect(go).toHaveBeenLastCalledWith(3, { action: 'new', after: 't1' }, 'view-owner');
+  const pick = (label: string) => {
+    fireEvent.keyDown(second, { key: 'F10', shiftKey: true });
+    fireEvent.click(screen.getByRole('menuitem', { name: label }));
+  };
+  pick('Duplicate');
+  expect(go).toHaveBeenLastCalledWith(3, { action: 'duplicate', tab: 't2' }, 'view-owner');
+  pick('Close other tabs');
+  expect(go).toHaveBeenLastCalledWith(
+    3,
+    { action: 'close-others', tab: 't2', targets: ['t3'] },
+    'view-owner',
+  );
+  pick('Close tabs to the right');
+  expect(go).toHaveBeenLastCalledWith(
+    3,
+    { action: 'close-right', tab: 't2', targets: ['t3'] },
+    'view-owner',
+  );
+  pick('Reopen closed tab');
+  expect(go).toHaveBeenLastCalledWith(3, { action: 'reopen', tab: 'closed' }, 'view-owner');
+  fireEvent.contextMenu(screen.getByRole('tab', { name: 'Third' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Close tabs to the left' }));
+  expect(go).toHaveBeenLastCalledWith(
+    3,
+    { action: 'close-left', tab: 't3', targets: ['t2'] },
+    'view-owner',
+  );
+});
+
+it.each(['last', null])(
+  'keeps the keyboard in the browser after the last tab closes (reopen %s)',
+  async (reopen) => {
+    const empty = state({ control: 'owner', inputId: 'empty', tabs: [], url: '', reopen });
+    const go = vi.spyOn(teamApi, 'browserGo').mockResolvedValue(empty);
+    render(panel(false));
+    await show({ control: 'owner' });
+    const tab = screen.getByRole('tab');
+    tab.focus();
+    await act(async () => fireEvent.keyDown(tab, { key: 'Delete' }));
+    expect(document.activeElement).toBe(tab);
+    await show(empty);
+    if (!reopen) {
+      expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Address' }));
+      return;
+    }
+    const button = screen.getByRole('button', { name: 'Reopen closed tab' });
+    expect(document.activeElement).toBe(button);
+    // The restored page can replace its initial document before the reply arrives.
+    const restored = state({ control: 'owner', inputId: 'reopened' });
+    go.mockResolvedValue({ ...restored, inputId: 'opening' });
+    await act(async () => fireEvent.click(button));
+    await show(restored);
+    expect(document.activeElement).toBe(screen.getByRole('tab'));
+    screen.getByRole('tab').blur();
+    await show({ ...restored, inputId: 'later' });
+    expect(document.activeElement).toBe(document.body);
+  },
+);
+
+it('can reopen the last page from an empty browser and has no history after handoff', async () => {
+  const go = vi.spyOn(teamApi, 'browserGo').mockResolvedValue(state());
+  render(panel(false));
+  await connect(shared, { control: 'owner', tabs: [], url: '', reopen: 'last' });
+  fireEvent.click(screen.getByRole('button', { name: 'Reopen closed tab' }));
+  expect(go).toHaveBeenCalledExactlyOnceWith(3, { action: 'reopen', tab: 'last' }, 'view-one');
+  await show({ control: 'bot', tabs: [], url: '', inputId: 'view-two' });
+  expect(screen.queryByRole('button', { name: 'Reopen closed tab' })).toBeNull();
+});
+
+it('explains the limit and does not offer to duplicate a sign-in callback', async () => {
+  render(panel(false));
+  const first = { ...twoTabs[0]!, canDuplicate: false };
+  await connect(shared, { control: 'owner', tabs: [first] });
+  fireEvent.click(screen.getByRole('button', { name: 'Tab actions' }));
+  expect(screen.getByRole<HTMLButtonElement>('menuitem', { name: 'Duplicate' }).disabled).toBe(
+    true,
+  );
+  const tabs = [
+    first,
+    ...Array.from({ length: 4 }, (_, i) => ({ ...twoTabs[1]!, id: 'page-' + i })),
+  ];
+  await show({ control: 'owner', tabs, reopen: 'last' });
+  expect(screen.queryByRole('menu')).toBeNull();
+  const add = screen.getByRole<HTMLButtonElement>('button', { name: 'New tab' });
+  expect(add.disabled).toBe(true);
+  expect(add.textContent).toBe('5/5');
+  expect(add.title).toContain('Close one');
+  fireEvent.contextMenu(screen.getAllByRole('tab')[1]!);
+  for (const name of ['New tab to the right', 'Duplicate', 'Reopen closed tab'])
+    expect(screen.getByRole<HTMLButtonElement>('menuitem', { name }).disabled).toBe(true);
+});
+
+it('dismisses old actions and the site confirmation when the view changes or control returns to the bot', async () => {
+  const go = vi.spyOn(teamApi, 'browserGo').mockResolvedValue(state());
+  render(panel(false));
+  const owner = { control: 'owner' as const, tabs: twoTabs };
+  await connect(shared, owner);
+  const clear = () => {
+    fireEvent.contextMenu(screen.getByRole('tab', { name: 'Second' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Clear site data' }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  };
+  clear();
+  await show({ ...owner, tabs: [twoTabs[0]!, { ...twoTabs[1]!, url: 'https://other.example' }] });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  clear();
+  await show({ ...owner, inputId: 'new-view' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Tabs and actions' }));
+  await show({ ...owner, control: 'bot' });
+  expect(screen.queryByRole('menu')).toBeNull();
+  const first = screen.getByRole('tab', { name: 'First' });
+  fireEvent.keyDown(first, { key: 'ArrowRight' });
+  expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Second' }));
+  fireEvent.click(first);
+  fireEvent.keyDown(first, { key: 'Delete' });
+  fireEvent.keyDown(first, { key: 'ArrowRight', altKey: true });
+  fireEvent(first, new MouseEvent('auxclick', { bubbles: true, button: 1 }));
+  expect(go).not.toHaveBeenCalled();
 });
 
 const shared: BrowserChoice = {
@@ -554,7 +811,7 @@ it('offers website sign-ins in the owner’s empty browser, only when browsing i
   };
   for (const [site, url] of Object.entries(sites)) {
     fireEvent.click(screen.getByRole('button', { name: site }));
-    expect(go).toHaveBeenLastCalledWith(3, { action: 'go', url });
+    expect(go).toHaveBeenLastCalledWith(3, { action: 'go', url }, 'view-one');
   }
   await show({ control: 'owner', url: 'about:blank', title: '', inputId: 'fresh-page' });
   expect(screen.getByRole('button', { name: 'Google' })).toBeTruthy();
@@ -694,7 +951,7 @@ it('shows the current site after a fast submit and when a sign-in page takes foc
   fireEvent.change(address, { target: { value: 'shop.com/account' } });
   fireEvent.submit(address.form!);
   act(() => select(0));
-  expect(go).toHaveBeenCalledWith(3, { action: 'go', url: 'shop.com/account' });
+  expect(go).toHaveBeenCalledWith(3, { action: 'go', url: 'shop.com/account' }, 'view-one');
   expect(selected).not.toHaveBeenCalled();
   await show({ control: 'owner', inputId: 'account-view', url: 'https://shop.com/account' });
   expect(address.value).toBe('shop.com/account');

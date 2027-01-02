@@ -9,16 +9,20 @@
   type PointerEvent,
   type ReactNode,
 } from 'react';
-import { tabGroupRange } from '../../../shared/browserTabs';
+import { tabGroupRange, tabsToClose, type CloseTabGroup } from '../../../shared/browserTabs';
 import './tabStrip.css';
 import { ContextMenu, type ContextMenuItem } from './ContextMenu';
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CloseIcon,
   CopyIcon,
   GlobeIcon,
   LinkIcon,
+  MoreIcon,
   PinIcon,
   PlusIcon,
   RefreshIcon,
@@ -28,7 +32,7 @@ import {
 // button and the context menu a browser's tabs have. The standard tabs pattern: one tablist with a
 // roving tab stop, arrow keys move between tabs (and show them), Home and End jump, Delete closes,
 // Alt+Left and Alt+Right reorder (the keyboard way to do what dragging does), and Shift+F10 or the
-// Menu key opens the context menu. A middle click closes a tab, like a browser.
+// Menu key opens the context menu. Pinned tabs close only from that menu.
 // The bot browser passes readOnly when its bot has the browser, its own menu items, a tooltip per
 // tab and a className for its own layout (team.css).
 //
@@ -46,6 +50,14 @@ export interface StripTab {
   blank: boolean;
   /** The address it shows, for "Copy address". */
   address: string | null;
+  /** Extra context for a screen reader, such as who has the browser. */
+  description?: string;
+  /** For tabs whose icon alone would not identify the pinned page. */
+  showPinnedTitle?: boolean;
+  /** A sign-in callback or masked address cannot be opened again. */
+  canDuplicate?: boolean;
+  /** Site or local app address in the list of tabs. */
+  site?: string;
 }
 
 export type TabCommand =
@@ -57,8 +69,7 @@ export type TabCommand =
   | 'reopen'
   | 'close'
   | 'clear'
-  | 'close-others'
-  | 'close-right'
+  | CloseTabGroup
   | 'move-left'
   | 'move-right';
 
@@ -118,10 +129,22 @@ export function tabMenuItems(
   atCap: boolean,
 ): TabMenuItem[] {
   const [lo, hi] = tabGroupRange(tab, all);
+  const keepsPins = all.some((t) => t.pinned && t.id !== tab.id);
   return [
-    { command: 'new-right', label: 'New tab to the right', icon: <PlusIcon />, disabled: atCap },
+    {
+      command: 'new-right',
+      label: 'New tab to the right',
+      icon: <PlusIcon />,
+      disabled: atCap,
+      sub: atCap ? tabLimit(all.length) : undefined,
+    },
     { command: 'reload', label: 'Reload', icon: <RefreshIcon />, disabled: tab.blank },
-    { command: 'duplicate', label: 'Duplicate', icon: <CopyIcon />, disabled: atCap },
+    {
+      command: 'duplicate',
+      label: 'Duplicate',
+      icon: <CopyIcon />,
+      disabled: atCap || tab.canDuplicate === false,
+    },
     { command: 'pin', label: tab.pinned ? 'Unpin tab' : 'Pin tab', icon: <PinIcon /> },
     { command: 'copy', label: 'Copy address', icon: <LinkIcon />, disabled: !tab.address },
     {
@@ -142,13 +165,20 @@ export function tabMenuItems(
       command: 'close-others',
       label: 'Close other tabs',
       icon: <CloseIcon />,
-      disabled: all.filter((t) => t.id !== tab.id && !t.pinned).length === 0,
+      sub: keepsPins ? 'Pinned tabs stay open.' : undefined,
+      disabled: !tabsToClose(all, tab.id, 'close-others').length,
+    },
+    {
+      command: 'close-left',
+      label: 'Close tabs to the left',
+      icon: <CloseIcon />,
+      disabled: !tabsToClose(all, tab.id, 'close-left').length,
     },
     {
       command: 'close-right',
       label: 'Close tabs to the right',
       icon: <CloseIcon />,
-      disabled: all.slice(index + 1).filter((t) => !t.pinned).length === 0,
+      disabled: !tabsToClose(all, tab.id, 'close-right').length,
     },
     {
       command: 'reopen',
@@ -159,6 +189,8 @@ export function tabMenuItems(
     },
   ];
 }
+
+const tabLimit = (count: number) => `${count} tabs are open. Close one to open another.`;
 
 export function PreviewTabStrip({
   tabs,
@@ -174,6 +206,8 @@ export function PreviewTabStrip({
   className,
   label = 'Browser tabs',
   readOnly = false,
+  panelId,
+  view,
   tabTitle,
   menuItems,
 }: {
@@ -195,12 +229,24 @@ export function PreviewTabStrip({
   label?: string;
   /** Someone else has the browser: tabs cannot be switched, moved, closed or opened here. */
   readOnly?: boolean;
+  /** A single shared screen, when there is no separate frame per tab. */
+  panelId?: string;
+  /** A handoff or new document cancels any menu or drag started on the old view. */
+  view?: string;
   /** The tooltip of one tab. Defaults to its title and address. */
   tabTitle?: (tab: StripTab) => string;
   /** Keep the commands this browser supports and add its own. */
   menuItems?: (tab: StripTab, standard: TabMenuItem[]) => TabMenuItem[];
 }) {
-  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{
+    /** null lists every tab, including pinned and scrolled-off tabs. */
+    id: string | null;
+    x: number;
+    y: number;
+    order: string;
+    view?: string;
+    anchor?: HTMLButtonElement;
+  } | null>(null);
   const tabRefs = useRef(new Map<string, HTMLElement>());
   const tabEls = useRef(new Map<string, HTMLElement>());
   const strip = useRef<HTMLDivElement>(null);
@@ -220,10 +266,13 @@ export function PreviewTabStrip({
     /** The tabs' places when the drag began, and their order then. */
     boxes: Box[];
     order: string;
+    view?: string;
     /** Transitions off, everything still in place: the frame before the order changes. */
     frozen?: boolean;
   } | null>(null);
   const swallowClick = useRef(false);
+  const pendingDrop = useRef<number | null>(null);
+  const closing = useRef<string | null>(null);
 
   // Any reorder animates from where the tabs were (the keyboard, the menu, a finished drag).
   const lastBoxes = useRef(new Map<string, number>());
@@ -231,6 +280,37 @@ export function PreviewTabStrip({
   const lastOrder = useRef(order);
   /** The order is changing because a drag ended: the tabs are already drawn in place. */
   const settled = useRef(false);
+  // A popup, a pin, a handoff or hiding the panel can interrupt a drag, even during its glide.
+  useLayoutEffect(
+    () => () => {
+      press.current = null;
+      if (pendingDrop.current !== null) window.clearTimeout(pendingDrop.current);
+      pendingDrop.current = null;
+      swallowClick.current = false;
+    },
+    [order, readOnly, view],
+  );
+  if (drag && (readOnly || drag.order !== order || drag.view !== view)) setDrag(null);
+  if (menu && (readOnly || menu.order !== order || menu.view !== view)) setMenu(null);
+  // Use the final layout, not the animated position. After pinning, scrollIntoView can
+  // otherwise leave the selected tab completely outside a narrow strip.
+  useLayoutEffect(() => {
+    const row = strip.current;
+    const tab = tabEls.current.get(activeId);
+    if (!row || !tab) return;
+    const reveal = () => {
+      const left = tab.offsetLeft;
+      const right = left + tab.offsetWidth;
+      if (left < row.scrollLeft) row.scrollLeft = left;
+      else if (right > row.scrollLeft + row.clientWidth)
+        row.scrollLeft = Math.min(left, right - row.clientWidth);
+    };
+    reveal();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [activeId, order, readOnly]);
   useLayoutEffect(() => {
     const changed = lastOrder.current !== order;
     lastOrder.current = order;
@@ -253,17 +333,25 @@ export function PreviewTabStrip({
     lastBoxes.current = now;
   });
 
-  // The tab shown is always in view, also when tabs overflow or another tab opens it (the bot's
-  // browser is driven by its bot too).
   useEffect(() => {
-    tabEls.current.get(activeId)?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
+    if (closing.current && !tabRefs.current.has(closing.current)) {
+      closing.current = null;
+      if (document.activeElement === document.body)
+        tabRefs.current.get(activeId)?.focus({ preventScroll: true });
+    }
   }, [activeId, order, readOnly]);
 
-  const openMenu = (id: string, x: number, y: number) => setMenu({ id, x, y });
+  const openMenu = (id: string, x: number, y: number) => setMenu({ id, x, y, order, view });
   const closeMenu = (restoreFocus: boolean) => {
-    const id = menu?.id;
+    const trigger = menu?.anchor ?? (menu?.id ? tabRefs.current.get(menu.id) : null);
     setMenu(null);
-    if (restoreFocus && id) tabRefs.current.get(id)?.focus();
+    if (restoreFocus) trigger?.focus();
+  };
+
+  const commandFor = (command: TabCommand, id: string) => {
+    if (command === 'close' && tabEls.current.get(id)?.contains(document.activeElement))
+      closing.current = id;
+    onCommand(command, id);
   };
 
   const focusTab = (index: number, activate: boolean) => {
@@ -280,15 +368,16 @@ export function PreviewTabStrip({
   };
 
   const onTabKeyDown = (event: KeyboardEvent<HTMLElement>, tab: StripTab, index: number) => {
-    if (readOnly) return;
     if (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-      moveOne(tab, index, event.key === 'ArrowLeft' ? -1 : 1);
-    } else if (event.key === 'ArrowRight') focusTab(index + 1, true);
-    else if (event.key === 'ArrowLeft') focusTab(index - 1, true);
-    else if (event.key === 'Home') focusTab(0, true);
-    else if (event.key === 'End') focusTab(tabs.length - 1, true);
-    else if (event.key === 'Delete') onCommand('close', tab.id);
-    else if (event.key === 'Enter' || event.key === ' ') onActivate(tab.id);
+      if (!readOnly) moveOne(tab, index, event.key === 'ArrowLeft' ? -1 : 1);
+    } else if (event.key === 'ArrowRight') focusTab(index + 1, !readOnly);
+    else if (event.key === 'ArrowLeft') focusTab(index - 1, !readOnly);
+    else if (event.key === 'Home') focusTab(0, !readOnly);
+    else if (event.key === 'End') focusTab(tabs.length - 1, !readOnly);
+    else if (readOnly) return;
+    else if (event.key === 'Delete') {
+      if (!tab.pinned) commandFor('close', tab.id);
+    } else if (event.key === 'Enter' || event.key === ' ') onActivate(tab.id);
     else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
       const rect = event.currentTarget.getBoundingClientRect();
       openMenu(tab.id, rect.left, rect.bottom);
@@ -300,53 +389,68 @@ export function PreviewTabStrip({
   const layout =
     // Only while the order is the one the drag began with: once the new order lands, every tab
     // is drawn in its final place with no offset (an offset on the new order showed a jump).
-    drag && dragIndex >= 0 && drag.order === order
+    drag && dragIndex >= 0 && drag.order === order && drag.boxes.length === tabs.length
       ? dragLayout(drag.boxes, dragIndex, drag.dx, tabGroupRange(tabs[dragIndex]!, tabs))
       : null;
 
-  const endDrag = (commit: boolean) => {
+  const distance = (p: { x: number; scroll: number }, clientX: number) =>
+    clientX - p.x + ((strip.current?.scrollLeft ?? 0) - p.scroll);
+
+  const endDrag = (release?: PointerEvent<HTMLElement>) => {
     const p = press.current;
-    if (!p) return;
+    if (!p || (release && release.pointerId !== p.pointerId)) return;
     press.current = null;
-    if (!p.moved || !drag || !layout) {
+    const from = tabs.findIndex((t) => t.id === p.id);
+    if (!p.moved || from < 0) {
       setDrag(null);
       return;
     }
+    // A quick release can beat the render for the last pointermove, especially in WebKit.
+    const dx = release ? distance(p, release.clientX) : 0;
+    const { target, slot } = dragLayout(p.boxes, from, dx, tabGroupRange(tabs[from]!, tabs));
     // Ignore the click this release may produce, and only that one. The pointer was captured by
     // the tab, so that click often lands on the tab itself rather than its button and never
     // clears the flag; left set, it swallowed the next real click on a tab.
     swallowClick.current = true;
     window.setTimeout(() => (swallowClick.current = false), 300);
-    const target = commit ? layout.target : dragIndex;
     // Glide into the slot, then change the order (no jump: everything is already in place).
-    setDrag({ ...drag, dx: commit ? layout.slot : 0, settling: true });
+    setDrag({ id: p.id, dx: slot, settling: true, boxes: p.boxes, order, view });
     // Then, in two steps: first switch the tabs' transitions off while everything stays where it
     // is, and only on the next frame change the order and drop the offsets. Done together, the
     // browser started a transition from the old offset with the old duration (a snap back).
-    window.setTimeout(
+    const drop = window.setTimeout(
       () => {
-        if (target === dragIndex) {
+        if (pendingDrop.current !== drop) return;
+        if (target === from) {
+          pendingDrop.current = null;
           setDrag(null);
           return;
         }
         setDrag((d) => (d ? { ...d, frozen: true } : d));
         requestAnimationFrame(() =>
           requestAnimationFrame(() => {
+            if (pendingDrop.current !== drop) return;
+            pendingDrop.current = null;
             settled.current = true;
             setDrag(null);
-            onMove(drag.id, target);
+            onMove(p.id, target);
           }),
         );
       },
       reducedMotion() ? 0 : 160,
     );
+    pendingDrop.current = drop;
   };
 
   const onPointerDown = (event: PointerEvent<HTMLElement>, tab: StripTab) => {
     swallowClick.current = false; // A new press is never the end of the last drag.
     // Mouse and pen drag; a touch scrolls the strip (the menu and keyboard move tabs there).
     if (readOnly || event.button !== 0 || event.pointerType === 'touch' || drag) return;
-    if ((event.target as HTMLElement).closest('.preview-tab-close')) return;
+    const target = event.target as HTMLElement;
+    if (target.closest('.preview-tab-close')) return;
+    // Keep the press on its original button even if the first move crosses another tab.
+    const button = target.closest('button') ?? event.currentTarget;
+    button.setPointerCapture(event.pointerId);
     const boxes = tabs.map((t) => {
       const r = tabEls.current.get(t.id)!.getBoundingClientRect();
       return { left: r.left, right: r.right, width: r.width };
@@ -362,7 +466,7 @@ export function PreviewTabStrip({
   };
   const onPointerMove = (event: PointerEvent<HTMLElement>) => {
     const p = press.current;
-    if (!p || event.pointerId !== p.pointerId) return;
+    if (readOnly || !p || event.pointerId !== p.pointerId) return;
     const el = strip.current;
     // Near an edge of an overflowing strip, scroll it along.
     if (el && p.moved) {
@@ -370,23 +474,22 @@ export function PreviewTabStrip({
       if (event.clientX < r.left + 24) el.scrollLeft -= 8;
       else if (event.clientX > r.right - 24) el.scrollLeft += 8;
     }
-    const dx = event.clientX - p.x + ((el?.scrollLeft ?? 0) - p.scroll);
+    const dx = distance(p, event.clientX);
     if (!p.moved) {
       if (Math.abs(dx) < 5) return;
       p.moved = true;
       event.currentTarget.setPointerCapture(event.pointerId);
     }
-    setDrag({ id: p.id, dx, settling: false, boxes: p.boxes, order });
+    setDrag({ id: p.id, dx, settling: false, boxes: p.boxes, order, view });
   };
 
+  const activeTab = tabs.find((t) => t.id === activeId);
   const menuTab = menu && !readOnly ? tabs.find((t) => t.id === menu.id) : undefined;
   const menuIndex = menuTab ? tabs.indexOf(menuTab) : -1;
   const items = menuTab ? tabMenuItems(menuTab, menuIndex, tabs, canReopen, atCap) : [];
 
   return (
-    <div
-      className={`preview-tabstrip${tabs.length === 1 ? ' is-single' : ''}${className ? ` ${className}` : ''}`}
-    >
+    <div className={`preview-tabstrip${className ? ` ${className}` : ''}`}>
       <div
         ref={strip}
         className={`preview-tabs${layout ? ' is-dragging' : ''}${drag?.frozen ? ' is-frozen' : ''}`}
@@ -419,19 +522,18 @@ export function PreviewTabStrip({
               role="presentation"
               onPointerDown={(event) => onPointerDown(event, tab)}
               onPointerMove={onPointerMove}
-              onPointerUp={() => endDrag(true)}
-              onPointerCancel={() => endDrag(false)}
+              onPointerUp={endDrag}
+              onPointerCancel={() => endDrag()}
               onKeyDownCapture={(event) => {
                 // Esc while dragging puts the tab back.
                 if (event.key === 'Escape' && press.current?.moved) {
                   event.preventDefault();
-                  endDrag(false);
+                  endDrag();
                 }
               }}
               onContextMenu={(event: MouseEvent) => {
-                if (readOnly) return;
                 event.preventDefault();
-                openMenu(tab.id, event.clientX, event.clientY);
+                if (!readOnly) openMenu(tab.id, event.clientX, event.clientY);
               }}
               onMouseDown={(event: MouseEvent) => {
                 // Suppress Windows autoscroll/focus changes before the auxiliary click.
@@ -439,9 +541,9 @@ export function PreviewTabStrip({
               }}
               onAuxClick={(event: MouseEvent) => {
                 // Middle click closes, as in a browser.
-                if (!readOnly && event.button === 1) {
+                if (event.button === 1) {
                   event.preventDefault();
-                  onCommand('close', tab.id);
+                  if (!readOnly && !tab.pinned) commandFor('close', tab.id);
                 }
               }}
             >
@@ -450,24 +552,22 @@ export function PreviewTabStrip({
                 role="tab"
                 id={`preview-tab-${tab.id}`}
                 aria-label={tab.pinned ? `${tab.title}, pinned` : undefined}
+                aria-description={tab.description}
                 aria-selected={active}
-                aria-controls={`preview-panel-${tab.id}`}
+                aria-controls={panelId ?? (tab.blank ? undefined : `preview-panel-${tab.id}`)}
                 aria-busy={tab.loading || undefined}
                 tabIndex={active ? 0 : -1}
                 className="preview-tab-main"
-                disabled={readOnly}
+                aria-disabled={readOnly || undefined}
                 title={
-                  tabTitle
-                    ? tabTitle(tab)
-                    : tab.address
-                      ? `${tab.title} (${tab.address})`
-                      : tab.title
+                  tabTitle ? tabTitle(tab) : tab.site ? `${tab.title} (${tab.site})` : tab.title
                 }
                 ref={(node) => {
                   if (node) tabRefs.current.set(tab.id, node);
                   else tabRefs.current.delete(tab.id);
                 }}
                 onClick={() => {
+                  if (readOnly) return;
                   // The click that ends a drag is not a click on the tab.
                   if (swallowClick.current) {
                     swallowClick.current = false;
@@ -477,8 +577,10 @@ export function PreviewTabStrip({
                 }}
                 onKeyDown={(event) => onTabKeyDown(event, tab, index)}
               >
-                {tab.blank ? <GlobeIcon size={14} className="preview-tab-globe" /> : icon(tab)}
-                {!tab.pinned && <span className="preview-tab-title">{tab.title}</span>}
+                {icon(tab)}
+                {(!tab.pinned || tab.showPinnedTitle) && (
+                  <span className="preview-tab-title">{tab.title}</span>
+                )}
                 {tab.loading && <span className="preview-tab-busy" aria-label="Loading" />}
               </button>
               {!readOnly && !tab.pinned && (
@@ -487,7 +589,7 @@ export function PreviewTabStrip({
                   className="preview-tab-close"
                   tabIndex={-1}
                   aria-label={`Close ${tab.title}`}
-                  onClick={() => onCommand('close', tab.id)}
+                  onClick={() => commandFor('close', tab.id)}
                 >
                   <CloseIcon size={12} />
                 </button>
@@ -499,28 +601,93 @@ export function PreviewTabStrip({
       {!readOnly && (
         <button
           type="button"
-          className="preview-tab-new"
+          className={atCap ? 'preview-tab-new is-full' : 'preview-tab-new'}
           aria-label="New tab"
-          title="New tab"
+          title={atCap ? tabLimit(tabs.length) : 'New tab'}
+          aria-description={atCap ? tabLimit(tabs.length) : undefined}
           disabled={atCap}
           onClick={onNew}
         >
-          <PlusIcon size={14} />
+          {atCap ? `${tabs.length}/${tabs.length}` : <PlusIcon size={14} />}
+        </button>
+      )}
+      {!readOnly && activeTab && (
+        <button
+          type="button"
+          className="preview-tab-new preview-tab-list"
+          aria-label={tabs.length === 1 ? 'Tab actions' : 'Tabs and actions'}
+          title={tabs.length === 1 ? 'Tab actions' : 'Tabs and actions'}
+          aria-haspopup="menu"
+          aria-expanded={!!menu?.anchor}
+          onClick={(event) => {
+            const anchor = event.currentTarget;
+            const { left, bottom } = anchor.getBoundingClientRect();
+            setMenu(
+              menu?.anchor
+                ? null
+                : {
+                    id: tabs.length === 1 ? activeId : null,
+                    x: left,
+                    y: bottom + 4,
+                    anchor,
+                    order,
+                    view,
+                  },
+            );
+          }}
+        >
+          <ChevronDownIcon size={15} />
         </button>
       )}
       {trailing && <div className="preview-tabstrip-trailing">{trailing}</div>}
+      {!readOnly && menu?.id === null && activeTab && (
+        <ContextMenu
+          label="Tabs and actions"
+          x={menu.x}
+          y={menu.y}
+          anchor={menu.anchor}
+          items={[
+            {
+              command: 'actions',
+              label: `Actions for ${activeTab.title}`,
+              sub: activeTab.description,
+              icon: <MoreIcon />,
+              end: <ChevronRightIcon />,
+              stays: true,
+            },
+            ...tabs.map((t, index) => ({
+              command: `tab:${t.id}`,
+              label: t.pinned ? `${t.title}, pinned` : t.title,
+              sub: t.site,
+              icon: t.pinned ? <PinIcon /> : <GlobeIcon />,
+              end: t.id === activeId ? <CheckIcon /> : undefined,
+              divider: index === 0,
+              current: t.id === activeId,
+            })),
+          ]}
+          onClose={() => closeMenu(true)}
+          onPick={(command) => {
+            if (command === 'actions') return setMenu({ ...menu, id: activeId });
+            closeMenu(false);
+            const id = command.slice(4);
+            tabRefs.current.get(id)?.focus();
+            onActivate(id);
+          }}
+        />
+      )}
       {menu && menuTab && (
         <ContextMenu
           label="Tab actions"
           x={menu.x}
           y={menu.y}
+          anchor={menu.anchor}
           items={menuItems ? menuItems(menuTab, items) : items}
           onClose={() => closeMenu(true)}
           onPick={(command) => {
             closeMenu(true);
             if (command === 'move-left') moveOne(menuTab, menuIndex, -1);
             else if (command === 'move-right') moveOne(menuTab, menuIndex, 1);
-            else onCommand(command, menuTab.id);
+            else commandFor(command, menuTab.id);
           }}
         />
       )}

@@ -143,8 +143,13 @@ export function TeamPictures({ teams, children }: { teams: ProjectTeam[]; childr
   return <Pictures.Provider value={byId}>{children}</Pictures.Provider>;
 }
 
+export function useTeamPicture(id?: number) {
+  const pictures = useContext(Pictures);
+  return id === undefined ? undefined : pictures?.get(id);
+}
+
 export function TeamAvatar({ id, size }: { id: number; size: number }) {
-  const agent = useContext(Pictures)?.get(id);
+  const agent = useTeamPicture(id);
   return (
     <AgentAvatar
       id={id}

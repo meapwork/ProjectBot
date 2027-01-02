@@ -15,6 +15,7 @@ import {
   type BrowserMove,
   type BrowserState,
 } from '../../../shared/browser';
+import { siteOrigin, tabsToClose } from '../../../shared/browserTabs';
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -24,6 +25,7 @@ import {
   HelpIcon,
   KeyIcon,
   PauseIcon,
+  PinIcon,
   PointerIcon,
   RefreshIcon,
   StopIcon,
@@ -74,10 +76,18 @@ export function BrowserPanel({
   const [showHelp, setShowHelp] = useState(false);
   const [profile, setProfile] = useState<BrowserChoice | null>(null);
   const [choosing, setChoosing] = useState(false);
-  const [clearing, setClearing] = useState<{ id: string; origin: string } | null>(null);
+  const [clearing, setClearing] = useState<{
+    id: string;
+    origin: string;
+    view: string;
+    confirmed?: boolean;
+  } | null>(null);
   const [version, setVersion] = useState(0);
+  const [focus, setFocus] = useState<{ view: string } | { tab: string } | null>(null);
+  const handledFocus = useRef<typeof focus>(null);
   const screen = useRef<HTMLDivElement>(null);
   const addressBox = useRef<HTMLInputElement>(null);
+  const reopenButton = useRef<HTMLButtonElement>(null);
   const mine = state?.control === 'owner';
   const escape = useRef(0);
 
@@ -95,6 +105,14 @@ export function BrowserPanel({
       const frame = JSON.parse(event.data) as BrowserFrame;
       if (frame.profile) setProfile(frame.profile);
       setState(frame.state);
+      setClearing((pending) => {
+        // Clearing closes the tabs first. Keep the result visible if deleting the data then fails.
+        if (pending?.confirmed) return pending;
+        if (!pending || frame.state.control !== 'owner' || pending.view !== frame.state.inputId)
+          return null;
+        const target = frame.state.tabs.find((t) => t.id === pending.id);
+        return target && siteOrigin(target.url) === pending.origin ? pending : null;
+      });
       const tab = frame.state.tabs.find((item) => item.active);
       const active = tab && frame.state.inputId;
       if (active !== page) {
@@ -138,6 +156,7 @@ export function BrowserPanel({
       connection++;
       clearPicture();
       setState(null);
+      setClearing(null);
       setProfile(null);
       setAddress(null);
       if (feed.readyState !== EventSource.CLOSED)
@@ -168,10 +187,14 @@ export function BrowserPanel({
   };
   const go = (move: BrowserMove) =>
     void run(async () => {
-      await teamApi.browserGo(threadId, move);
-      if (move.action === 'new') {
-        addressBox.current?.focus();
-        setAddress('');
+      if (!state || !mine) return;
+      const result = await teamApi.browserGo(threadId, move, state.inputId);
+      if (move.action === 'new' || (move.action === 'close' && !result.tabs.length)) {
+        setFocus({ view: result.inputId });
+      } else if (move.action === 'reopen' && !state.tabs.length) {
+        // The restored tab keeps its ID as the website replaces its first blank document.
+        const opened = result.tabs.find((t) => t.active);
+        if (opened) setFocus({ tab: opened.id });
       }
     });
   const give = (control: 'bot' | 'owner') =>
@@ -199,42 +222,67 @@ export function BrowserPanel({
   };
   const tabs = state?.tabs ?? [];
   const activeTabId = tabs.find((t) => t.active)?.id ?? '';
+  const hasTabs = tabs.length > 1 || (tabs.length === 1 && (mine || tabs[0]!.pinned));
+  const panelId = hasTabs ? `browser-page-${threadId}` : undefined;
+  const tabOwner = [
+    name,
+    profile && browserLabel(profile, name),
+    mine ? 'You have control' : `${name} has control`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
   const stripTabs: StripTab[] = tabs.map((t) => ({
     id: t.id,
-    title: t.title || shortUrl(t.url) || 'New page',
+    title: t.title && t.title !== 'about:blank' ? t.title : shortUrl(t.url) || 'New page',
     pinned: t.pinned,
-    loading: t.active && !!state?.loading,
-    blank: t.url === 'about:blank' && !t.title,
+    showPinnedTitle: true,
+    canDuplicate: t.canDuplicate,
+    loading: t.loading,
+    blank: t.url === 'about:blank',
     address: t.url === 'about:blank' ? null : t.url,
+    site: siteOrigin(t.url) || undefined,
+    description: tabOwner,
   }));
   const tabTitle = (tab: StripTab) => {
-    const raw = tabs.find((t) => t.id === tab.id);
-    const page = raw?.title || raw?.url || 'New page';
-    const label = profile ? `${page}\n${browserLabel(profile, name)}` : page;
-    return label + (mine && tabs.length > 1 ? '\nAlt+Left or Alt+Right moves this tab' : '');
+    const page = tab.pinned ? `${tab.title}, pinned` : tab.title;
+    const movable = mine && tabs.some((t) => t.id !== tab.id && t.pinned === tab.pinned);
+    return [
+      page,
+      siteOrigin(tab.address ?? ''),
+      tabOwner,
+      movable && 'Alt+Left or Alt+Right moves this tab',
+    ]
+      .filter(Boolean)
+      .join('\n');
   };
   const tabMenu = (tab: StripTab, standard: TabMenuItem[]): TabMenuItem[] => [
-    ...standard.filter(({ command }) =>
-      ['reload', 'pin', 'copy', 'move-left', 'move-right', 'close'].includes(command),
-    ),
+    ...standard,
     {
       command: 'clear',
       label: 'Clear site data',
       icon: <TrashIcon />,
       divider: true,
+      danger: true,
       disabled: !siteOrigin(tab.address ?? ''),
     },
   ];
   const tabCommand = (command: TabCommand, id: string) => {
     const tab = tabs.find((t) => t.id === id);
     if (!mine || !tab) return;
-    if (command === 'reload') go({ action: 'reload', tab: id });
-    else if (command === 'copy')
+    if (command === 'new-right') go({ action: 'new', after: id });
+    else if (command === 'reload' || command === 'close' || command === 'duplicate')
+      go({ action: command, tab: id });
+    else if (command === 'reopen' && state.reopen) go({ action: 'reopen', tab: state.reopen });
+    else if (command === 'close-others' || command === 'close-left' || command === 'close-right') {
+      const targets = tabsToClose(tabs, id, command).map((t) => t.id);
+      if (targets.length) go({ action: command, tab: id, targets });
+    } else if (command === 'copy')
       void navigator.clipboard?.writeText(tab.url).catch(() => undefined);
     else if (command === 'pin') go({ action: 'pin', tab: id, pinned: !tab.pinned });
-    else if (command === 'close') go({ action: 'close', tab: id });
-    else if (command === 'clear' && siteOrigin(tab.url))
-      setClearing({ id, origin: siteOrigin(tab.url) });
+    else if (command === 'clear') {
+      const origin = siteOrigin(tab.url);
+      if (origin) setClearing({ id, origin, view: state.inputId });
+    }
   };
   const question = mine ? null : (state?.signIn?.id ?? state?.press ?? null);
   const doing = working && !mine ? state?.doing : null;
@@ -250,12 +298,24 @@ export function BrowserPanel({
         : working
           ? `Wait for ${name} to finish or stop it before switching browsers.`
           : '';
-  const hasTabs = tabs.length > 1 || (mine && tabs.length >= 1);
   const newPage =
     mine &&
     state?.url === 'about:blank' &&
     !state.loading &&
     (!state.title || state.title === 'about:blank');
+  // The reply and the first picture can arrive in either order. Use each request only once.
+  useEffect(() => {
+    // A command can finish while the feed reconnects. Wait for the view before consuming it.
+    if (!focus || focus === handledFocus.current || !state?.inputId) return;
+    if (mine && ('tab' in focus ? focus.tab !== activeTabId : focus.view !== state.inputId)) return;
+    handledFocus.current = focus;
+    if (!mine) return;
+    if ('view' in focus && newPage) return addressBox.current?.focus();
+    // The strip disappears with the last tab. Restore focus only if it was lost.
+    if (document.activeElement !== document.body) return;
+    if (activeTabId) document.getElementById(`preview-tab-${activeTabId}`)?.focus();
+    else (reopenButton.current ?? addressBox.current)?.focus();
+  }, [activeTabId, focus, mine, newPage, state?.inputId]);
   const googleRefused =
     mine &&
     /^https:\/\/accounts\.google\.com\/(?:v\d+\/)?signin\/rejected(?:[/?#]|$)/.test(
@@ -405,6 +465,17 @@ export function BrowserPanel({
               </div>
             </li>
             <li>
+              <ChevronDownIcon size={16} />
+              <div>
+                <strong>Tabs</strong>
+                <span>
+                  Take over to open up to {BROWSER_MAX_TABS} tabs. Use the arrow beside New tab to
+                  find a page or pin it. Drag a tab or press Alt+Left or Alt+Right to move it. You
+                  can reopen pages you close until you give the browser back.
+                </span>
+              </div>
+            </li>
+            <li>
               <KeyIcon size={16} />
               <div>
                 <strong>Website sign-ins</strong>
@@ -436,7 +507,14 @@ export function BrowserPanel({
               }}
             >
               <GlobeIcon size={16} />
-              <span className="truncate">{browserLabel(profile, name)}</span>
+              <span className="truncate bot-browser-long-profile">
+                {browserLabel(profile, name)}
+              </span>
+              <span className="truncate bot-browser-short-profile">
+                {profile.current === 'project'
+                  ? 'Project'
+                  : profile.name || browserLabel(profile, name)}
+              </span>
               <ChevronDownIcon size={14} />
             </button>
           )}
@@ -444,16 +522,18 @@ export function BrowserPanel({
             <PreviewTabStrip
               className="bot-browser-tabs"
               label="Pages"
+              panelId={panelId}
+              view={state?.inputId}
               tabs={stripTabs}
               activeId={activeTabId}
-              canReopen={false}
+              canReopen={!!state?.reopen}
               atCap={tabs.length >= BROWSER_MAX_TABS}
               readOnly={!mine}
               tabTitle={tabTitle}
               menuItems={tabMenu}
-              icon={() => (
+              icon={(tab) => (
                 <span className="bot-browser-tab-icon" aria-hidden="true">
-                  <GlobeIcon size={13} />
+                  {tab.pinned ? <PinIcon size={13} /> : <GlobeIcon size={13} />}
                   {color && <span className="bot-browser-tab-dot" />}
                 </span>
               )}
@@ -490,12 +570,16 @@ export function BrowserPanel({
           open
           label="Clear site data"
           heading={`Clear site data for ${clearing.origin}?`}
-          message={`This removes this website’s cookies and site data from ${profile ? browserLabel(profile, name) : 'the browser'} and closes its tabs. Other websites stay signed in.`}
+          message={`This closes this site’s tabs and removes its cookies and data from ${profile ? browserLabel(profile, name) : 'the browser'}. It can sign out everyone who uses this profile on this site.`}
           confirmLabel="Clear site data"
           onDismiss={() => setClearing(null)}
           onConfirm={async () => {
-            await teamApi.browserGo(threadId, { action: 'clear', tab: clearing.id });
-            setClearing(null);
+            setClearing({ ...clearing, confirmed: true });
+            await teamApi.browserGo(
+              threadId,
+              { action: 'clear', tab: clearing.id, origin: clearing.origin },
+              clearing.view,
+            );
           }}
         />
       )}
@@ -504,6 +588,7 @@ export function BrowserPanel({
       )}
       <Screen
         threadId={threadId}
+        panelId={panelId}
         state={state}
         mine={mine}
         open={picture && !newPage}
@@ -528,6 +613,19 @@ export function BrowserPanel({
         {(!picture || newPage) && (
           <div className="bot-browser-empty">
             <GlobeIcon width={32} height={32} />
+            {enabled && mine && !tabs.length && state.reopen && (
+              <button
+                ref={reopenButton}
+                type="button"
+                className="btn"
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                onClick={() => go({ action: 'reopen', tab: state.reopen! })}
+              >
+                <RefreshIcon size={16} />
+                Reopen closed tab
+              </button>
+            )}
             {!enabled ? (
               <p>The browser is off for {name}. You can turn it on in the bot’s rules.</p>
             ) : tabs.length && !newPage ? (
@@ -777,16 +875,6 @@ function PageMark({ mark, size }: { mark: BrowserMark; size: { width: number; he
   );
 }
 
-/** Show the actual site even when the narrow address field cuts it short or is being edited. */
-function siteOrigin(url: string): string {
-  try {
-    const site = new URL(url);
-    return site.protocol === 'https:' || site.protocol === 'http:' ? site.origin : '';
-  } catch {
-    return '';
-  }
-}
-
 /** Without what every address has; whole when it is about to be edited. */
 function shortUrl(url: string, whole = false): string {
   if (url === 'about:blank') return '';
@@ -797,6 +885,7 @@ function shortUrl(url: string, whole = false): string {
 /** The picture of the page. In the owner's hands it takes the mouse, the finger and the keyboard. */
 function Screen({
   threadId,
+  panelId,
   state,
   mine,
   open,
@@ -805,6 +894,7 @@ function Screen({
   children,
 }: {
   threadId: number;
+  panelId?: string;
   state: BrowserState | null;
   mine: boolean;
   /** A picture is showing, so a click or a key can pause the bot without taking over. */
@@ -834,7 +924,12 @@ function Screen({
   });
 
   return (
-    <div className="bot-browser-stage">
+    <div
+      className="bot-browser-stage"
+      id={panelId}
+      role={panelId ? 'tabpanel' : undefined}
+      aria-labelledby={panelId && active ? `preview-tab-${active.id}` : undefined}
+    >
       <div
         ref={box}
         className={`bot-browser-screen${mine ? ' is-mine' : open ? ' is-open' : ''}`}
