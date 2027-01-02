@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, expect, it } from 'vitest';
+import { afterAll, expect, it, onTestFinished } from 'vitest';
 import type { Room, RoomPost } from '../../shared/rooms.js';
 import type { TeamAgent, TeamDelivery } from '../../shared/team.js';
 import { AcpProtocol } from '../agents/structured/acp.js';
@@ -12,6 +12,7 @@ import { ClaudeProtocol } from '../agents/structured/claude.js';
 import { CodexProtocol } from '../agents/structured/codex.js';
 import { createApp } from '../app.js';
 import { openDb } from '../db.js';
+import { insertProject } from '../store.js';
 import { MessageFiles } from './messageFiles.js';
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'pb-pictures-'));
@@ -40,9 +41,10 @@ it('recognises a direct send after a lost response, even after a restart', async
       body: JSON.stringify(body),
     });
   try {
-    const project = (await (await post('/projects', { path: folder })).json()) as { id: number };
+    // Adding a project over HTTP would start a scan that can outlive this database.
+    const projectId = insertProject(db, 'Project', folder);
     const chat = async (name: string) => {
-      const res = await post(`/projects/${project.id}/team/agents`, {
+      const res = await post(`/projects/${projectId}/team/agents`, {
         name,
         targets: [{ providerId: 'claude' }],
       });
@@ -61,6 +63,7 @@ it('recognises a direct send after a lost response, even after a restart', async
     db.prepare("UPDATE team_messages SET status = 'completed', answer = 'Done' WHERE id = ?").run(
       sent.id,
     );
+    await app.supervisor.shutdown();
     db.close();
     db = openDb(home);
     app = createApp(db, { dataDir: home });
@@ -77,6 +80,7 @@ it('recognises a direct send after a lost response, even after a restart', async
     expect((await post(first, { ...body, requestId: randomUUID() })).status).toBe(201);
     expect(db.prepare('SELECT id FROM team_messages').all()).toHaveLength(3);
   } finally {
+    await app.supervisor.shutdown();
     db.close();
   }
 });
@@ -94,9 +98,9 @@ it('retries the whole failed turn only when confirmed, reusing its attachments w
       body: JSON.stringify(body),
     });
   try {
-    const project = (await (await post('/projects', { path: folder })).json()) as { id: number };
+    const projectId = insertProject(db, 'Project', folder);
     const bot = (await (
-      await post(`/projects/${project.id}/team/agents`, {
+      await post(`/projects/${projectId}/team/agents`, {
         name: 'Atlas',
         targets: [{ providerId: 'claude' }],
       })
@@ -126,6 +130,7 @@ it('retries the whole failed turn only when confirmed, reusing its attachments w
     db.prepare("UPDATE team_messages SET status = 'failed' WHERE id = ?").run(queued[0]!.id);
     expect((await post(`/team/messages/${queued[0]!.id}/retry`)).status).toBe(200);
   } finally {
+    await app.supervisor.shutdown();
     db.close();
   }
 });
@@ -133,6 +138,10 @@ it('retries the whole failed turn only when confirmed, reusing its attachments w
 it('keeps pictures with their message, refuses bad ones and deletes them with it', async () => {
   const db = openDb(':memory:');
   const app = createApp(db, { dataDir: dir });
+  onTestFinished(async () => {
+    await app.supervisor.shutdown();
+    db.close();
+  });
   const ask = (method: string, url: string, body?: unknown) =>
     app.request(`/api${url}`, {
       method,
@@ -145,7 +154,7 @@ it('keeps pictures with their message, refuses bad ones and deletes them with it
   };
   const folder = path.join(dir, 'shop');
   mkdirSync(folder);
-  const { id } = (await call('POST', '/projects', { path: folder })) as { id: number };
+  const id = insertProject(db, 'Shop', folder);
   const add = async (name: string) =>
     (await call('POST', `/projects/${id}/team/agents`, {
       name,
