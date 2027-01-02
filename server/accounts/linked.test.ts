@@ -130,7 +130,7 @@ it('leaves alone the Claude login that this computer uses now', async () => {
   save('claude', ['cat', 'dan'], 'cat');
   await service.linkFound();
   const [cat, dan] = service['rows']('claude').map((r) => r.id);
-  expect(() => service.env(cat!)).toThrow('default CLI login');
+  expect(() => service.env(cat!)).toThrow("shares this computer's CLI login");
   await service.refreshUsage('claude', cat!);
   expect(calls()).not.toMatch(/^-p/m); // A temp folder's random name may hold it.
   expect(service.inTurn('claude')).toEqual([dan]);

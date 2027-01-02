@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { askGo, goWindows, withOpenCodeKey } from './openCodeKey.js';
 
 const meter = (percent: number, status = 'ok') => ({
@@ -13,7 +13,10 @@ const usage = {
 };
 
 let server: Server | null = null;
-afterEach(() => void server?.close());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  server?.close();
+});
 
 async function provider(status: number, body: unknown, headers: Record<string, string> = {}) {
   const keys: (string | undefined)[] = [];
@@ -61,6 +64,7 @@ describe('a key of OpenCode Go', () => {
   });
 
   it('joins the configuration without changing the rest', () => {
+    vi.stubEnv('OPENCODE_CONFIG_CONTENT', JSON.stringify({ model: 'inherited' }));
     const before = {
       mcp: { projectbot: { url: 'x' } },
       permission: { edit: 'deny' },
@@ -79,6 +83,14 @@ describe('a key of OpenCode Go', () => {
         'opencode-go': { options: { timeout: 5, apiKey: 'fake-key' } },
       },
     });
+    expect(JSON.parse(withOpenCodeKey({}, 'k').OPENCODE_CONFIG_CONTENT!)).toEqual({
+      model: 'inherited',
+      provider: { 'opencode-go': { options: { apiKey: 'k' } } },
+    });
+  });
+
+  it('starts a configuration when neither environment supplies one', () => {
+    vi.stubEnv('OPENCODE_CONFIG_CONTENT', undefined);
     expect(JSON.parse(withOpenCodeKey({}, 'k').OPENCODE_CONFIG_CONTENT!)).toEqual({
       provider: { 'opencode-go': { options: { apiKey: 'k' } } },
     });
