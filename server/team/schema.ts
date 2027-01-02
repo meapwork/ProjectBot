@@ -293,6 +293,22 @@ export const TEAM_MIGRATIONS: string[] = [
   `ALTER TABLE team_agents ADD COLUMN browser_override INTEGER
      CHECK (browser_override IN ('own', 'project', 'temporary') OR
             (typeof(browser_override) = 'integer' AND browser_override > 0));`,
+  // Bots saved with the earlier presets move to the closest swatch of Grok's palette. Custom colours stay.
+  `UPDATE team_agents SET color = CASE color
+     WHEN '#d93829' THEN '#fb2b3e'
+     WHEN '#e06614' THEN '#fd690f'
+     WHEN '#c27803' THEN '#f59312'
+     WHEN '#1e8e3e' THEN '#14c16f'
+     WHEN '#0d9488' THEN '#13b7a2'
+     WHEN '#0284c7' THEN '#1e86fc'
+     WHEN '#2563eb' THEN '#1e86fc'
+     WHEN '#4f46e5' THEN '#8f59f9'
+     WHEN '#7c3aed' THEN '#8f59f9'
+     WHEN '#c026d3' THEN '#f93498'
+     WHEN '#db2777' THEN '#f93498'
+     WHEN '#52525b' THEN '#959595'
+     ELSE color END
+   WHERE color IS NOT NULL;`,
 ];
 
 /** Each definition opts in separately. Older installations keep every existing target and pin. */

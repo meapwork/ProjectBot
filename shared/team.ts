@@ -325,20 +325,20 @@ export interface TeamThread {
 /** The twelve workshop hats have fixed positions in the portrait sheet. */
 export const CREW_AVATAR_COUNT = 12;
 
-/** The chat picks light or dark text for the chosen accent. */
+/** The bot accent palette, matching Grok Bot's exact swatch colours in its picker order. */
 export const BOT_COLORS = [
-  '#d93829',
-  '#e06614',
-  '#c27803',
-  '#1e8e3e',
-  '#0d9488',
-  '#0284c7',
-  '#2563eb',
-  '#4f46e5',
-  '#7c3aed',
-  '#c026d3',
-  '#db2777',
-  '#52525b',
+  '#000000',
+  '#a06b39',
+  '#fb2b3e',
+  '#fd690f',
+  '#f59312',
+  '#ffd400',
+  '#14c16f',
+  '#13b7a2',
+  '#1e86fc',
+  '#8f59f9',
+  '#f93498',
+  '#959595',
 ] as const;
 
 /** Where the owner has a bot in the list: on top, or put away. Either works like any other. */

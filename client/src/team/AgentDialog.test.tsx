@@ -108,15 +108,15 @@ it('previews and saves a named crew portrait and colour in place of an uploaded 
   expect(preview.querySelector<HTMLElement>('.agent-avatar')!.style.backgroundPosition).toBe(
     '100% 100%',
   );
-  fireEvent.click(screen.getByRole('button', { name: 'Indigo' }));
-  expect(preview.textContent).toContain('Sewing machine · Indigo');
+  fireEvent.click(screen.getByRole('button', { name: 'Brown' }));
+  expect(preview.textContent).toContain('Sewing machine · Brown');
   fireEvent.click(preview);
   expect(screen.queryByRole('group', { name: 'Crew portraits' })).toBeNull();
   await save(create);
   expect(create.mock.calls[0]![1]).toMatchObject({
     avatar: CREW_AVATAR_COUNT - 1,
     avatarImage: null,
-    color: BOT_COLORS[7],
+    color: BOT_COLORS[1],
   });
 });
 
@@ -138,7 +138,7 @@ it('selects the portrait that matches the accent colour, and the colour that mat
   fireEvent.click(screen.getByRole('button', { name: 'Red' }));
   expect(choices.getByRole('button', { name: 'Radio', pressed: true })).toBeTruthy();
   fireEvent.click(choices.getByRole('button', { name: 'Microscope' }));
-  expect(screen.getByRole('button', { name: 'Teal' }).getAttribute('aria-pressed')).toBe('true');
+  expect(screen.getByRole('button', { name: 'Grey' }).getAttribute('aria-pressed')).toBe('true');
   fireEvent.click(choices.getByRole('button', { name: 'Kettle' }));
   expect(screen.getByRole('button', { name: 'Blue' }).getAttribute('aria-pressed')).toBe('true');
 });

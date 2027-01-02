@@ -51,14 +51,14 @@ function hexRatio(a: string, b: string): number {
 
 it('keeps text legible on light and dark bot colours, including custom greys at the crossover', () => {
   expect(botAccent(null)).toBeUndefined();
-  for (const color of ['#ffffff', '#767676', BOT_COLORS[1], BOT_COLORS[4]]) {
+  for (const color of ['#ffffff', '#767676', BOT_COLORS[4], BOT_COLORS[6]]) {
     const made = botAccent(color) as Record<string, string>;
     expect(made['--bot-ink']).toBe('var(--on-pale)');
     expect(accentContrast(made['--bot-accent']!, made['--bot-ink']!)).toBeGreaterThanOrEqual(
       READABLE_ACCENT_CONTRAST,
     );
   }
-  for (const color of ['#000000', '#757575', BOT_COLORS[0], BOT_COLORS[6]]) {
+  for (const color of ['#000000', '#757575', '#123456']) {
     const made = botAccent(color) as Record<string, string>;
     expect(made['--bot-ink']).toBe('var(--on-deep)');
     expect(accentContrast(made['--bot-accent']!, made['--bot-ink']!)).toBeGreaterThanOrEqual(

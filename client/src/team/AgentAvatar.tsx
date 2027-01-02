@@ -26,10 +26,10 @@ export const PORTRAITS = [
   'Sewing machine',
 ] as const;
 
-/** Each portrait's accent, as an index into BOT_COLORS, by its hat's main colour:
-    kettle blue, lamp amber, radio red, clock violet, toolbox pink, watering can green,
-    blender magenta, fan sky, toaster orange, microscope teal, pot slate, sewing indigo. */
-export const PORTRAIT_ACCENTS = [6, 2, 0, 8, 10, 3, 9, 5, 1, 4, 11, 7] as const;
+/** Each portrait's accent, as an index into BOT_COLORS: kettle blue, lamp amber, radio red, clock purple,
+    toolbox pink, watering can green, blender yellow, fan teal, toaster orange, microscope grey, pot black,
+    sewing machine brown. */
+export const PORTRAIT_ACCENTS = [8, 4, 2, 9, 10, 6, 5, 7, 3, 11, 0, 1] as const;
 
 export const accentForPortrait = (index: number) => BOT_COLORS[PORTRAIT_ACCENTS[index]!];
 

@@ -35,18 +35,18 @@ import './team-forms.css';
 const AVATAR_SIZE = 192;
 const MAX_AVATAR_BYTES = 200_000;
 const COLOR_NAMES = [
+  'Black',
+  'Brown',
   'Red',
   'Orange',
   'Amber',
+  'Yellow',
   'Green',
   'Teal',
-  'Sky',
   'Blue',
-  'Indigo',
-  'Violet',
-  'Magenta',
+  'Purple',
   'Pink',
-  'Slate',
+  'Grey',
 ];
 
 /** Keep the picture shown by New bot when the server assigns the bot its ID. */
@@ -400,7 +400,7 @@ export function AgentDialog({
                       <input
                         type="color"
                         aria-label="Custom color"
-                        value={draft.color ?? BOT_COLORS[6]}
+                        value={draft.color ?? BOT_COLORS[8]}
                         onChange={(e) => set({ color: e.target.value.toLowerCase() })}
                       />
                     </label>

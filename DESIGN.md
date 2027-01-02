@@ -285,7 +285,12 @@ Files, GitHub. A project opens on Bots.
 - **Appearance** shows the current portrait, its name and any accent in New bot and Edit bot.
   Customize opens four portraits per row with a ring and check on the selection. Each portrait
   and colour has a name. Portrait and accent correspond one to one (`PORTRAITS` and
-  `PORTRAIT_ACCENTS`): picking either selects the other. New bot offers the first unused portrait
+  `PORTRAIT_ACCENTS`): picking either selects the other. The twelve accent swatches are Grok
+  Bot's exact palette, in its order: Black `#000000`, Brown `#a06b39`, Red `#fb2b3e`,
+  Orange `#fd690f`, Amber `#f59312`, Yellow `#ffd400`, Green `#14c16f`, Teal `#13b7a2`,
+  Blue `#1e86fc`, Purple `#8f59f9`, Pink `#f93498`, Grey `#959595`. Saved bots that used an
+  older preset move to the closest swatch of this palette once, by migration. A custom colour
+  is still allowed beside them. New bot offers the first unused portrait
   in its project when possible. The Marketplace carries the preview into the form. Save keeps the
   picture shown there.
 - **Phone Bots** puts Search at the right end of the filter row, below New bot.
