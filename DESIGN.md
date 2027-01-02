@@ -346,12 +346,12 @@ Files, GitHub. A project opens on Bots.
   Opening a row highlights just the selected message or answer.
 - **Chat column:** centred, max `--chat-w` (760), 16px between turns, 4px within one.
 - **Owner messages:** a filled bubble (`--surface-2`, radius 20, 12 by 16 padding) aligned right,
-  at most 80% wide. No avatar. In a chat with a coloured bot, the bubble is a soft tint of the
-  bot's colour (`color-mix` 18% `--bot-accent` over `--surface`) with a hairline of the same colour,
-  and the round send button takes the full colour (`--bot-accent`). Shift the accent's lightness
-  just enough for 7:1 against black or white (`readableAccent`); the bubble keeps theme `--text`
-  (9:1 or better on the tint in both themes), and quotes, tables and code inside it use theme
-  colours so long messages stay easy to read. The send arrow uses the legible ink.
+  at most 80% wide. No avatar. In a chat with a coloured bot, the bubble and the round send
+  button take the bot's colour (`--bot-accent`). Choose the more legible of black and white for
+  text, links and the send arrow, then shift the accent's lightness the short way until the text
+  reaches 7:1 (`readableAccent`), so every preset and custom colour keeps its hue and stays easy
+  to read in both themes. Shade a quote away from its text colour. Tables inside keep the theme
+  surface and theme text.
 - **Agent messages:** a borderless filled bubble (`--surface-2`, radius 20, 12 by 16 padding) at
   the left with the avatar beside it and the bot's name and time inside the top of the bubble,
   as in Grok Bot. No border, no shadow.

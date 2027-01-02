@@ -121,13 +121,14 @@ export function readableAccent(color: string): {
   return { accent: toHex(rounded), ink };
 }
 
-/** The bot's colour as a soft tint for the owner's bubble, and a solid fill with readable ink for the send button. */
+/** The bot's colour for the owner's bubble and send button, with ink that reads on it. */
 export function botAccent(color?: string | null): CSSProperties | undefined {
   if (!color) return;
   const { accent, ink } = readableAccent(color);
   return {
     '--bot-accent': accent,
     '--bot-ink': ink,
+    '--bot-shade': ink === 'var(--on-pale)' ? 'var(--on-deep)' : 'var(--on-pale)',
   } as CSSProperties;
 }
 

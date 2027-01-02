@@ -980,9 +980,8 @@ a.message-quote:hover {
   background: var(--surface-2);
 }
 .team-chat.has-bot-accent .team-bubble {
-  background: color-mix(in srgb, var(--bot-accent) 18%, var(--surface));
-  color: var(--text);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bot-accent) 30%, transparent);
+  background: var(--bot-accent);
+  color: var(--bot-ink);
 }
 .team-chat.has-bot-accent .team-send:not(:disabled) {
   background: var(--bot-accent);
@@ -994,18 +993,16 @@ a.message-quote:hover {
   text-underline-offset: 2px;
 }
 .team-chat.has-bot-accent .team-bubble .message-quote {
-  background: color-mix(in srgb, var(--bot-accent) 12%, var(--surface-2));
-  border-left-color: var(--bot-accent);
-  color: var(--text);
+  background: color-mix(in srgb, var(--bot-shade) 18%, var(--bot-accent));
+  border-left-color: currentColor;
+  color: inherit;
 }
 .team-chat.has-bot-accent .team-bubble .message-quote > strong {
-  color: var(--text);
-}
-.team-chat.has-bot-accent .team-bubble :is(.chat-quote, .chat-table th) {
-  color: var(--text);
+  color: inherit;
 }
 .team-chat.has-bot-accent .team-bubble .chat-quote {
-  border-left-color: var(--bot-accent);
+  color: inherit;
+  border-left-color: currentColor;
 }
 .team-chat.has-bot-accent .team-bubble .chat-table-wrap {
   background: var(--surface);

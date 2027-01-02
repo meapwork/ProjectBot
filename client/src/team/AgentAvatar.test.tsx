@@ -92,36 +92,33 @@ function mixHex(a: string, b: string, share: number): string {
   return `#${[16, 8, 0].map((s) => channel(s).toString(16).padStart(2, '0')).join('')}`;
 }
 
-it('keeps owner bubble text readable on a soft tint of any accent in both themes', () => {
+it('paints the owner bubble in any accent with text that reads on it in both themes', () => {
   const chat = readFileSync('client/src/team/team.css', 'utf8');
   const bubble =
-    /\.team-chat\.has-bot-accent \.team-bubble \{[^}]*background:\s*color-mix\(in srgb, var\(--bot-accent\) (\d+)%, var\(--surface\)\)/;
+    /\.team-chat\.has-bot-accent \.team-bubble \{[^}]*background:\s*var\(--bot-accent\);[^}]*color:\s*var\(--bot-ink\)/;
   const quote =
-    /\.team-chat\.has-bot-accent \.team-bubble \.message-quote \{[^}]*background:\s*color-mix\(in srgb, var\(--bot-accent\) (\d+)%, var\(--surface-2\)\)/;
-  const bubbleShare = Number(bubble.exec(chat)?.[1]) / 100;
+    /\.team-chat\.has-bot-accent \.team-bubble \.message-quote \{[^}]*color-mix\(in srgb, var\(--bot-shade\) (\d+)%, var\(--bot-accent\)\)/;
+  expect(bubble.test(chat)).toBe(true);
   const quoteShare = Number(quote.exec(chat)?.[1]) / 100;
-  expect(bubbleShare).toBeGreaterThan(0);
   expect(quoteShare).toBeGreaterThan(0);
   const styles = readFileSync('client/src/styles.css', 'utf8');
   const themes = [themeHexes(styles, ':root {'), themeHexes(styles, ":root[data-theme='dark'] {")];
   for (const color of [...BOT_COLORS, '#000000', '#ffffff', '#123456', '#ff8800']) {
     const made = botAccent(color) as Record<string, string>;
     const accent = made['--bot-accent']!;
+    const ink = made['--bot-ink'] === 'var(--on-pale)' ? '#000000' : '#ffffff';
+    const shade = ink === '#000000' ? '#ffffff' : '#000000';
+    expect(hexRatio(accent, ink), `${color} bubble`).toBeGreaterThanOrEqual(
+      READABLE_ACCENT_CONTRAST,
+    );
+    const quoted = mixHex(shade, accent, quoteShare);
+    expect(hexRatio(quoted, ink), `${color} quote ${quoted}`).toBeGreaterThanOrEqual(
+      READABLE_ACCENT_CONTRAST,
+    );
     for (const theme of themes) {
-      const ground = mixHex(accent, theme['surface']!, bubbleShare);
-      const quoted = mixHex(accent, theme['surface-2']!, quoteShare);
-      expect(
-        hexRatio(ground, theme['text']!),
-        `${color} on bubble ${ground}`,
-      ).toBeGreaterThanOrEqual(READABLE_ACCENT_CONTRAST);
-      expect(
-        hexRatio(quoted, theme['text']!),
-        `${color} on quote ${quoted}`,
-      ).toBeGreaterThanOrEqual(READABLE_ACCENT_CONTRAST);
-      expect(
-        hexRatio(theme['surface']!, theme['text']!),
-        `${color} on table`,
-      ).toBeGreaterThanOrEqual(READABLE_ACCENT_CONTRAST);
+      expect(hexRatio(theme['surface']!, theme['text']!), `${color} table`).toBeGreaterThanOrEqual(
+        READABLE_ACCENT_CONTRAST,
+      );
     }
   }
 });
