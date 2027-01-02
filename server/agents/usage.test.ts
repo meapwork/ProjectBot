@@ -2,7 +2,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'n
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import {
   claudeSessionId,
   codexResumeId,
@@ -209,8 +209,16 @@ describe('Grok session usage', () => {
 });
 
 describe('OpenCode session usage', () => {
-  it('reads token metrics from OpenCode SQLite database', () => {
-    const dbDir = path.join(home, '.local', 'share', 'opencode');
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each(['default', 'custom'])('reads token metrics from the %s data folder', (location) => {
+    const profile = path.join(home, location);
+    const xdg = location === 'custom' ? path.join(profile, 'data') : undefined;
+    vi.stubEnv('XDG_DATA_HOME', xdg);
+    const dbDir = path.join(xdg ?? path.join(profile, '.local', 'share'), 'opencode');
+    const cwd = path.join(profile, 'project');
     mkdirSync(dbDir, { recursive: true });
     const dbPath = path.join(dbDir, 'opencode.db');
     const db = new DatabaseSync(dbPath);
@@ -234,12 +242,12 @@ describe('OpenCode session usage', () => {
       INSERT INTO session (id, directory, tokens_input, tokens_output, tokens_cache_read, tokens_cache_write, time_updated)
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `,
-    ).run('ses-1', 'S:\\Vibe Coding\\OpenCode', 800, 150, 200, 40, Date.now());
+    ).run('ses-1', cwd, 800, 150, 200, 40, Date.now());
     db.prepare(`INSERT INTO message (id, session_id) VALUES (?, ?)`).run('msg-1', 'ses-1');
     db.prepare(`INSERT INTO message (id, session_id) VALUES (?, ?)`).run('msg-2', 'ses-1');
     db.close();
 
-    const usage = readOpenCodeUsage('S:\\Vibe Coding\\OpenCode', 'ses-1', home);
+    const usage = readOpenCodeUsage(cwd, 'ses-1', profile);
     expect(usage).toEqual({
       input: 800,
       output: 150,
